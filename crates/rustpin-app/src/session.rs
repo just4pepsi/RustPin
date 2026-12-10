@@ -1,6 +1,8 @@
 use rustpin_core::{CapturedFrame, MonitorInfo, PhysicalPoint, PhysicalRect, Rgba};
 use rustpin_platform::SnapWindow;
 
+use crate::canvas::{AnnotationCanvas, ToolKind};
+
 const HANDLE_HIT_RADIUS: i32 = 8;
 const MIN_SELECTION_PX: u32 = 2;
 
@@ -72,10 +74,15 @@ pub enum DragMode {
         handle: ResizeHandle,
         origin: PhysicalRect,
     },
+    Drawing {
+        anchor: PhysicalPoint,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToolbarAction {
+    Tool(ToolKind),
+    Undo,
     Pin,
     Save,
     Copy,
@@ -83,10 +90,31 @@ pub enum ToolbarAction {
 }
 
 impl ToolbarAction {
-    pub const ALL: [Self; 4] = [Self::Pin, Self::Save, Self::Cancel, Self::Copy];
+    pub const ALL: [Self; 12] = [
+        Self::Tool(ToolKind::Rect),
+        Self::Tool(ToolKind::Ellipse),
+        Self::Tool(ToolKind::Pen),
+        Self::Tool(ToolKind::Arrow),
+        Self::Tool(ToolKind::Step),
+        Self::Tool(ToolKind::Mosaic),
+        Self::Tool(ToolKind::Eraser),
+        Self::Undo,
+        Self::Pin,
+        Self::Save,
+        Self::Cancel,
+        Self::Copy,
+    ];
 
     pub const fn tooltip(&self) -> &'static str {
         match self {
+            Self::Tool(ToolKind::Rect) => "矩形",
+            Self::Tool(ToolKind::Ellipse) => "椭圆",
+            Self::Tool(ToolKind::Pen) => "画笔",
+            Self::Tool(ToolKind::Arrow) => "箭头",
+            Self::Tool(ToolKind::Step) => "序号",
+            Self::Tool(ToolKind::Mosaic) => "马赛克",
+            Self::Tool(ToolKind::Eraser) => "橡皮擦",
+            Self::Undo => "撤销 (Ctrl+Z)",
             Self::Pin => "贴图 (F3)",
             Self::Save => "保存 (Ctrl+S)",
             Self::Cancel => "取消 (Esc)",
@@ -99,6 +127,12 @@ impl ToolbarAction {
 pub struct ToolbarButton {
     pub action: ToolbarAction,
     pub rect: PhysicalRect,
+}
+
+pub struct ToolbarLayout {
+    pub bar_rect: PhysicalRect,
+    pub buttons: [ToolbarButton; 12],
+    pub dividers: [i32; 2],
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -121,6 +155,7 @@ pub struct CaptureSession {
     pub drag: DragMode,
     pub color_format: ColorFormat,
     pub hovered_action: Option<ToolbarAction>,
+    pub canvas: AnnotationCanvas,
 }
 
 impl CaptureSession {
@@ -140,6 +175,7 @@ impl CaptureSession {
             drag: DragMode::Idle,
             color_format: ColorFormat::Hex,
             hovered_action: None,
+            canvas: AnnotationCanvas::default(),
         };
         session.hovered_snap = session.find_snap_rect(cursor);
         session
@@ -174,12 +210,16 @@ impl CaptureSession {
     }
 
     pub fn show_magnifier(&self) -> bool {
-        !matches!(self.drag, DragMode::Moving { .. }) && self.hovered_action.is_none()
+        !matches!(
+            self.drag,
+            DragMode::Moving { .. } | DragMode::Drawing { .. }
+        ) && self.hovered_action.is_none()
+            && self.canvas.active_tool.is_none()
     }
 
-    /// 选区完成后在选区下方生成白色图标操作栏（抓手 + 贴图 / 保存 / 取消 / 复制），触底时自动上翻。
-    pub fn toolbar_layout(&self) -> Option<(PhysicalRect, [ToolbarButton; 4])> {
-        if !matches!(self.drag, DragMode::Idle) {
+    /// 选区完成后在选区下方生成完整白色图标工具栏（标注工具 | 撤销 | 贴图/保存/取消/复制），触底时自动上翻。
+    pub fn toolbar_layout(&self) -> Option<ToolbarLayout> {
+        if !matches!(self.drag, DragMode::Idle | DragMode::Drawing { .. }) {
             return None;
         }
         let sel = self.selection?;
@@ -195,9 +235,11 @@ impl CaptureSession {
         let pad_x = (8.0 * scale).round() as i32;
         let pad_y = (5.0 * scale).round() as i32;
         let grip_w = (16.0 * scale).round() as i32;
-        let gap = (4.0 * scale).round() as i32;
+        let gap = (3.0 * scale).round() as i32;
+        let div_w = (11.0 * scale).round() as i32;
         let btn_size = (32.0 * scale).round() as i32;
-        let bar_w = pad_x * 2 + grip_w + btn_size * 4 + gap * 3;
+        let count = ToolbarAction::ALL.len() as i32;
+        let bar_w = pad_x * 2 + grip_w + btn_size * count + gap * (count - 1) + div_w * 2;
         let bar_h = pad_y * 2 + btn_size;
         let margin = (10.0 * scale).round() as i32;
 
@@ -214,30 +256,52 @@ impl CaptureSession {
         let mut buttons = [ToolbarButton {
             action: ToolbarAction::Pin,
             rect: PhysicalRect::default(),
-        }; 4];
+        }; 12];
+        let mut dividers = [0i32; 2];
 
+        let mut cx = bar_x + pad_x + grip_w;
+        let by = bar_y + pad_y;
         for (i, &action) in ToolbarAction::ALL.iter().enumerate() {
-            let bx = bar_x + pad_x + grip_w + i as i32 * (btn_size + gap);
-            let by = bar_y + pad_y;
+            if i == 7 {
+                dividers[0] = cx + div_w / 2;
+                cx += div_w;
+            } else if i == 8 {
+                dividers[1] = cx + div_w / 2;
+                cx += div_w;
+            }
             buttons[i] = ToolbarButton {
                 action,
-                rect: PhysicalRect::new(bx, by, btn_size as u32, btn_size as u32),
+                rect: PhysicalRect::new(cx, by, btn_size as u32, btn_size as u32),
             };
+            cx += btn_size + gap;
         }
 
-        Some((bar_rect, buttons))
+        Some(ToolbarLayout {
+            bar_rect,
+            buttons,
+            dividers,
+        })
     }
 
     pub fn hit_toolbar(&self, pt: PhysicalPoint) -> Option<ToolbarAction> {
-        let (_, buttons) = self.toolbar_layout()?;
-        buttons
+        let layout = self.toolbar_layout()?;
+        layout
+            .buttons
             .iter()
             .find(|b| b.rect.contains(pt))
             .map(|b| b.action)
     }
 
-    pub fn trigger_toolbar(&self, action: ToolbarAction) -> Option<CaptureOutcome> {
+    pub fn trigger_toolbar(&mut self, action: ToolbarAction) -> Option<CaptureOutcome> {
         match action {
+            ToolbarAction::Tool(kind) => {
+                self.canvas.toggle_tool(kind);
+                None
+            }
+            ToolbarAction::Undo => {
+                self.canvas.undo();
+                None
+            }
             ToolbarAction::Pin => self.confirm_pin(),
             ToolbarAction::Save => self.confirm_save(),
             ToolbarAction::Copy => self.confirm_copy(),
@@ -293,7 +357,10 @@ impl CaptureSession {
                 }
             }
             HitTarget::Inside => {
-                if let Some(origin) = self.selection {
+                if self.canvas.active_tool.is_some() {
+                    self.canvas.begin_draw(pt);
+                    self.drag = DragMode::Drawing { anchor: pt };
+                } else if let Some(origin) = self.selection {
                     self.drag = DragMode::Moving { origin, grab: pt };
                 }
             }
@@ -342,6 +409,9 @@ impl CaptureSession {
                 let resized = resize_rect(origin, handle, pt);
                 self.selection = resized.intersect(&bounds);
             }
+            DragMode::Drawing { anchor } => {
+                self.canvas.update_draw(anchor, pt);
+            }
         }
     }
 
@@ -349,6 +419,11 @@ impl CaptureSession {
         let drag = self.drag;
         self.on_mouse_move(pt);
         self.drag = DragMode::Idle;
+
+        if matches!(drag, DragMode::Drawing { .. }) {
+            self.canvas.finish_draw();
+            return;
+        }
 
         if let DragMode::Creating {
             anchor,
@@ -374,10 +449,16 @@ impl CaptureSession {
         }
     }
 
-    // 已有选区时右键先清空选区；无选区时直接取消本次截图。
+    // 激活标注工具时右键先退出工具；已有选区时清空选区；无选区时直接取消本次截图。
     pub fn on_right_click(&mut self) -> Option<CaptureOutcome> {
-        if self.selection.is_some() {
+        if self.canvas.active_tool.is_some() {
+            self.canvas.active_tool = None;
+            self.canvas.draft = None;
+            self.drag = DragMode::Idle;
+            None
+        } else if self.selection.is_some() {
             self.selection = None;
+            self.canvas.clear();
             self.drag = DragMode::Idle;
             self.hovered_action = None;
             self.hovered_snap = self.find_snap_rect(self.cursor);

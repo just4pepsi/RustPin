@@ -8,12 +8,17 @@ pub mod save;
 pub mod tray;
 pub mod window;
 
-pub use clipboard::{write_image_to_clipboard, write_text_to_clipboard};
+pub use clipboard::{
+    read_clipboard_content, write_image_to_clipboard, write_text_to_clipboard, ClipboardContent,
+};
 pub use dpi::enable_per_monitor_v2;
 pub use error::PlatformError;
-pub use hotkey::HotKeyRegistration;
+pub use hotkey::{HotKeyRegistration, HOTKEY_CAPTURE_ID, HOTKEY_PIN_ID};
 pub use instance::SingleInstance;
 pub use monitor::enumerate_monitors;
 pub use save::save_png_with_dialog;
-pub use tray::{TrayIcon, CMD_CAPTURE, CMD_EXIT, WM_TRAY_ICON};
+pub use tray::{
+    TrayIcon, CMD_CAPTURE, CMD_EXIT, CMD_PIN_CLIPBOARD, CMD_RESTORE_PIN, CMD_UNTHRU_PINS,
+    WM_TRAY_ICON,
+};
 pub use window::{collect_window_elements, enumerate_visible_windows, SnapWindow};

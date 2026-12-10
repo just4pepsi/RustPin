@@ -1,5 +1,6 @@
 use rustpin_core::{CapturedFrame, MonitorInfo, PhysicalPoint, PhysicalRect, Rgba};
 
+use crate::canvas::ToolKind;
 use crate::session::{CaptureSession, ResizeHandle, ToolbarAction};
 use crate::text::{TextAlign, TextRun, TextStyle};
 
@@ -13,8 +14,10 @@ const GLASS_DIVIDER: Rgba = Rgba::new(0xFF, 0xFF, 0xFF, 0x16);
 const TOOLBAR_BG: Rgba = Rgba::new(0xFF, 0xFF, 0xFF, 0xFA);
 const TOOLBAR_BORDER: Rgba = Rgba::new(0xE2, 0xE6, 0xED, 0xFF);
 const TOOLBAR_HOVER: Rgba = Rgba::new(0xEE, 0xF1, 0xF6, 0xFF);
+const TOOLBAR_ACTIVE: Rgba = Rgba::new(0xE6, 0xF0, 0xFF, 0xFF);
 const TOOLBAR_GRIP: Rgba = Rgba::new(0xC2, 0xC8, 0xD4, 0xFF);
 const TOOLBAR_ICON: Rgba = Rgba::new(0x1F, 0x23, 0x29, 0xFF);
+const TOOLBAR_ICON_DISABLED: Rgba = Rgba::new(0xC5, 0xCB, 0xD6, 0xFF);
 const TEXT_PRIMARY: Rgba = Rgba::new(0xF5, 0xF7, 0xFA, 0xFF);
 const TEXT_SECONDARY: Rgba = Rgba::new(0x9A, 0xA3, 0xB2, 0xFF);
 const TEXT_HINT: Rgba = Rgba::new(0x78, 0x82, 0x94, 0xFF);
@@ -313,6 +316,12 @@ pub fn render_monitor(
 
     blit_cached_background(session, mb, cache, dst_bgra);
 
+    if let Some(sel) = session.selection {
+        session
+            .canvas
+            .render_onto(dst_bgra, w, h, PhysicalPoint::new(mb.x, mb.y), Some(sel));
+    }
+
     let mut surface = Surface {
         width: w,
         height: h,
@@ -366,9 +375,10 @@ fn draw_toolbar(
     scale: f32,
     texts: &mut Vec<TextRun>,
 ) {
-    let Some((bar_global, buttons)) = session.toolbar_layout() else {
+    let Some(layout) = session.toolbar_layout() else {
         return;
     };
+    let bar_global = layout.bar_rect;
     if bar_global.intersect(&mb).is_none() {
         return;
     }
@@ -400,23 +410,47 @@ fn draw_toolbar(
         }
     }
 
+    // 工具分组竖向分隔线。
+    let div_y = bar_local.y + (9.0 * scale).round() as i32;
+    let div_h = (bar_local.height as i32 - (18.0 * scale).round() as i32).max(4);
+    for div_gx in layout.dividers {
+        surface.fill_rect(div_gx - mb.x, div_y, 1, div_h, TOOLBAR_BORDER);
+    }
+
     let mut hovered_btn = None;
-    for btn in buttons {
+    for btn in layout.buttons {
         let local = PhysicalRect::new(
             btn.rect.x - mb.x,
             btn.rect.y - mb.y,
             btn.rect.width,
             btn.rect.height,
         );
+        let active = matches!(
+            btn.action,
+            ToolbarAction::Tool(t) if session.canvas.active_tool == Some(t)
+        );
+        let disabled = btn.action == ToolbarAction::Undo && !session.canvas.can_undo();
         let hovered = session.hovered_action == Some(btn.action);
-        if hovered {
+
+        if active {
+            surface.fill_rounded_rect(local, btn_radius, TOOLBAR_ACTIVE);
+        } else if hovered && !disabled {
             surface.fill_rounded_rect(local, btn_radius, TOOLBAR_HOVER);
+        }
+        if hovered {
             hovered_btn = Some((btn.action, local));
         }
 
+        let icon_color = if active {
+            ACCENT
+        } else if disabled {
+            TOOLBAR_ICON_DISABLED
+        } else {
+            TOOLBAR_ICON
+        };
         let cx = local.x as f32 + local.width as f32 * 0.5;
         let cy = local.y as f32 + local.height as f32 * 0.5;
-        draw_toolbar_icon(surface, btn.action, cx, cy, scale);
+        draw_toolbar_icon(surface, btn.action, cx, cy, scale, icon_color);
     }
 
     if let Some((action, btn_local)) = hovered_btn {
@@ -445,10 +479,71 @@ fn draw_toolbar(
     }
 }
 
-fn draw_toolbar_icon(surface: &mut Surface<'_>, action: ToolbarAction, cx: f32, cy: f32, s: f32) {
+fn draw_toolbar_icon(
+    surface: &mut Surface<'_>,
+    action: ToolbarAction,
+    cx: f32,
+    cy: f32,
+    s: f32,
+    c: Rgba,
+) {
     let w = (1.7 * s).max(1.4);
-    let c = TOOLBAR_ICON;
     match action {
+        ToolbarAction::Tool(ToolKind::Rect) => {
+            let r = PhysicalRect::new(
+                (cx - 6.2 * s).round() as i32,
+                (cy - 5.2 * s).round() as i32,
+                (12.4 * s).round() as u32,
+                (10.4 * s).round() as u32,
+            );
+            surface.stroke_rounded_rect(r, 1.5 * s, w, c);
+        }
+        ToolbarAction::Tool(ToolKind::Ellipse) => {
+            surface.stroke_circle(cx, cy, 6.0 * s, w, c);
+        }
+        ToolbarAction::Tool(ToolKind::Pen) => {
+            surface.draw_line_aa(cx - 5.2 * s, cy + 5.2 * s, cx + 4.5 * s, cy - 4.5 * s, w, c);
+            surface.draw_line_aa(cx + 2.2 * s, cy - 6.0 * s, cx + 6.0 * s, cy - 2.2 * s, w, c);
+            surface.draw_line_aa(cx - 6.0 * s, cy + 6.0 * s, cx - 2.5 * s, cy + 5.2 * s, w, c);
+            surface.draw_line_aa(cx - 6.0 * s, cy + 6.0 * s, cx - 5.2 * s, cy + 2.5 * s, w, c);
+        }
+        ToolbarAction::Tool(ToolKind::Arrow) => {
+            surface.draw_line_aa(cx - 5.5 * s, cy + 5.5 * s, cx + 5.5 * s, cy - 5.5 * s, w, c);
+            surface.draw_line_aa(cx + 0.5 * s, cy - 5.5 * s, cx + 5.5 * s, cy - 5.5 * s, w, c);
+            surface.draw_line_aa(cx + 5.5 * s, cy - 0.5 * s, cx + 5.5 * s, cy - 5.5 * s, w, c);
+        }
+        ToolbarAction::Tool(ToolKind::Step) => {
+            surface.stroke_circle(cx, cy, 6.2 * s, w, c);
+            surface.draw_line_aa(cx, cy - 3.2 * s, cx, cy + 3.2 * s, w, c);
+            surface.draw_line_aa(cx - 1.6 * s, cy - 1.8 * s, cx, cy - 3.2 * s, w, c);
+        }
+        ToolbarAction::Tool(ToolKind::Mosaic) => {
+            let cell = (4.0 * s).round().max(3.0) as i32;
+            let x0 = (cx - 6.0 * s).round() as i32;
+            let y0 = (cy - 6.0 * s).round() as i32;
+            for row in 0..3 {
+                for col in 0..3 {
+                    if (row + col) % 2 == 0 {
+                        surface.fill_rect(x0 + col * cell, y0 + row * cell, cell, cell, c);
+                    }
+                }
+            }
+        }
+        ToolbarAction::Tool(ToolKind::Eraser) => {
+            surface.draw_line_aa(cx - 5.0 * s, cy + 2.0 * s, cx + 1.0 * s, cy - 5.0 * s, w, c);
+            surface.draw_line_aa(cx + 1.0 * s, cy - 5.0 * s, cx + 5.5 * s, cy - 0.5 * s, w, c);
+            surface.draw_line_aa(cx + 5.5 * s, cy - 0.5 * s, cx - 0.5 * s, cy + 5.5 * s, w, c);
+            surface.draw_line_aa(cx - 5.0 * s, cy + 2.0 * s, cx - 0.5 * s, cy + 5.5 * s, w, c);
+            surface.draw_line_aa(cx - 5.5 * s, cy + 5.8 * s, cx + 5.5 * s, cy + 5.8 * s, w, c);
+        }
+        ToolbarAction::Undo => {
+            surface.draw_line_aa(cx - 5.5 * s, cy - 1.5 * s, cx + 2.5 * s, cy - 1.5 * s, w, c);
+            surface.draw_line_aa(cx - 5.5 * s, cy - 1.5 * s, cx - 2.0 * s, cy - 5.0 * s, w, c);
+            surface.draw_line_aa(cx - 5.5 * s, cy - 1.5 * s, cx - 2.0 * s, cy + 2.0 * s, w, c);
+            surface.draw_line_aa(cx + 2.5 * s, cy - 1.5 * s, cx + 5.0 * s, cy + 1.0 * s, w, c);
+            surface.draw_line_aa(cx + 5.0 * s, cy + 1.0 * s, cx + 5.0 * s, cy + 4.5 * s, w, c);
+            surface.draw_line_aa(cx + 5.0 * s, cy + 4.5 * s, cx - 1.0 * s, cy + 4.5 * s, w, c);
+        }
         ToolbarAction::Pin => {
             surface.draw_line_aa(cx - 1.5 * s, cy - 6.0 * s, cx + 6.0 * s, cy + 1.5 * s, w, c);
             surface.draw_line_aa(cx - 4.5 * s, cy + 0.5 * s, cx + 1.5 * s, cy + 6.5 * s, w, c);

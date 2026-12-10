@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod canvas;
 mod overlay;
 mod pin;
 mod render;
@@ -13,7 +14,8 @@ use rustpin_capture::capture_desktop;
 use rustpin_platform::{
     enable_per_monitor_v2, enumerate_monitors, enumerate_visible_windows, save_png_with_dialog,
     write_image_to_clipboard, write_text_to_clipboard, HotKeyRegistration, PlatformError,
-    SingleInstance, TrayIcon, CMD_CAPTURE, CMD_EXIT, WM_TRAY_ICON,
+    SingleInstance, TrayIcon, CMD_CAPTURE, CMD_EXIT, CMD_PIN_CLIPBOARD, CMD_RESTORE_PIN,
+    CMD_UNTHRU_PINS, HOTKEY_CAPTURE_ID, HOTKEY_PIN_ID, WM_TRAY_ICON,
 };
 use tracing::{error, info, warn};
 use tracing_subscriber::EnvFilter;
@@ -33,6 +35,7 @@ use crate::session::CaptureOutcome;
 struct AppController {
     hwnd: HWND,
     hotkey_label: &'static str,
+    pin_hotkey_label: Option<&'static str>,
     overlay: Option<ActiveOverlay>,
 }
 
@@ -186,12 +189,18 @@ fn run_app() -> Result<(), PlatformError> {
     };
 
     let hotkey = HotKeyRegistration::register_default(hwnd)?;
-    let tooltip = format!("RustPin ({})", hotkey.label());
+    let pin_hotkey = HotKeyRegistration::register_pin(hwnd).ok();
+    let pin_label = pin_hotkey.as_ref().map(|h| h.label());
+    let tooltip = match pin_label {
+        Some(p) => format!("RustPin ({} / {})", hotkey.label(), p),
+        None => format!("RustPin ({})", hotkey.label()),
+    };
     let _tray = TrayIcon::create(hwnd, &tooltip)?;
 
     let controller = Box::new(RefCell::new(AppController {
         hwnd,
         hotkey_label: hotkey.label(),
+        pin_hotkey_label: pin_label,
         overlay: None,
     }));
     let controller_ptr = Box::into_raw(controller);
@@ -230,7 +239,15 @@ unsafe extern "system" fn controller_wnd_proc(
 
     match msg {
         WM_HOTKEY => {
-            controller.borrow_mut().start_capture();
+            match wparam.0 as i32 {
+                HOTKEY_CAPTURE_ID => controller.borrow_mut().start_capture(),
+                HOTKEY_PIN_ID => {
+                    if let Err(err) = crate::pin::pin_from_clipboard() {
+                        error!("failed to pin clipboard: {err}");
+                    }
+                }
+                _ => {}
+            }
             LRESULT(0)
         }
         WM_CAPTURE_DONE => {
@@ -241,8 +258,8 @@ unsafe extern "system" fn controller_wnd_proc(
             match lparam.0 as u32 {
                 WM_LBUTTONDBLCLK => controller.borrow_mut().start_capture(),
                 WM_RBUTTONUP => {
-                    let label = controller.borrow().hotkey_label;
-                    TrayIcon::show_context_menu(hwnd, label);
+                    let ctrl = controller.borrow();
+                    TrayIcon::show_context_menu(hwnd, ctrl.hotkey_label, ctrl.pin_hotkey_label);
                 }
                 _ => {}
             }
@@ -251,6 +268,17 @@ unsafe extern "system" fn controller_wnd_proc(
         WM_COMMAND => {
             match wparam.0 & 0xFFFF {
                 CMD_CAPTURE => controller.borrow_mut().start_capture(),
+                CMD_PIN_CLIPBOARD => {
+                    if let Err(err) = crate::pin::pin_from_clipboard() {
+                        error!("failed to pin clipboard: {err}");
+                    }
+                }
+                CMD_RESTORE_PIN => {
+                    if let Err(err) = crate::pin::restore_last_pin() {
+                        error!("failed to restore closed pin: {err}");
+                    }
+                }
+                CMD_UNTHRU_PINS => crate::pin::disable_all_click_through(),
                 CMD_EXIT => PostQuitMessage(0),
                 _ => {}
             }

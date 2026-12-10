@@ -295,7 +295,9 @@ impl ActiveOverlay {
         let state = Rc::try_unwrap(inner.shared)
             .unwrap_or_else(|_| unreachable!("all overlay windows are destroyed"))
             .into_inner();
-        (state.session.snapshot, state.outcome)
+        let mut snapshot = state.session.snapshot;
+        state.session.canvas.composite_onto_frame(&mut snapshot);
+        (snapshot, state.outcome)
     }
 }
 
@@ -404,6 +406,10 @@ unsafe extern "system" fn overlay_wnd_proc(
             let shared = ctx.shared.borrow();
             let cursor_id = if shared.session.hit_toolbar(gp).is_some() {
                 IDC_HAND
+            } else if shared.session.canvas.active_tool.is_some()
+                && shared.session.hit_test(gp) == HitTarget::Inside
+            {
+                IDC_CROSS
             } else {
                 cursor_for_hit(shared.session.hit_test(gp))
             };
@@ -418,6 +424,8 @@ unsafe extern "system" fn overlay_wnd_proc(
             if let Some(action) = shared.session.hit_toolbar(pt) {
                 if let Some(outcome) = shared.session.trigger_toolbar(action) {
                     shared.finish(outcome);
+                } else {
+                    shared.invalidate_all();
                 }
                 return LRESULT(0);
             }
@@ -481,6 +489,16 @@ fn handle_key_down(ctx: &WindowCtx, vk: u16) {
         x if x == VK_F3.0 || (x == b'T' as u16 && !ctrl_down) => {
             if let Some(outcome) = shared.session.confirm_pin() {
                 shared.finish(outcome);
+            }
+        }
+        x if x == b'Z' as u16 && ctrl_down => {
+            if shared.session.canvas.undo() {
+                shared.invalidate_all();
+            }
+        }
+        x if x == b'Y' as u16 && ctrl_down => {
+            if shared.session.canvas.redo() {
+                shared.invalidate_all();
             }
         }
         x if x == VK_SHIFT.0 => {

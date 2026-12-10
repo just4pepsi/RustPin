@@ -21,6 +21,9 @@ use crate::error::PlatformError;
 pub const WM_TRAY_ICON: u32 = WM_USER + 101;
 pub const CMD_CAPTURE: usize = 1001;
 pub const CMD_EXIT: usize = 1002;
+pub const CMD_PIN_CLIPBOARD: usize = 1003;
+pub const CMD_RESTORE_PIN: usize = 1004;
+pub const CMD_UNTHRU_PINS: usize = 1005;
 
 pub struct TrayIcon {
     hwnd: HWND,
@@ -56,18 +59,44 @@ impl TrayIcon {
         Ok(Self { hwnd, id: 1, icon })
     }
 
-    pub fn show_context_menu(hwnd: HWND, hotkey_label: &str) {
+    pub fn show_context_menu(hwnd: HWND, capture_hotkey: &str, pin_hotkey: Option<&str>) {
         unsafe {
             let Ok(menu) = CreatePopupMenu() else {
                 return;
             };
 
-            let capture_label: Vec<u16> = format!("Capture ({hotkey_label})\0")
+            let capture_label: Vec<u16> = format!("截图 ({capture_hotkey})\0")
                 .encode_utf16()
                 .collect();
-            let exit_label: Vec<u16> = "Exit\0".encode_utf16().collect();
+            let pin_label: Vec<u16> = match pin_hotkey {
+                Some(k) => format!("剪贴板贴图 ({k})\0"),
+                None => "剪贴板贴图\0".into(),
+            }
+            .encode_utf16()
+            .collect();
+            let restore_label: Vec<u16> = "恢复上次关闭的贴图\0".encode_utf16().collect();
+            let unthru_label: Vec<u16> = "取消所有贴图鼠标穿透\0".encode_utf16().collect();
+            let exit_label: Vec<u16> = "退出\0".encode_utf16().collect();
 
             let _ = AppendMenuW(menu, MF_STRING, CMD_CAPTURE, PCWSTR(capture_label.as_ptr()));
+            let _ = AppendMenuW(
+                menu,
+                MF_STRING,
+                CMD_PIN_CLIPBOARD,
+                PCWSTR(pin_label.as_ptr()),
+            );
+            let _ = AppendMenuW(
+                menu,
+                MF_STRING,
+                CMD_RESTORE_PIN,
+                PCWSTR(restore_label.as_ptr()),
+            );
+            let _ = AppendMenuW(
+                menu,
+                MF_STRING,
+                CMD_UNTHRU_PINS,
+                PCWSTR(unthru_label.as_ptr()),
+            );
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
             let _ = AppendMenuW(menu, MF_STRING, CMD_EXIT, PCWSTR(exit_label.as_ptr()));
 

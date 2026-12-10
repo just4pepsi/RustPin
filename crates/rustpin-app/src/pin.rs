@@ -1,39 +1,68 @@
+use std::cell::RefCell;
 use std::mem::size_of;
+use std::ptr::null_mut;
 use std::sync::Once;
 
-use rustpin_core::CapturedFrame;
-use rustpin_platform::{save_png_with_dialog, write_image_to_clipboard};
+use rustpin_core::{CapturedFrame, PhysicalRect, Rgba};
+use rustpin_platform::{
+    read_clipboard_content, save_png_with_dialog, write_image_to_clipboard, ClipboardContent,
+};
 use tracing::{error, info};
 use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, CreateSolidBrush, DeleteObject, EndPaint, FrameRect, InvalidateRect, SetBrushOrgEx,
-    SetStretchBltMode, StretchDIBits, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
-    HALFTONE, PAINTSTRUCT, SRCCOPY,
+    BeginPaint, CreateCompatibleDC, CreateDIBSection, CreateFontW, CreateSolidBrush, DeleteDC,
+    DeleteObject, DrawTextW, EndPaint, FillRect, FrameRect, InvalidateRect, SelectObject,
+    SetBkMode, SetBrushOrgEx, SetStretchBltMode, SetTextColor, StretchDIBits, BITMAPINFO,
+    BITMAPINFOHEADER, BI_RGB, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET,
+    DEFAULT_PITCH, DIB_RGB_COLORS, DT_CALCRECT, DT_LEFT, DT_NOPREFIX, DT_WORDBREAK, FF_SWISS,
+    FW_NORMAL, FW_SEMIBOLD, HALFTONE, HDC, OUT_DEFAULT_PRECIS, PAINTSTRUCT, SRCCOPY, TRANSPARENT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, ReleaseCapture, VK_CONTROL, VK_ESCAPE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GetWindowLongPtrW, GetWindowRect, LoadCursorW,
-    RegisterClassW, SendMessageW, SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos,
-    ShowWindow, CS_DBLCLKS, GWLP_USERDATA, HTCAPTION, IDC_SIZEALL, LWA_ALPHA, SWP_NOACTIVATE,
-    SWP_NOZORDER, SW_SHOW, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
-    WM_MOUSEWHEEL, WM_NCDESTROY, WM_NCLBUTTONDOWN, WM_PAINT, WM_RBUTTONUP, WNDCLASSW,
-    WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
+    GetCursorPos, GetWindowLongPtrW, GetWindowLongW, GetWindowRect, LoadCursorW, RegisterClassW,
+    SendMessageW, SetForegroundWindow, SetLayeredWindowAttributes, SetWindowLongPtrW,
+    SetWindowLongW, SetWindowPos, ShowWindow, TrackPopupMenu, CS_DBLCLKS, GWLP_USERDATA,
+    GWL_EXSTYLE, HTCAPTION, IDC_SIZEALL, LWA_ALPHA, MF_SEPARATOR, MF_STRING, SWP_NOACTIVATE,
+    SWP_NOZORDER, SW_SHOW, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_NONOTIFY, TPM_RETURNCMD,
+    WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_MOUSEWHEEL, WM_NCDESTROY,
+    WM_NCLBUTTONDOWN, WM_PAINT, WM_RBUTTONUP, WNDCLASSW, WS_EX_LAYERED, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 const PIN_CLASS: PCWSTR = w!("RustPin.PinWindow");
+const MAX_HISTORY: usize = 16;
+const THUMBNAIL_MAX_PX: i32 = 84;
+
+const CMD_PIN_COPY: u32 = 2001;
+const CMD_PIN_SAVE: u32 = 2002;
+const CMD_PIN_ROTATE: u32 = 2003;
+const CMD_PIN_FLIP_H: u32 = 2004;
+const CMD_PIN_FLIP_V: u32 = 2005;
+const CMD_PIN_COLLAPSE: u32 = 2006;
+const CMD_PIN_CLICK_THROUGH: u32 = 2007;
+const CMD_PIN_RESTORE_LAST: u32 = 2008;
+const CMD_PIN_CLOSE: u32 = 2009;
+
 static REGISTER_PIN_CLASS: Once = Once::new();
+
+thread_local! {
+    static CLOSED_HISTORY: RefCell<Vec<CapturedFrame>> = const { RefCell::new(Vec::new()) };
+    static CLICK_THROUGH_HWNDS: RefCell<Vec<HWND>> = const { RefCell::new(Vec::new()) };
+}
 
 struct PinState {
     frame: CapturedFrame,
     scale: f32,
     opacity: u8,
+    collapsed: bool,
 }
 
-/// 创建独立置顶贴图窗口：支持左键拖动、滚轮缩放、Ctrl+滚轮调透明度、Ctrl+C/S、双击/右键/Esc 关闭。
+/// 创建独立置顶贴图窗口。
 pub fn spawn_pin_window(frame: CapturedFrame) -> Result<(), windows::core::Error> {
     register_pin_class();
 
@@ -43,6 +72,7 @@ pub fn spawn_pin_window(frame: CapturedFrame) -> Result<(), windows::core::Error
         frame,
         scale: 1.0,
         opacity: 255,
+        collapsed: false,
     });
     let state_ptr = Box::into_raw(state);
 
@@ -76,6 +106,64 @@ pub fn spawn_pin_window(frame: CapturedFrame) -> Result<(), windows::core::Error
     }
 
     Ok(())
+}
+
+/// 将剪贴板中的图片、纯文本或 HEX 颜色值一键贴图到当前鼠标位置。
+pub fn pin_from_clipboard() -> Result<bool, windows::core::Error> {
+    let content = match read_clipboard_content() {
+        Ok(Some(c)) => c,
+        Ok(None) => return Ok(false),
+        Err(err) => {
+            error!("failed to read clipboard for pin: {err}");
+            return Ok(false);
+        }
+    };
+
+    let mut frame = match content {
+        ClipboardContent::Image(f) => f,
+        ClipboardContent::Text(text) => {
+            if let Some(color) = parse_hex_color(text.trim()) {
+                render_color_card(color)
+            } else {
+                render_text_card(text.trim())
+            }
+        }
+    };
+
+    let mut pt = POINT::default();
+    unsafe {
+        let _ = GetCursorPos(&mut pt);
+    }
+    frame.bounds.x = pt.x - (frame.width() as i32) / 2;
+    frame.bounds.y = pt.y - (frame.height() as i32) / 2;
+    spawn_pin_window(frame)?;
+    Ok(true)
+}
+
+/// 恢复最近一次关闭的贴图窗口。
+pub fn restore_last_pin() -> Result<bool, windows::core::Error> {
+    let last = CLOSED_HISTORY.with(|h| h.borrow_mut().pop());
+    match last {
+        Some(frame) => {
+            spawn_pin_window(frame)?;
+            Ok(true)
+        }
+        None => Ok(false),
+    }
+}
+
+/// 解除所有处于鼠标穿透状态的贴图窗口。
+pub fn disable_all_click_through() {
+    let hwnds: Vec<HWND> = CLICK_THROUGH_HWNDS.with(|v| std::mem::take(&mut *v.borrow_mut()));
+    for hwnd in hwnds {
+        unsafe {
+            let ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+            if (ex & WS_EX_TRANSPARENT.0) != 0 {
+                SetWindowLongW(hwnd, GWL_EXSTYLE, (ex & !WS_EX_TRANSPARENT.0) as i32);
+                let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA);
+            }
+        }
+    }
 }
 
 fn register_pin_class() {
@@ -124,8 +212,12 @@ unsafe extern "system" fn pin_wnd_proc(
             );
             LRESULT(0)
         }
-        WM_LBUTTONDBLCLK | WM_RBUTTONUP => {
-            let _ = DestroyWindow(hwnd);
+        WM_LBUTTONDBLCLK => {
+            toggle_collapse(hwnd, state);
+            LRESULT(0)
+        }
+        WM_RBUTTONUP => {
+            show_pin_context_menu(hwnd, state);
             LRESULT(0)
         }
         WM_MOUSEWHEEL => {
@@ -135,7 +227,7 @@ unsafe extern "system" fn pin_wnd_proc(
                 let step = if delta > 0 { 25i32 } else { -25i32 };
                 state.opacity = (state.opacity as i32 + step).clamp(51, 255) as u8;
                 let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), state.opacity, LWA_ALPHA);
-            } else {
+            } else if !state.collapsed {
                 let factor = if delta > 0 { 1.1 } else { 1.0 / 1.1 };
                 state.scale = (state.scale * factor).clamp(0.2, 5.0);
                 resize_centered(hwnd, state);
@@ -149,26 +241,235 @@ unsafe extern "system" fn pin_wnd_proc(
                 x if x == VK_ESCAPE.0 => {
                     let _ = DestroyWindow(hwnd);
                 }
-                x if x == b'C' as u16 && ctrl => match write_image_to_clipboard(&state.frame) {
-                    Ok(()) => info!("copied pinned image to clipboard"),
-                    Err(err) => error!("clipboard write failed: {err}"),
-                },
-                x if x == b'S' as u16 && ctrl => match save_png_with_dialog(hwnd, &state.frame) {
-                    Ok(Some(path)) => info!(path = %path.display(), "saved pinned image"),
-                    Ok(None) => {}
-                    Err(err) => error!("failed to save pinned image: {err}"),
-                },
+                x if x == b'C' as u16 && ctrl => copy_pin(state),
+                x if x == b'S' as u16 && ctrl => save_pin(hwnd, state),
+                x if x == b'R' as u16 => rotate_pin_cw(hwnd, state),
+                x if x == b'H' as u16 => flip_pin_horizontal(hwnd, state),
+                x if x == b'V' as u16 => flip_pin_vertical(hwnd, state),
                 _ => {}
             }
             LRESULT(0)
         }
         WM_NCDESTROY => {
+            let mut rc = RECT::default();
+            if GetWindowRect(hwnd, &mut rc).is_ok() {
+                state.frame.bounds.x = rc.left + 1;
+                state.frame.bounds.y = rc.top + 1;
+            }
+            let archived = state.frame.clone();
+            CLOSED_HISTORY.with(|h| {
+                let mut hist = h.borrow_mut();
+                if hist.len() >= MAX_HISTORY {
+                    hist.remove(0);
+                }
+                hist.push(archived);
+            });
+            CLICK_THROUGH_HWNDS.with(|v| v.borrow_mut().retain(|&h| h != hwnd));
+
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
             drop(Box::from_raw(ptr));
             LRESULT(0)
         }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
     }
+}
+
+unsafe fn show_pin_context_menu(hwnd: HWND, state: &mut PinState) {
+    let Ok(menu) = CreatePopupMenu() else {
+        return;
+    };
+
+    let collapse_label = if state.collapsed {
+        w!("展开原尺寸 (双击)")
+    } else {
+        w!("折叠为缩略图 (双击)")
+    };
+
+    let _ = AppendMenuW(
+        menu,
+        MF_STRING,
+        CMD_PIN_COPY as usize,
+        w!("复制图片 (Ctrl+C)"),
+    );
+    let _ = AppendMenuW(
+        menu,
+        MF_STRING,
+        CMD_PIN_SAVE as usize,
+        w!("保存为 PNG (Ctrl+S)"),
+    );
+    let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+    let _ = AppendMenuW(
+        menu,
+        MF_STRING,
+        CMD_PIN_ROTATE as usize,
+        w!("顺时针旋转 90° (R)"),
+    );
+    let _ = AppendMenuW(menu, MF_STRING, CMD_PIN_FLIP_H as usize, w!("水平镜像 (H)"));
+    let _ = AppendMenuW(menu, MF_STRING, CMD_PIN_FLIP_V as usize, w!("垂直镜像 (V)"));
+    let _ = AppendMenuW(menu, MF_STRING, CMD_PIN_COLLAPSE as usize, collapse_label);
+    let _ = AppendMenuW(
+        menu,
+        MF_STRING,
+        CMD_PIN_CLICK_THROUGH as usize,
+        w!("鼠标穿透 (托盘可恢复)"),
+    );
+    let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+    let has_history = CLOSED_HISTORY.with(|h| !h.borrow().is_empty());
+    if has_history {
+        let _ = AppendMenuW(
+            menu,
+            MF_STRING,
+            CMD_PIN_RESTORE_LAST as usize,
+            w!("恢复上次关闭的贴图"),
+        );
+    }
+    let _ = AppendMenuW(
+        menu,
+        MF_STRING,
+        CMD_PIN_CLOSE as usize,
+        w!("关闭贴图 (Esc)"),
+    );
+
+    let mut pt = POINT::default();
+    let _ = GetCursorPos(&mut pt);
+    let _ = SetForegroundWindow(hwnd);
+    let cmd = TrackPopupMenu(
+        menu,
+        TPM_LEFTALIGN | TPM_BOTTOMALIGN | TPM_RETURNCMD | TPM_NONOTIFY,
+        pt.x,
+        pt.y,
+        0,
+        hwnd,
+        None,
+    )
+    .0 as u32;
+    let _ = DestroyMenu(menu);
+
+    match cmd {
+        CMD_PIN_COPY => copy_pin(state),
+        CMD_PIN_SAVE => save_pin(hwnd, state),
+        CMD_PIN_ROTATE => rotate_pin_cw(hwnd, state),
+        CMD_PIN_FLIP_H => flip_pin_horizontal(hwnd, state),
+        CMD_PIN_FLIP_V => flip_pin_vertical(hwnd, state),
+        CMD_PIN_COLLAPSE => toggle_collapse(hwnd, state),
+        CMD_PIN_CLICK_THROUGH => enable_click_through(hwnd, state),
+        CMD_PIN_RESTORE_LAST => {
+            let _ = restore_last_pin();
+        }
+        CMD_PIN_CLOSE => {
+            let _ = DestroyWindow(hwnd);
+        }
+        _ => {}
+    }
+}
+
+fn copy_pin(state: &PinState) {
+    match write_image_to_clipboard(&state.frame) {
+        Ok(()) => info!("copied pinned image to clipboard"),
+        Err(err) => error!("clipboard write failed: {err}"),
+    }
+}
+
+fn save_pin(hwnd: HWND, state: &PinState) {
+    match save_png_with_dialog(hwnd, &state.frame) {
+        Ok(Some(path)) => info!(path = %path.display(), "saved pinned image"),
+        Ok(None) => {}
+        Err(err) => error!("failed to save pinned image: {err}"),
+    }
+}
+
+unsafe fn enable_click_through(hwnd: HWND, state: &mut PinState) {
+    let ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+    SetWindowLongW(hwnd, GWL_EXSTYLE, (ex | WS_EX_TRANSPARENT.0) as i32);
+    state.opacity = state.opacity.min(178);
+    let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), state.opacity, LWA_ALPHA);
+    CLICK_THROUGH_HWNDS.with(|v| v.borrow_mut().push(hwnd));
+}
+
+unsafe fn toggle_collapse(hwnd: HWND, state: &mut PinState) {
+    state.collapsed = !state.collapsed;
+    let mut rc = RECT::default();
+    if GetWindowRect(hwnd, &mut rc).is_err() {
+        return;
+    }
+
+    let (new_w, new_h) = if state.collapsed {
+        let fw = state.frame.width() as f32;
+        let fh = state.frame.height() as f32;
+        let ratio = (THUMBNAIL_MAX_PX as f32 / fw.max(fh)).min(1.0);
+        (
+            ((fw * ratio).round() as i32).max(24) + 2,
+            ((fh * ratio).round() as i32).max(24) + 2,
+        )
+    } else {
+        (
+            ((state.frame.width() as f32 * state.scale).round() as i32).max(24) + 2,
+            ((state.frame.height() as f32 * state.scale).round() as i32).max(24) + 2,
+        )
+    };
+
+    let _ = SetWindowPos(
+        hwnd,
+        HWND::default(),
+        rc.left,
+        rc.top,
+        new_w,
+        new_h,
+        SWP_NOZORDER | SWP_NOACTIVATE,
+    );
+    let _ = InvalidateRect(hwnd, None, false);
+}
+
+unsafe fn rotate_pin_cw(hwnd: HWND, state: &mut PinState) {
+    let w = state.frame.width() as usize;
+    let h = state.frame.height() as usize;
+    let mut rotated = vec![0u8; w * h * 4];
+    for y in 0..h {
+        for x in 0..w {
+            let src = (y * w + x) * 4;
+            let dst_x = h - 1 - y;
+            let dst_y = x;
+            let dst = (dst_y * h + dst_x) * 4;
+            rotated[dst..dst + 4].copy_from_slice(&state.frame.bgra[src..src + 4]);
+        }
+    }
+    let bounds = PhysicalRect::new(
+        state.frame.bounds.x,
+        state.frame.bounds.y,
+        h as u32,
+        w as u32,
+    );
+    if let Ok(new_frame) = CapturedFrame::new(bounds, rotated) {
+        state.frame = new_frame;
+        if !state.collapsed {
+            resize_centered(hwnd, state);
+        } else {
+            let _ = InvalidateRect(hwnd, None, false);
+        }
+    }
+}
+
+unsafe fn flip_pin_horizontal(hwnd: HWND, state: &mut PinState) {
+    let w = state.frame.width() as usize;
+    let h = state.frame.height() as usize;
+    for y in 0..h {
+        let row = &mut state.frame.bgra[y * w * 4..(y + 1) * w * 4];
+        let pixels = row.as_chunks_mut::<4>().0;
+        pixels.reverse();
+    }
+    let _ = InvalidateRect(hwnd, None, false);
+}
+
+unsafe fn flip_pin_vertical(hwnd: HWND, state: &mut PinState) {
+    let stride = state.frame.width() as usize * 4;
+    let h = state.frame.height() as usize;
+    for y in 0..(h / 2) {
+        let top = y * stride;
+        let bot = (h - 1 - y) * stride;
+        let (head, tail) = state.frame.bgra.split_at_mut(bot);
+        head[top..top + stride].swap_with_slice(&mut tail[..stride]);
+    }
+    let _ = InvalidateRect(hwnd, None, false);
 }
 
 unsafe fn paint_pin(hwnd: HWND, state: &PinState) {
@@ -212,14 +513,15 @@ unsafe fn paint_pin(hwnd: HWND, state: &PinState) {
     );
 
     let border_brush = CreateSolidBrush(COLORREF(0x00FF_8925));
-    let border_rect = RECT {
+    let frame_rc = RECT {
         left: 0,
         top: 0,
         right: win_w,
         bottom: win_h,
     };
-    FrameRect(hdc, &border_rect, border_brush);
+    FrameRect(hdc, &frame_rc, border_brush);
     let _ = DeleteObject(border_brush);
+
     let _ = EndPaint(hwnd, &ps);
 }
 
@@ -243,4 +545,174 @@ unsafe fn resize_centered(hwnd: HWND, state: &PinState) {
         SWP_NOZORDER | SWP_NOACTIVATE,
     );
     let _ = InvalidateRect(hwnd, None, false);
+}
+
+fn parse_hex_color(s: &str) -> Option<Rgba> {
+    let hex = s.strip_prefix('#')?;
+    match hex.len() {
+        6 => {
+            let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
+            let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
+            let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
+            Some(Rgba::new(r, g, b, 255))
+        }
+        3 => {
+            let r = u8::from_str_radix(&hex[0..1], 16).ok()? * 17;
+            let g = u8::from_str_radix(&hex[1..2], 16).ok()? * 17;
+            let b = u8::from_str_radix(&hex[2..3], 16).ok()? * 17;
+            Some(Rgba::new(r, g, b, 255))
+        }
+        _ => None,
+    }
+}
+
+fn render_color_card(color: Rgba) -> CapturedFrame {
+    let label = format!("{}\n{}", color.to_hex(), color.to_rgb_string());
+    let w = 240i32;
+    let h = 112i32;
+    render_card_bitmap(w, h, Some(color), &label)
+}
+
+fn render_text_card(text: &str) -> CapturedFrame {
+    let clipped: String = text.chars().take(600).collect();
+    let max_w = 420i32;
+    let pad = 16i32;
+
+    let (w, h) = unsafe {
+        let dc = CreateCompatibleDC(HDC::default());
+        let font = create_card_font(16, FW_NORMAL.0 as i32);
+        let prev = SelectObject(dc, font);
+        let mut wide: Vec<u16> = clipped.encode_utf16().collect();
+        let mut rc = RECT {
+            left: 0,
+            top: 0,
+            right: max_w - pad * 2,
+            bottom: 0,
+        };
+        DrawTextW(
+            dc,
+            &mut wide,
+            &mut rc,
+            DT_CALCRECT | DT_LEFT | DT_WORDBREAK | DT_NOPREFIX,
+        );
+        SelectObject(dc, prev);
+        let _ = DeleteObject(font);
+        let _ = DeleteDC(dc);
+        (
+            (rc.right + pad * 2).clamp(160, max_w),
+            (rc.bottom + pad * 2).clamp(56, 360),
+        )
+    };
+
+    render_card_bitmap(w, h, None, &clipped)
+}
+
+fn render_card_bitmap(w: i32, h: i32, swatch: Option<Rgba>, text: &str) -> CapturedFrame {
+    let bmi = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: w,
+            biHeight: -h,
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+
+    let mut bgra = vec![255u8; (w as usize) * (h as usize) * 4];
+    unsafe {
+        let dc = CreateCompatibleDC(HDC::default());
+        let mut bits = null_mut();
+        if let Ok(bmp) = CreateDIBSection(dc, &bmi, DIB_RGB_COLORS, &mut bits, None, 0) {
+            let prev_bmp = SelectObject(dc, bmp);
+            let bg_brush = CreateSolidBrush(COLORREF(0x00FF_FFFF));
+            let full_rc = RECT {
+                left: 0,
+                top: 0,
+                right: w,
+                bottom: h,
+            };
+            FillRect(dc, &full_rc, bg_brush);
+            let _ = DeleteObject(bg_brush);
+
+            let text_left = if let Some(c) = swatch {
+                let sw_brush = CreateSolidBrush(COLORREF(
+                    (c.r as u32) | ((c.g as u32) << 8) | ((c.b as u32) << 16),
+                ));
+                let sw_rc = RECT {
+                    left: 14,
+                    top: 14,
+                    right: 88,
+                    bottom: h - 14,
+                };
+                FillRect(dc, &sw_rc, sw_brush);
+                let _ = DeleteObject(sw_brush);
+                104
+            } else {
+                16
+            };
+
+            let font = create_card_font(
+                if swatch.is_some() { 15 } else { 16 },
+                if swatch.is_some() {
+                    FW_SEMIBOLD.0 as i32
+                } else {
+                    FW_NORMAL.0 as i32
+                },
+            );
+            let prev_font = SelectObject(dc, font);
+            SetBkMode(dc, TRANSPARENT);
+            SetTextColor(dc, COLORREF(0x0029_231F));
+            let mut wide: Vec<u16> = text.encode_utf16().collect();
+            let mut text_rc = RECT {
+                left: text_left,
+                top: if swatch.is_some() { 32 } else { 14 },
+                right: w - 14,
+                bottom: h - 14,
+            };
+            DrawTextW(
+                dc,
+                &mut wide,
+                &mut text_rc,
+                DT_LEFT | DT_WORDBREAK | DT_NOPREFIX,
+            );
+
+            SelectObject(dc, prev_font);
+            let _ = DeleteObject(font);
+
+            let slice = std::slice::from_raw_parts(bits as *const u8, bgra.len());
+            bgra.copy_from_slice(slice);
+            for px in bgra.as_chunks_mut::<4>().0 {
+                px[3] = 255;
+            }
+
+            SelectObject(dc, prev_bmp);
+            let _ = DeleteObject(bmp);
+        }
+        let _ = DeleteDC(dc);
+    }
+
+    CapturedFrame::new(PhysicalRect::new(0, 0, w as u32, h as u32), bgra)
+        .expect("card dimensions are valid")
+}
+
+unsafe fn create_card_font(height: i32, weight: i32) -> windows::Win32::Graphics::Gdi::HFONT {
+    CreateFontW(
+        -height,
+        0,
+        0,
+        0,
+        weight,
+        0,
+        0,
+        0,
+        DEFAULT_CHARSET.0 as u32,
+        OUT_DEFAULT_PRECIS.0 as u32,
+        CLIP_DEFAULT_PRECIS.0 as u32,
+        CLEARTYPE_QUALITY.0 as u32,
+        (DEFAULT_PITCH.0 | FF_SWISS.0) as u32,
+        w!("Segoe UI"),
+    )
 }
