@@ -81,14 +81,14 @@ pub enum ToolbarAction {
 }
 
 impl ToolbarAction {
-    pub const ALL: [Self; 4] = [Self::Pin, Self::Save, Self::Copy, Self::Cancel];
+    pub const ALL: [Self; 4] = [Self::Pin, Self::Save, Self::Cancel, Self::Copy];
 
-    pub const fn label(&self) -> &'static str {
+    pub const fn tooltip(&self) -> &'static str {
         match self {
-            Self::Pin => "贴图",
-            Self::Save => "保存",
-            Self::Copy => "复制",
-            Self::Cancel => "取消",
+            Self::Pin => "贴图 (F3)",
+            Self::Save => "保存 (Ctrl+S)",
+            Self::Cancel => "取消 (Esc)",
+            Self::Copy => "复制 (Enter)",
         }
     }
 }
@@ -140,7 +140,7 @@ impl CaptureSession {
         !matches!(self.drag, DragMode::Moving { .. }) && self.hovered_action.is_none()
     }
 
-    /// 选区完成后在选区下方生成浮动操作栏（贴图 / 保存 / 复制 / 取消），触底时自动上翻。
+    /// 选区完成后在选区下方生成白色图标操作栏（抓手 + 贴图 / 保存 / 取消 / 复制），触底时自动上翻。
     pub fn toolbar_layout(&self) -> Option<(PhysicalRect, [ToolbarButton; 4])> {
         if !matches!(self.drag, DragMode::Idle) {
             return None;
@@ -155,12 +155,13 @@ impl CaptureSession {
         let mb = monitor.bounds;
         let scale = monitor.scale_factor().clamp(1.0, 3.0);
 
-        let pad = (6.0 * scale).round() as i32;
+        let pad_x = (8.0 * scale).round() as i32;
+        let pad_y = (5.0 * scale).round() as i32;
+        let grip_w = (16.0 * scale).round() as i32;
         let gap = (4.0 * scale).round() as i32;
-        let btn_w = (54.0 * scale).round() as i32;
-        let btn_h = (28.0 * scale).round() as i32;
-        let bar_w = pad * 2 + btn_w * 4 + gap * 3;
-        let bar_h = pad * 2 + btn_h;
+        let btn_size = (32.0 * scale).round() as i32;
+        let bar_w = pad_x * 2 + grip_w + btn_size * 4 + gap * 3;
+        let bar_h = pad_y * 2 + btn_size;
         let margin = (10.0 * scale).round() as i32;
 
         let bar_x = (sel.right() - bar_w).clamp(mb.x + 8, (mb.right() - bar_w - 8).max(mb.x + 8));
@@ -179,11 +180,11 @@ impl CaptureSession {
         }; 4];
 
         for (i, &action) in ToolbarAction::ALL.iter().enumerate() {
-            let bx = bar_x + pad + i as i32 * (btn_w + gap);
-            let by = bar_y + pad;
+            let bx = bar_x + pad_x + grip_w + i as i32 * (btn_size + gap);
+            let by = bar_y + pad_y;
             buttons[i] = ToolbarButton {
                 action,
-                rect: PhysicalRect::new(bx, by, btn_w as u32, btn_h as u32),
+                rect: PhysicalRect::new(bx, by, btn_size as u32, btn_size as u32),
             };
         }
 

@@ -156,8 +156,8 @@ fn capture_output_into(
     virtual_bounds: PhysicalRect,
     dst_bgra: &mut [u8],
 ) -> Result<(), CaptureError> {
-    // 新建的桌面复制对象在 DWM 未提交新画面前 LastPresentTime 为 0（纹理全黑），绝不可采纳；
-    // 若静止桌面在短超时内无新帧，则交由上层自动回退到 GDI 抓取当前画面。
+    // 新建的桌面复制对象在 DWM 未提交实际桌面画面前，可能返回 AccumulatedFrames == 0（仅光标更新）
+    // 或 LastPresentTime == 0（未初始化全黑纹理），必须跳过并在超时后回退到 GDI。
     for _ in 0..3 {
         let mut frame_info = DXGI_OUTDUPL_FRAME_INFO::default();
         let mut resource: Option<IDXGIResource> = None;
@@ -165,7 +165,7 @@ fn capture_output_into(
         match unsafe { duplication.AcquireNextFrame(30, &mut frame_info, &mut resource) } {
             Ok(()) => {
                 let _release = FrameReleaseGuard(duplication);
-                if frame_info.LastPresentTime == 0 {
+                if frame_info.AccumulatedFrames == 0 || frame_info.LastPresentTime == 0 {
                     continue;
                 }
                 let Some(res) = resource else {

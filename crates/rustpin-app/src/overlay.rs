@@ -26,7 +26,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WNDCLASSW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
-use crate::render::render_monitor;
+use crate::render::{render_monitor, MonitorCache};
 use crate::session::{CaptureOutcome, CaptureSession, HitTarget, ResizeHandle};
 use crate::text::FontSet;
 
@@ -126,6 +126,7 @@ struct WindowCtx {
     monitor_index: usize,
     shared: Rc<RefCell<SharedState>>,
     backbuffer: BackBuffer,
+    cache: MonitorCache,
     fonts: FontSet,
 }
 
@@ -180,13 +181,20 @@ impl ActiveOverlay {
         for (idx, monitor) in monitors.iter().enumerate() {
             let b = monitor.bounds;
             let mut backbuffer = BackBuffer::new(b.width as i32, b.height as i32)?;
+            let cache = MonitorCache::build(&shared.borrow().session.snapshot, monitor);
             let fonts = FontSet::new(monitor.scale_factor().clamp(1.0, 3.0));
-            let runs = render_monitor(&shared.borrow().session, monitor, backbuffer.pixels_mut());
+            let runs = render_monitor(
+                &shared.borrow().session,
+                monitor,
+                &cache,
+                backbuffer.pixels_mut(),
+            );
             fonts.draw_runs(backbuffer.mem_dc, &runs);
             ctx_vec.push(WindowCtx {
                 monitor_index: idx,
                 shared: Rc::clone(&shared),
                 backbuffer,
+                cache,
                 fonts,
             });
         }
@@ -314,7 +322,12 @@ unsafe extern "system" fn overlay_wnd_proc(
             {
                 let shared = ctx.shared.borrow();
                 let monitor = &shared.session.monitors[ctx.monitor_index];
-                let runs = render_monitor(&shared.session, monitor, ctx.backbuffer.pixels_mut());
+                let runs = render_monitor(
+                    &shared.session,
+                    monitor,
+                    &ctx.cache,
+                    ctx.backbuffer.pixels_mut(),
+                );
                 ctx.fonts.draw_runs(ctx.backbuffer.mem_dc, &runs);
             }
             let mut ps = PAINTSTRUCT::default();

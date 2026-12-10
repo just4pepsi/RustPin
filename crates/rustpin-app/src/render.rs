@@ -1,20 +1,70 @@
-use rustpin_core::{MonitorInfo, PhysicalPoint, PhysicalRect, Rgba};
+use rustpin_core::{CapturedFrame, MonitorInfo, PhysicalPoint, PhysicalRect, Rgba};
 
 use crate::session::{CaptureSession, ResizeHandle, ToolbarAction};
 use crate::text::{TextAlign, TextRun, TextStyle};
 
 const ACCENT: Rgba = Rgba::new(0x25, 0x89, 0xFF, 0xFF);
-const ACCENT_HOVER: Rgba = Rgba::new(0x3D, 0x99, 0xFF, 0xFF);
 const ACCENT_SOFT: Rgba = Rgba::new(0x25, 0x89, 0xFF, 0x66);
 const CONTRAST_OUTLINE: Rgba = Rgba::new(0x00, 0x00, 0x00, 0x8C);
 const WHITE: Rgba = Rgba::new(0xFF, 0xFF, 0xFF, 0xFF);
 const GLASS_BG: Rgba = Rgba::new(0x18, 0x1A, 0x20, 0xE8);
 const GLASS_BORDER: Rgba = Rgba::new(0xFF, 0xFF, 0xFF, 0x26);
 const GLASS_DIVIDER: Rgba = Rgba::new(0xFF, 0xFF, 0xFF, 0x16);
-const BTN_HOVER_BG: Rgba = Rgba::new(0xFF, 0xFF, 0xFF, 0x1F);
+const TOOLBAR_BG: Rgba = Rgba::new(0xFF, 0xFF, 0xFF, 0xFA);
+const TOOLBAR_BORDER: Rgba = Rgba::new(0xE2, 0xE6, 0xED, 0xFF);
+const TOOLBAR_HOVER: Rgba = Rgba::new(0xEE, 0xF1, 0xF6, 0xFF);
+const TOOLBAR_GRIP: Rgba = Rgba::new(0xC2, 0xC8, 0xD4, 0xFF);
+const TOOLBAR_ICON: Rgba = Rgba::new(0x1F, 0x23, 0x29, 0xFF);
 const TEXT_PRIMARY: Rgba = Rgba::new(0xF5, 0xF7, 0xFA, 0xFF);
 const TEXT_SECONDARY: Rgba = Rgba::new(0x9A, 0xA3, 0xB2, 0xFF);
 const TEXT_HINT: Rgba = Rgba::new(0x78, 0x82, 0x94, 0xFF);
+
+/// 预计算单块显示器的原图与压暗底图，使每帧重绘退化为纯 memcpy，避免高刷屏拖拽掉帧。
+pub struct MonitorCache {
+    raw_bgra: Vec<u8>,
+    veiled_bgra: Vec<u8>,
+}
+
+impl MonitorCache {
+    pub fn build(snapshot: &CapturedFrame, monitor: &MonitorInfo) -> Self {
+        let mb = monitor.bounds;
+        let w = mb.width as usize;
+        let h = mb.height as usize;
+        let src_x0 = (mb.x - snapshot.bounds.x).max(0) as usize;
+        let src_y0 = (mb.y - snapshot.bounds.y).max(0) as usize;
+        let byte_len = w * h * 4;
+
+        let mut raw_bgra = vec![0u8; byte_len];
+        let mut veiled_bgra = vec![0u8; byte_len];
+
+        for y in 0..h {
+            let Some(src_row) = snapshot.row_bytes((src_y0 + y) as u32) else {
+                continue;
+            };
+            let src_slice = &src_row[src_x0 * 4..(src_x0 + w) * 4];
+            let dst_range = y * w * 4..(y + 1) * w * 4;
+            raw_bgra[dst_range.clone()].copy_from_slice(src_slice);
+            for (&[b, g, r, _], d) in src_slice
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(veiled_bgra[dst_range].as_chunks_mut::<4>().0.iter_mut())
+            {
+                *d = [
+                    ((b as u32 * 138) >> 8) as u8,
+                    ((g as u32 * 138) >> 8) as u8,
+                    ((r as u32 * 138) >> 8) as u8,
+                    255,
+                ];
+            }
+        }
+
+        Self {
+            raw_bgra,
+            veiled_bgra,
+        }
+    }
+}
 
 struct Surface<'a> {
     width: usize,
@@ -65,9 +115,16 @@ impl<'a> Surface<'a> {
                 }
             }
         } else {
+            let a = c.a as u32;
+            let inv = 255 - a;
             for py in y0..y1 {
-                for px in x0..x1 {
-                    self.blend_pixel(px, py, c, 1.0);
+                let row_start = (py as usize * self.width + x0 as usize) * 4;
+                let row = &mut self.bgra[row_start..row_start + (x1 - x0) as usize * 4];
+                for px in row.as_chunks_mut::<4>().0 {
+                    px[0] = ((c.b as u32 * a + px[0] as u32 * inv) / 255) as u8;
+                    px[1] = ((c.g as u32 * a + px[1] as u32 * inv) / 255) as u8;
+                    px[2] = ((c.r as u32 * a + px[2] as u32 * inv) / 255) as u8;
+                    px[3] = 255;
                 }
             }
         }
@@ -86,14 +143,19 @@ impl<'a> Surface<'a> {
         );
     }
 
-    /// 使用有符号距离场 (SDF) 绘制抗锯齿圆角矩形。
+    /// 仅在四个圆角带计算 SDF，中间矩形区域直接走整行填充，兼顾抗锯齿与高帧率。
     fn fill_rounded_rect(&mut self, r: PhysicalRect, radius: f32, c: Rgba) {
-        let x0 = r.x.max(0);
-        let y0 = r.y.max(0);
-        let x1 = r.right().min(self.width as i32);
-        let y1 = r.bottom().min(self.height as i32);
-        if x1 <= x0 || y1 <= y0 {
+        let corner = (radius.ceil() as i32)
+            .min(r.width as i32 / 2)
+            .min(r.height as i32 / 2);
+        if corner <= 0 {
+            self.fill_rect(r.x, r.y, r.width as i32, r.height as i32, c);
             return;
+        }
+
+        let mid_h = r.height as i32 - corner * 2;
+        if mid_h > 0 {
+            self.fill_rect(r.x, r.y + corner, r.width as i32, mid_h, c);
         }
 
         let cx = r.x as f32 + r.width as f32 * 0.5;
@@ -101,14 +163,19 @@ impl<'a> Surface<'a> {
         let hx = r.width as f32 * 0.5 - radius;
         let hy = r.height as f32 * 0.5 - radius;
 
-        for py in y0..y1 {
-            let dy = (py as f32 + 0.5 - cy).abs() - hy;
-            for px in x0..x1 {
-                let dx = (px as f32 + 0.5 - cx).abs() - hx;
-                let dist = sd_rounded_box(dx, dy, radius);
-                let cov = (0.5 - dist).clamp(0.0, 1.0);
-                if cov > 0.0 {
-                    self.blend_pixel(px, py, c, cov);
+        for band in [r.y..r.y + corner, r.bottom() - corner..r.bottom()] {
+            let y0 = band.start.max(0);
+            let y1 = band.end.min(self.height as i32);
+            let x0 = r.x.max(0);
+            let x1 = r.right().min(self.width as i32);
+            for py in y0..y1 {
+                let dy = (py as f32 + 0.5 - cy).abs() - hy;
+                for px in x0..x1 {
+                    let dx = (px as f32 + 0.5 - cx).abs() - hx;
+                    let cov = (0.5 - sd_rounded_box(dx, dy, radius)).clamp(0.0, 1.0);
+                    if cov > 0.0 {
+                        self.blend_pixel(px, py, c, cov);
+                    }
                 }
             }
         }
@@ -143,44 +210,16 @@ impl<'a> Surface<'a> {
         }
     }
 
-    fn draw_soft_shadow(
-        &mut self,
-        r: PhysicalRect,
-        radius: f32,
-        spread: i32,
-        offset_y: i32,
-        max_alpha: u8,
-    ) {
-        let sy = r.y + offset_y;
-        let x0 = (r.x - spread).max(0);
-        let y0 = (sy - spread).max(0);
-        let x1 = (r.right() + spread).min(self.width as i32);
-        let y1 = (sy + r.height as i32 + spread).min(self.height as i32);
-        if x1 <= x0 || y1 <= y0 {
-            return;
-        }
-
-        let cx = r.x as f32 + r.width as f32 * 0.5;
-        let cy = sy as f32 + r.height as f32 * 0.5;
-        let hx = r.width as f32 * 0.5 - radius;
-        let hy = r.height as f32 * 0.5 - radius;
-        let inv_spread = 1.0 / (spread.max(1) as f32);
-        let shadow_color = Rgba::new(0, 0, 0, max_alpha);
-
-        for py in y0..y1 {
-            let dy = (py as f32 + 0.5 - cy).abs() - hy;
-            for px in x0..x1 {
-                let dx = (px as f32 + 0.5 - cx).abs() - hx;
-                let dist = sd_rounded_box(dx, dy, radius);
-                if dist <= 0.0 {
-                    continue;
-                }
-                let t = (1.0 - dist * inv_spread).clamp(0.0, 1.0);
-                let falloff = t * t;
-                if falloff > 0.004 {
-                    self.blend_pixel(px, py, shadow_color, falloff);
-                }
-            }
+    /// 3 层轻量叠加投影，替代逐像素 sqrt 模糊以保持 120fps 流畅度。
+    fn draw_soft_shadow(&mut self, r: PhysicalRect, radius: f32, offset_y: i32) {
+        for (expand, alpha) in [(6, 16u8), (3, 24u8), (1, 34u8)] {
+            let sr = PhysicalRect::new(
+                r.x - expand,
+                r.y + offset_y - expand / 2,
+                (r.width as i32 + expand * 2).max(0) as u32,
+                (r.height as i32 + expand * 2).max(0) as u32,
+            );
+            self.fill_rounded_rect(sr, radius + expand as f32 * 0.5, Rgba::new(0, 0, 0, alpha));
         }
     }
 
@@ -194,8 +233,7 @@ impl<'a> Surface<'a> {
             let dy = py as f32 + 0.5 - cy;
             for px in x0..x1 {
                 let dx = px as f32 + 0.5 - cx;
-                let dist = (dx * dx + dy * dy).sqrt() - radius;
-                let cov = (0.5 - dist).clamp(0.0, 1.0);
+                let cov = (0.5 - ((dx * dx + dy * dy).sqrt() - radius)).clamp(0.0, 1.0);
                 if cov > 0.0 {
                     self.blend_pixel(px, py, c, cov);
                 }
@@ -223,6 +261,34 @@ impl<'a> Surface<'a> {
             }
         }
     }
+
+    fn draw_line_aa(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, width: f32, c: Rgba) {
+        let half = width * 0.5;
+        let pad = half + 1.5;
+        let min_x = x0.min(x1).floor() as i32 - pad.ceil() as i32;
+        let max_x = x0.max(x1).ceil() as i32 + pad.ceil() as i32;
+        let min_y = y0.min(y1).floor() as i32 - pad.ceil() as i32;
+        let max_y = y0.max(y1).ceil() as i32 + pad.ceil() as i32;
+
+        let vx = x1 - x0;
+        let vy = y1 - y0;
+        let len_sq = (vx * vx + vy * vy).max(1e-6);
+
+        for py in min_y.max(0)..=max_y.min(self.height as i32 - 1) {
+            let fy = py as f32 + 0.5;
+            for px in min_x.max(0)..=max_x.min(self.width as i32 - 1) {
+                let fx = px as f32 + 0.5;
+                let t = (((fx - x0) * vx + (fy - y0) * vy) / len_sq).clamp(0.0, 1.0);
+                let dx = fx - (x0 + t * vx);
+                let dy = fy - (y0 + t * vy);
+                let dist = (dx * dx + dy * dy).sqrt() - half;
+                let cov = (0.5 - dist).clamp(0.0, 1.0);
+                if cov > 0.0 {
+                    self.blend_pixel(px, py, c, cov);
+                }
+            }
+        }
+    }
 }
 
 #[inline]
@@ -237,6 +303,7 @@ fn sd_rounded_box(dx: f32, dy: f32, radius: f32) -> f32 {
 pub fn render_monitor(
     session: &CaptureSession,
     monitor: &MonitorInfo,
+    cache: &MonitorCache,
     dst_bgra: &mut [u8],
 ) -> Vec<TextRun> {
     let mb = monitor.bounds;
@@ -244,14 +311,14 @@ pub fn render_monitor(
     let h = mb.height as usize;
     let scale = monitor.scale_factor().clamp(1.0, 3.0);
 
-    copy_and_veil_background(session, mb, dst_bgra);
+    blit_cached_background(session, mb, cache, dst_bgra);
 
     let mut surface = Surface {
         width: w,
         height: h,
         bgra: dst_bgra,
     };
-    let mut texts = Vec::with_capacity(4);
+    let mut texts = Vec::with_capacity(5);
 
     if let Some(sel) = session.selection {
         draw_selection(&mut surface, sel, mb, scale, &mut texts);
@@ -263,6 +330,31 @@ pub fn render_monitor(
     }
 
     texts
+}
+
+fn blit_cached_background(
+    session: &CaptureSession,
+    mb: PhysicalRect,
+    cache: &MonitorCache,
+    dst_bgra: &mut [u8],
+) {
+    dst_bgra.copy_from_slice(&cache.veiled_bgra);
+
+    let Some(sel) = session.selection.and_then(|s| s.intersect(&mb)) else {
+        return;
+    };
+
+    let stride = mb.width as usize * 4;
+    let sx0 = (sel.x - mb.x) as usize * 4;
+    let sx1 = (sel.right() - mb.x) as usize * 4;
+    let sy0 = (sel.y - mb.y) as usize;
+    let sy1 = (sel.bottom() - mb.y) as usize;
+
+    for y in sy0..sy1 {
+        let row_start = y * stride + sx0;
+        let row_end = y * stride + sx1;
+        dst_bgra[row_start..row_end].copy_from_slice(&cache.raw_bgra[row_start..row_end]);
+    }
 }
 
 fn draw_toolbar(
@@ -285,19 +377,28 @@ fn draw_toolbar(
         bar_global.width,
         bar_global.height,
     );
-    let radius = 8.0 * scale;
-    let btn_radius = 5.0 * scale;
+    let radius = 10.0 * scale;
+    let btn_radius = 6.0 * scale;
 
-    surface.draw_soft_shadow(
-        bar_local,
-        radius,
-        (12.0 * scale).round() as i32,
-        (4.0 * scale).round() as i32,
-        110,
-    );
-    surface.fill_rounded_rect(bar_local, radius, GLASS_BG);
-    surface.stroke_rounded_rect(bar_local, radius, 1.0, GLASS_BORDER);
+    surface.draw_soft_shadow(bar_local, radius, (3.0 * scale).round() as i32);
+    surface.fill_rounded_rect(bar_local, radius, TOOLBAR_BG);
+    surface.stroke_rounded_rect(bar_local, radius, 1.0, TOOLBAR_BORDER);
 
+    // 左侧 6 点抓手装饰。
+    let grip_cx = bar_local.x as f32 + 12.0 * scale;
+    let grip_cy = bar_local.y as f32 + bar_local.height as f32 * 0.5;
+    for col in [-1.0f32, 1.0] {
+        for row in [-1.0f32, 0.0, 1.0] {
+            surface.fill_circle(
+                grip_cx + col * 2.2 * scale,
+                grip_cy + row * 4.2 * scale,
+                1.1 * scale,
+                TOOLBAR_GRIP,
+            );
+        }
+    }
+
+    let mut hovered_btn = None;
     for btn in buttons {
         let local = PhysicalRect::new(
             btn.rect.x - mb.x,
@@ -306,87 +407,83 @@ fn draw_toolbar(
             btn.rect.height,
         );
         let hovered = session.hovered_action == Some(btn.action);
-        let is_primary = btn.action == ToolbarAction::Copy;
-
-        if is_primary {
-            let fill = if hovered { ACCENT_HOVER } else { ACCENT };
-            surface.fill_rounded_rect(local, btn_radius, fill);
-        } else if hovered {
-            surface.fill_rounded_rect(local, btn_radius, BTN_HOVER_BG);
+        if hovered {
+            surface.fill_rounded_rect(local, btn_radius, TOOLBAR_HOVER);
+            hovered_btn = Some((btn.action, local));
         }
 
+        let cx = local.x as f32 + local.width as f32 * 0.5;
+        let cy = local.y as f32 + local.height as f32 * 0.5;
+        draw_toolbar_icon(surface, btn.action, cx, cy, scale);
+    }
+
+    if let Some((action, btn_local)) = hovered_btn {
+        let tip = action.tooltip();
+        let tip_w = ((tip.chars().count() as f32 * 8.5 + 18.0) * scale).round() as i32;
+        let tip_h = (24.0 * scale).round() as i32;
+        let tip_x = (btn_local.x + btn_local.width as i32 / 2 - tip_w / 2)
+            .clamp(8, (mb.width as i32 - tip_w - 8).max(8));
+        let tip_y = if bar_local.bottom() + 6 + tip_h < mb.height as i32 {
+            bar_local.bottom() + 6
+        } else {
+            (bar_local.y - 6 - tip_h).max(4)
+        };
+        let tip_rect = PhysicalRect::new(tip_x, tip_y, tip_w as u32, tip_h as u32);
+        surface.fill_rounded_rect(tip_rect, 5.0 * scale, GLASS_BG);
         texts.push(TextRun {
-            x: local.x,
-            y: local.y,
-            width: local.width as i32,
-            height: local.height as i32,
-            text: btn.action.label().into(),
-            style: TextStyle::UiSemibold,
+            x: tip_x,
+            y: tip_y,
+            width: tip_w,
+            height: tip_h,
+            text: tip.into(),
+            style: TextStyle::UiCaption,
             align: TextAlign::Center,
-            color: if is_primary || hovered {
-                WHITE
-            } else {
-                TEXT_PRIMARY
-            },
+            color: TEXT_PRIMARY,
         });
     }
 }
 
-/// 将当前显示器视口对应的截图切片与选区暗色遮罩合并为单遍拷贝，减少全屏重绘开销。
-fn copy_and_veil_background(session: &CaptureSession, mb: PhysicalRect, dst_bgra: &mut [u8]) {
-    let snap = &session.snapshot;
-    let src_x0 = (mb.x - snap.bounds.x).max(0) as usize;
-    let src_y0 = (mb.y - snap.bounds.y).max(0) as usize;
-    let w = mb.width as usize;
-    let h = mb.height as usize;
-
-    let local_sel = session.selection.and_then(|s| s.intersect(&mb)).map(|r| {
-        (
-            (r.x - mb.x) as usize,
-            (r.y - mb.y) as usize,
-            (r.right() - mb.x) as usize,
-            (r.bottom() - mb.y) as usize,
-        )
-    });
-
-    for y in 0..h {
-        let Some(src_row) = snap.row_bytes((src_y0 + y) as u32) else {
-            continue;
-        };
-        let src_slice = &src_row[src_x0 * 4..(src_x0 + w) * 4];
-        let dst_row = &mut dst_bgra[y * w * 4..(y + 1) * w * 4];
-
-        let clear_range =
-            local_sel.and_then(|(sx0, sy0, sx1, sy1)| (y >= sy0 && y < sy1).then_some(sx0..sx1));
-
-        match clear_range {
-            Some(range) => {
-                darken_slice(
-                    &src_slice[..range.start * 4],
-                    &mut dst_row[..range.start * 4],
-                );
-                dst_row[range.start * 4..range.end * 4]
-                    .copy_from_slice(&src_slice[range.start * 4..range.end * 4]);
-                darken_slice(&src_slice[range.end * 4..], &mut dst_row[range.end * 4..]);
-            }
-            None => darken_slice(src_slice, dst_row),
+fn draw_toolbar_icon(surface: &mut Surface<'_>, action: ToolbarAction, cx: f32, cy: f32, s: f32) {
+    let w = (1.7 * s).max(1.4);
+    let c = TOOLBAR_ICON;
+    match action {
+        ToolbarAction::Pin => {
+            surface.draw_line_aa(cx - 1.5 * s, cy - 6.0 * s, cx + 6.0 * s, cy + 1.5 * s, w, c);
+            surface.draw_line_aa(cx - 4.5 * s, cy + 0.5 * s, cx + 1.5 * s, cy + 6.5 * s, w, c);
+            surface.draw_line_aa(cx - 0.5 * s, cy - 4.5 * s, cx - 3.5 * s, cy + 1.0 * s, w, c);
+            surface.draw_line_aa(cx + 4.5 * s, cy + 0.5 * s, cx + 0.5 * s, cy + 5.0 * s, w, c);
+            surface.draw_line_aa(cx - 1.8 * s, cy + 3.2 * s, cx - 6.0 * s, cy + 6.5 * s, w, c);
         }
-    }
-}
-
-fn darken_slice(src: &[u8], dst: &mut [u8]) {
-    for (&[b, g, r, _], d) in src
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .zip(dst.as_chunks_mut::<4>().0.iter_mut())
-    {
-        *d = [
-            ((b as u32 * 138) >> 8) as u8,
-            ((g as u32 * 138) >> 8) as u8,
-            ((r as u32 * 138) >> 8) as u8,
-            255,
-        ];
+        ToolbarAction::Save => {
+            surface.draw_line_aa(cx, cy - 6.5 * s, cx, cy + 2.5 * s, w, c);
+            surface.draw_line_aa(cx - 3.8 * s, cy - 1.2 * s, cx, cy + 2.6 * s, w, c);
+            surface.draw_line_aa(cx + 3.8 * s, cy - 1.2 * s, cx, cy + 2.6 * s, w, c);
+            surface.draw_line_aa(cx - 6.2 * s, cy + 3.5 * s, cx - 6.2 * s, cy + 6.2 * s, w, c);
+            surface.draw_line_aa(cx - 6.2 * s, cy + 6.2 * s, cx + 6.2 * s, cy + 6.2 * s, w, c);
+            surface.draw_line_aa(cx + 6.2 * s, cy + 3.5 * s, cx + 6.2 * s, cy + 6.2 * s, w, c);
+        }
+        ToolbarAction::Cancel => {
+            let r = 5.2 * s;
+            surface.draw_line_aa(cx - r, cy - r, cx + r, cy + r, w, c);
+            surface.draw_line_aa(cx + r, cy - r, cx - r, cy + r, w, c);
+        }
+        ToolbarAction::Copy => {
+            let back = PhysicalRect::new(
+                (cx - 6.2 * s).round() as i32,
+                (cy - 6.2 * s).round() as i32,
+                (9.2 * s).round() as u32,
+                (9.2 * s).round() as u32,
+            );
+            let front = PhysicalRect::new(
+                (cx - 2.6 * s).round() as i32,
+                (cy - 2.6 * s).round() as i32,
+                (9.2 * s).round() as u32,
+                (9.2 * s).round() as u32,
+            );
+            surface.stroke_rounded_rect(back, 2.0 * s, w, c);
+            surface.fill_rounded_rect(front, 2.0 * s, TOOLBAR_BG);
+            surface.stroke_rounded_rect(front, 2.0 * s, w, c);
+        }
     }
 }
 
@@ -403,7 +500,6 @@ fn draw_selection(
     let lh = sel.height as i32;
     let border = (1.5 * scale).round().max(1.0) as i32;
 
-    // 外层 1px 暗色对比描边确保在纯白背景下依然清晰锐利。
     surface.stroke_rect(
         lx - border - 1,
         ly - border - 1,
@@ -446,13 +542,7 @@ fn draw_selection(
         };
 
         let pill_rect = PhysicalRect::new(pill_x, pill_y, pill_w as u32, pill_h as u32);
-        surface.draw_soft_shadow(
-            pill_rect,
-            radius,
-            (8.0 * scale).round() as i32,
-            (3.0 * scale).round() as i32,
-            95,
-        );
+        surface.draw_soft_shadow(pill_rect, radius, (2.0 * scale).round() as i32);
         surface.fill_rounded_rect(pill_rect, radius, GLASS_BG);
         surface.stroke_rounded_rect(pill_rect, radius, 1.0, GLASS_BORDER);
 
@@ -491,7 +581,6 @@ fn draw_magnifier(
     let cy = session.cursor.y - mb.y;
     let offset = (20.0 * scale).round() as i32;
 
-    // 放大镜默认位于光标右下方，贴近屏幕边缘时自动翻转防止裁切。
     let px = if cx + offset + panel_w + 8 <= mb.width as i32 {
         cx + offset
     } else {
@@ -504,13 +593,7 @@ fn draw_magnifier(
     };
 
     let panel_rect = PhysicalRect::new(px, py, panel_w as u32, panel_h as u32);
-    surface.draw_soft_shadow(
-        panel_rect,
-        radius,
-        (14.0 * scale).round() as i32,
-        (6.0 * scale).round() as i32,
-        115,
-    );
+    surface.draw_soft_shadow(panel_rect, radius, (4.0 * scale).round() as i32);
     surface.fill_rounded_rect(panel_rect, radius, GLASS_BG);
 
     let loupe_x = px + (panel_w - loupe_size) / 2;
