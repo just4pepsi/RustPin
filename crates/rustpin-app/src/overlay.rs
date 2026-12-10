@@ -1,0 +1,476 @@
+use std::cell::RefCell;
+use std::mem::size_of;
+use std::ptr::null_mut;
+use std::rc::Rc;
+use std::sync::Once;
+
+use rustpin_core::{CapturedFrame, MonitorInfo, PhysicalPoint};
+use windows::core::{w, PCWSTR};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::Graphics::Gdi::{
+    BeginPaint, BitBlt, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, EndPaint,
+    InvalidateRect, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP,
+    HDC, HGDIOBJ, PAINTSTRUCT, SRCCOPY,
+};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetKeyState, ReleaseCapture, SetCapture, SetFocus, VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_F3,
+    VK_LEFT, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_UP,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetCursorPos, GetWindowLongPtrW, LoadCursorW,
+    PostMessageW, RegisterClassW, SetCursor, SetCursorPos, SetForegroundWindow, SetWindowLongPtrW,
+    ShowWindow, CS_DBLCLKS, GWLP_USERDATA, IDC_CROSS, IDC_HAND, IDC_SIZEALL, IDC_SIZENESW,
+    IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, SW_SHOW, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDBLCLK,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR, WM_USER,
+    WNDCLASSW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+};
+
+use crate::render::render_monitor;
+use crate::session::{CaptureOutcome, CaptureSession, HitTarget, ResizeHandle};
+use crate::text::FontSet;
+
+pub const WM_CAPTURE_DONE: u32 = WM_USER + 201;
+
+const OVERLAY_CLASS: PCWSTR = w!("RustPin.OverlayWindow");
+static REGISTER_CLASS: Once = Once::new();
+
+struct BackBuffer {
+    mem_dc: HDC,
+    bitmap: HBITMAP,
+    prev: HGDIOBJ,
+    bits: *mut u8,
+    byte_len: usize,
+    width: i32,
+    height: i32,
+}
+
+impl BackBuffer {
+    fn new(width: i32, height: i32) -> Result<Self, windows::core::Error> {
+        let bmi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: width,
+                biHeight: -height,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+
+        unsafe {
+            let mem_dc = CreateCompatibleDC(HDC::default());
+            if mem_dc.is_invalid() {
+                return Err(windows::core::Error::from_win32());
+            }
+            let mut bits = null_mut();
+            let bitmap = CreateDIBSection(mem_dc, &bmi, DIB_RGB_COLORS, &mut bits, None, 0)?;
+            let prev = SelectObject(mem_dc, bitmap);
+            Ok(Self {
+                mem_dc,
+                bitmap,
+                prev,
+                bits: bits as *mut u8,
+                byte_len: (width as usize) * (height as usize) * 4,
+                width,
+                height,
+            })
+        }
+    }
+
+    fn pixels_mut(&mut self) -> &mut [u8] {
+        unsafe { std::slice::from_raw_parts_mut(self.bits, self.byte_len) }
+    }
+}
+
+impl Drop for BackBuffer {
+    fn drop(&mut self) {
+        unsafe {
+            SelectObject(self.mem_dc, self.prev);
+            let _ = DeleteObject(self.bitmap);
+            let _ = DeleteDC(self.mem_dc);
+        }
+    }
+}
+
+struct SharedState {
+    controller: HWND,
+    session: CaptureSession,
+    windows: Vec<HWND>,
+    outcome: Option<CaptureOutcome>,
+}
+
+impl SharedState {
+    fn finish(&mut self, outcome: CaptureOutcome) {
+        if self.outcome.is_none() {
+            self.outcome = Some(outcome);
+            unsafe {
+                let _ = PostMessageW(self.controller, WM_CAPTURE_DONE, WPARAM(0), LPARAM(0));
+            }
+        }
+    }
+
+    fn invalidate_all(&self) {
+        // 仅标记脏区异步重绘，避免高频鼠标移动期间同步触发 WM_PAINT 造成 RefCell 重入与多余渲染。
+        for &hwnd in &self.windows {
+            unsafe {
+                let _ = InvalidateRect(hwnd, None, false);
+            }
+        }
+    }
+}
+
+struct WindowCtx {
+    monitor_index: usize,
+    shared: Rc<RefCell<SharedState>>,
+    backbuffer: BackBuffer,
+    fonts: FontSet,
+}
+
+struct OverlayInner {
+    shared: Rc<RefCell<SharedState>>,
+    // 使用定长堆切片确保各元素地址稳定，供 Win32 窗口的 GWLP_USERDATA 长期安全引用。
+    ctxs: Box<[WindowCtx]>,
+}
+
+impl OverlayInner {
+    fn destroy_windows(&mut self) {
+        let hwnds = std::mem::take(&mut self.shared.borrow_mut().windows);
+        for hwnd in hwnds {
+            unsafe {
+                SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+                let _ = DestroyWindow(hwnd);
+            }
+        }
+    }
+}
+
+/// 为每块显示器独立创建物理像素 1:1 贴合的全屏无边框 Overlay，规避混合 DPI 跨屏模糊与错位。
+pub struct ActiveOverlay {
+    inner: Option<OverlayInner>,
+}
+
+impl ActiveOverlay {
+    pub fn start(
+        controller: HWND,
+        monitors: Vec<MonitorInfo>,
+        snapshot: CapturedFrame,
+    ) -> Result<Self, windows::core::Error> {
+        register_overlay_class();
+
+        let mut cursor = POINT::default();
+        unsafe {
+            let _ = GetCursorPos(&mut cursor);
+        }
+
+        let shared = Rc::new(RefCell::new(SharedState {
+            controller,
+            session: CaptureSession::new(
+                snapshot,
+                monitors.clone(),
+                PhysicalPoint::new(cursor.x, cursor.y),
+            ),
+            windows: Vec::with_capacity(monitors.len()),
+            outcome: None,
+        }));
+
+        let mut ctx_vec = Vec::with_capacity(monitors.len());
+        for (idx, monitor) in monitors.iter().enumerate() {
+            let b = monitor.bounds;
+            let mut backbuffer = BackBuffer::new(b.width as i32, b.height as i32)?;
+            let fonts = FontSet::new(monitor.scale_factor().clamp(1.0, 3.0));
+            let runs = render_monitor(&shared.borrow().session, monitor, backbuffer.pixels_mut());
+            fonts.draw_runs(backbuffer.mem_dc, &runs);
+            ctx_vec.push(WindowCtx {
+                monitor_index: idx,
+                shared: Rc::clone(&shared),
+                backbuffer,
+                fonts,
+            });
+        }
+        let mut ctxs = ctx_vec.into_boxed_slice();
+
+        let hinstance = unsafe { GetModuleHandleW(None)? };
+        let mut focus_hwnd = HWND::default();
+
+        for (idx, monitor) in monitors.iter().enumerate() {
+            let b = monitor.bounds;
+            let ctx_ptr = &mut ctxs[idx] as *mut WindowCtx as isize;
+            let hwnd = unsafe {
+                CreateWindowExW(
+                    WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
+                    OVERLAY_CLASS,
+                    w!("RustPin Overlay"),
+                    WS_POPUP,
+                    b.x,
+                    b.y,
+                    b.width as i32,
+                    b.height as i32,
+                    None,
+                    None,
+                    hinstance,
+                    None,
+                )?
+            };
+
+            unsafe {
+                SetWindowLongPtrW(hwnd, GWLP_USERDATA, ctx_ptr);
+                let _ = ShowWindow(hwnd, SW_SHOW);
+            }
+
+            if monitor
+                .bounds
+                .contains(PhysicalPoint::new(cursor.x, cursor.y))
+                || focus_hwnd.0.is_null()
+            {
+                focus_hwnd = hwnd;
+            }
+            shared.borrow_mut().windows.push(hwnd);
+        }
+
+        if !focus_hwnd.0.is_null() {
+            unsafe {
+                let _ = SetForegroundWindow(focus_hwnd);
+                let _ = SetFocus(focus_hwnd);
+            }
+        }
+
+        Ok(Self {
+            inner: Some(OverlayInner { shared, ctxs }),
+        })
+    }
+
+    pub fn take_result(mut self) -> (CapturedFrame, Option<CaptureOutcome>) {
+        let mut inner = self.inner.take().expect("active overlay already consumed");
+        inner.destroy_windows();
+        drop(inner.ctxs);
+        let state = Rc::try_unwrap(inner.shared)
+            .unwrap_or_else(|_| unreachable!("all overlay windows are destroyed"))
+            .into_inner();
+        (state.session.snapshot, state.outcome)
+    }
+}
+
+impl Drop for ActiveOverlay {
+    fn drop(&mut self) {
+        if let Some(mut inner) = self.inner.take() {
+            inner.destroy_windows();
+        }
+    }
+}
+
+fn register_overlay_class() {
+    REGISTER_CLASS.call_once(|| unsafe {
+        let Ok(hinstance) = GetModuleHandleW(None) else {
+            return;
+        };
+        let wc = WNDCLASSW {
+            style: CS_DBLCLKS,
+            lpfnWndProc: Some(overlay_wnd_proc),
+            hInstance: hinstance.into(),
+            lpszClassName: OVERLAY_CLASS,
+            ..Default::default()
+        };
+        RegisterClassW(&wc);
+    });
+}
+
+// 跨屏拖拽时鼠标捕获窗可能收到负客户区坐标，必须先按 i16 符号扩展再换算为全局坐标。
+fn lparam_to_global(ctx: &WindowCtx, lparam: LPARAM) -> PhysicalPoint {
+    let lx = (lparam.0 & 0xFFFF) as i16 as i32;
+    let ly = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+    let mb = ctx.shared.borrow().session.monitors[ctx.monitor_index].bounds;
+    PhysicalPoint::new(mb.x + lx, mb.y + ly)
+}
+
+fn cursor_for_hit(hit: HitTarget) -> PCWSTR {
+    match hit {
+        HitTarget::Outside => IDC_CROSS,
+        HitTarget::Inside => IDC_SIZEALL,
+        HitTarget::Handle(ResizeHandle::TopLeft | ResizeHandle::BottomRight) => IDC_SIZENWSE,
+        HitTarget::Handle(ResizeHandle::TopRight | ResizeHandle::BottomLeft) => IDC_SIZENESW,
+        HitTarget::Handle(ResizeHandle::Top | ResizeHandle::Bottom) => IDC_SIZENS,
+        HitTarget::Handle(ResizeHandle::Left | ResizeHandle::Right) => IDC_SIZEWE,
+    }
+}
+
+unsafe extern "system" fn overlay_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut WindowCtx;
+    if ptr.is_null() {
+        return DefWindowProcW(hwnd, msg, wparam, lparam);
+    }
+    let ctx = &mut *ptr;
+
+    match msg {
+        WM_ERASEBKGND => LRESULT(1),
+        WM_PAINT => {
+            {
+                let shared = ctx.shared.borrow();
+                let monitor = &shared.session.monitors[ctx.monitor_index];
+                let runs = render_monitor(&shared.session, monitor, ctx.backbuffer.pixels_mut());
+                ctx.fonts.draw_runs(ctx.backbuffer.mem_dc, &runs);
+            }
+            let mut ps = PAINTSTRUCT::default();
+            let hdc = BeginPaint(hwnd, &mut ps);
+            let _ = BitBlt(
+                hdc,
+                0,
+                0,
+                ctx.backbuffer.width,
+                ctx.backbuffer.height,
+                ctx.backbuffer.mem_dc,
+                0,
+                0,
+                SRCCOPY,
+            );
+            let _ = EndPaint(hwnd, &ps);
+            LRESULT(0)
+        }
+        WM_SETCURSOR => {
+            let mut pt = POINT::default();
+            let _ = GetCursorPos(&mut pt);
+            let gp = PhysicalPoint::new(pt.x, pt.y);
+            let shared = ctx.shared.borrow();
+            let cursor_id = if shared.session.hit_toolbar(gp).is_some() {
+                IDC_HAND
+            } else {
+                cursor_for_hit(shared.session.hit_test(gp))
+            };
+            if let Ok(cursor) = LoadCursorW(None, cursor_id) {
+                SetCursor(cursor);
+            }
+            LRESULT(1)
+        }
+        WM_LBUTTONDOWN => {
+            let pt = lparam_to_global(ctx, lparam);
+            let mut shared = ctx.shared.borrow_mut();
+            if let Some(action) = shared.session.hit_toolbar(pt) {
+                if let Some(outcome) = shared.session.trigger_toolbar(action) {
+                    shared.finish(outcome);
+                }
+                return LRESULT(0);
+            }
+            SetCapture(hwnd);
+            let _ = SetFocus(hwnd);
+            shared.session.on_left_down(pt);
+            shared.invalidate_all();
+            LRESULT(0)
+        }
+        WM_MOUSEMOVE => {
+            let pt = lparam_to_global(ctx, lparam);
+            let mut shared = ctx.shared.borrow_mut();
+            shared.session.on_mouse_move(pt);
+            shared.invalidate_all();
+            LRESULT(0)
+        }
+        WM_LBUTTONUP => {
+            let pt = lparam_to_global(ctx, lparam);
+            let _ = ReleaseCapture();
+            let mut shared = ctx.shared.borrow_mut();
+            shared.session.on_left_up(pt);
+            shared.invalidate_all();
+            LRESULT(0)
+        }
+        WM_LBUTTONDBLCLK => {
+            let pt = lparam_to_global(ctx, lparam);
+            let mut shared = ctx.shared.borrow_mut();
+            if let Some(outcome) = shared.session.on_double_click(pt) {
+                shared.finish(outcome);
+            }
+            LRESULT(0)
+        }
+        WM_RBUTTONUP => {
+            let mut shared = ctx.shared.borrow_mut();
+            if let Some(outcome) = shared.session.on_right_click() {
+                shared.finish(outcome);
+            } else {
+                shared.invalidate_all();
+            }
+            LRESULT(0)
+        }
+        WM_KEYDOWN => {
+            handle_key_down(ctx, wparam.0 as u16);
+            LRESULT(0)
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+fn handle_key_down(ctx: &WindowCtx, vk: u16) {
+    let ctrl_down = unsafe { GetKeyState(VK_CONTROL.0 as i32) < 0 };
+    let mut shared = ctx.shared.borrow_mut();
+
+    match vk {
+        x if x == VK_ESCAPE.0 => shared.finish(CaptureOutcome::Cancelled),
+        x if x == VK_RETURN.0 => {
+            if let Some(outcome) = shared.session.confirm_copy() {
+                shared.finish(outcome);
+            }
+        }
+        x if x == VK_F3.0 || (x == b'T' as u16 && !ctrl_down) => {
+            if let Some(outcome) = shared.session.confirm_pin() {
+                shared.finish(outcome);
+            }
+        }
+        x if x == VK_SHIFT.0 => {
+            shared.session.toggle_color_format();
+            shared.invalidate_all();
+        }
+        x if x == b'C' as u16 => {
+            if ctrl_down {
+                if let Some(outcome) = shared.session.confirm_copy() {
+                    shared.finish(outcome);
+                }
+            } else if let Some(outcome) = shared.session.confirm_copy_color() {
+                shared.finish(outcome);
+            }
+        }
+        x if x == b'S' as u16 && ctrl_down => {
+            if let Some(outcome) = shared.session.confirm_save() {
+                shared.finish(outcome);
+            }
+        }
+        x if x == b'A' as u16 && ctrl_down => {
+            shared.session.select_all();
+            shared.invalidate_all();
+        }
+        // WASD 逐像素微调光标位置，便于精准取色与对齐。
+        x if x == b'W' as u16 && !ctrl_down => nudge_cursor(&mut shared, 0, -1),
+        x if x == b'S' as u16 && !ctrl_down => nudge_cursor(&mut shared, 0, 1),
+        x if x == b'A' as u16 && !ctrl_down => nudge_cursor(&mut shared, -1, 0),
+        x if x == b'D' as u16 && !ctrl_down => nudge_cursor(&mut shared, 1, 0),
+        x if x == VK_LEFT.0 => nudge_selection_or_cursor(&mut shared, -1, 0, ctrl_down),
+        x if x == VK_RIGHT.0 => nudge_selection_or_cursor(&mut shared, 1, 0, ctrl_down),
+        x if x == VK_UP.0 => nudge_selection_or_cursor(&mut shared, 0, -1, ctrl_down),
+        x if x == VK_DOWN.0 => nudge_selection_or_cursor(&mut shared, 0, 1, ctrl_down),
+        _ => {}
+    }
+}
+
+fn nudge_cursor(shared: &mut SharedState, dx: i32, dy: i32) {
+    let bounds = shared.session.desktop_bounds();
+    let nx = (shared.session.cursor.x + dx).clamp(bounds.x, bounds.right() - 1);
+    let ny = (shared.session.cursor.y + dy).clamp(bounds.y, bounds.bottom() - 1);
+    unsafe {
+        let _ = SetCursorPos(nx, ny);
+    }
+    shared.session.on_mouse_move(PhysicalPoint::new(nx, ny));
+    shared.invalidate_all();
+}
+
+fn nudge_selection_or_cursor(shared: &mut SharedState, dx: i32, dy: i32, fast: bool) {
+    let step = if fast { 10 } else { 1 };
+    if shared.session.selection.is_some() {
+        shared.session.nudge(dx * step, dy * step);
+        shared.invalidate_all();
+    } else {
+        nudge_cursor(shared, dx * step, dy * step);
+    }
+}

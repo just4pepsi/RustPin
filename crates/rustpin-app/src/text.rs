@@ -1,0 +1,130 @@
+use rustpin_core::Rgba;
+use windows::core::PCWSTR;
+use windows::Win32::Foundation::{COLORREF, RECT};
+use windows::Win32::Graphics::Gdi::{
+    CreateFontW, DeleteObject, DrawTextW, SelectObject, SetBkMode, SetTextColor, BACKGROUND_MODE,
+    CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, DT_CENTER, DT_LEFT,
+    DT_NOCLIP, DT_SINGLELINE, DT_VCENTER, FF_DONTCARE, FW_NORMAL, FW_SEMIBOLD, HDC, HFONT,
+    OUT_DEFAULT_PRECIS, TRANSPARENT,
+};
+
+#[derive(Debug, Clone, Copy)]
+pub enum TextStyle {
+    UiSemibold,
+    UiCaption,
+    MonoSemibold,
+    MonoRegular,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum TextAlign {
+    Left,
+    Center,
+}
+
+#[derive(Debug, Clone)]
+pub struct TextRun {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+    pub text: String,
+    pub style: TextStyle,
+    pub align: TextAlign,
+    pub color: Rgba,
+}
+
+pub struct FontSet {
+    ui_semibold: HFONT,
+    ui_caption: HFONT,
+    mono_semibold: HFONT,
+    mono_regular: HFONT,
+}
+
+impl FontSet {
+    pub fn new(scale: f32) -> Self {
+        Self {
+            ui_semibold: create_font("Segoe UI", (13.0 * scale).round() as i32, FW_SEMIBOLD.0 as i32),
+            ui_caption: create_font("Segoe UI", (11.5 * scale).round() as i32, FW_NORMAL.0 as i32),
+            mono_semibold: create_font("Consolas", (13.0 * scale).round() as i32, FW_SEMIBOLD.0 as i32),
+            mono_regular: create_font("Consolas", (12.0 * scale).round() as i32, FW_NORMAL.0 as i32),
+        }
+    }
+
+    pub fn draw_runs(&self, hdc: HDC, runs: &[TextRun]) {
+        if runs.is_empty() {
+            return;
+        }
+        unsafe {
+            let prev_bk = SetBkMode(hdc, TRANSPARENT);
+            for run in runs {
+                let font = match run.style {
+                    TextStyle::UiSemibold => self.ui_semibold,
+                    TextStyle::UiCaption => self.ui_caption,
+                    TextStyle::MonoSemibold => self.mono_semibold,
+                    TextStyle::MonoRegular => self.mono_regular,
+                };
+                let prev_font = SelectObject(hdc, font);
+                let colorref = COLORREF(
+                    (run.color.r as u32)
+                        | ((run.color.g as u32) << 8)
+                        | ((run.color.b as u32) << 16),
+                );
+                SetTextColor(hdc, colorref);
+
+                let mut wide: Vec<u16> = run.text.encode_utf16().collect();
+                let mut rect = RECT {
+                    left: run.x,
+                    top: run.y,
+                    right: run.x + run.width,
+                    bottom: run.y + run.height,
+                };
+                let align_flag = match run.align {
+                    TextAlign::Left => DT_LEFT,
+                    TextAlign::Center => DT_CENTER,
+                };
+                DrawTextW(
+                    hdc,
+                    &mut wide,
+                    &mut rect,
+                    align_flag | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP,
+                );
+                SelectObject(hdc, prev_font);
+            }
+            SetBkMode(hdc, BACKGROUND_MODE(prev_bk as u32));
+        }
+    }
+}
+
+impl Drop for FontSet {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = DeleteObject(self.ui_semibold);
+            let _ = DeleteObject(self.ui_caption);
+            let _ = DeleteObject(self.mono_semibold);
+            let _ = DeleteObject(self.mono_regular);
+        }
+    }
+}
+
+fn create_font(family: &str, pixel_height: i32, weight: i32) -> HFONT {
+    let wide: Vec<u16> = family.encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe {
+        CreateFontW(
+            -pixel_height.max(10),
+            0,
+            0,
+            0,
+            weight,
+            0,
+            0,
+            0,
+            DEFAULT_CHARSET.0 as u32,
+            OUT_DEFAULT_PRECIS.0 as u32,
+            CLIP_DEFAULT_PRECIS.0 as u32,
+            CLEARTYPE_QUALITY.0 as u32,
+            (DEFAULT_PITCH.0 | FF_DONTCARE.0) as u32,
+            PCWSTR(wide.as_ptr()),
+        )
+    }
+}

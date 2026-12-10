@@ -1,0 +1,9 @@
+[package]
+name = "rustpin-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+png.workspace = true
+thiserror.workspace = true

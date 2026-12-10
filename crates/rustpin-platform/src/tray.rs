@@ -1,0 +1,173 @@
+use std::mem::size_of;
+use std::ptr::null_mut;
+
+use windows::core::PCWSTR;
+use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
+use windows::Win32::Graphics::Gdi::{
+    CreateBitmap, CreateDIBSection, DeleteObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
+    DIB_RGB_COLORS, HDC,
+};
+use windows::Win32::UI::Shell::{
+    Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    AppendMenuW, CreateIconIndirect, CreatePopupMenu, DestroyIcon, DestroyMenu, GetCursorPos,
+    PostMessageW, SetForegroundWindow, TrackPopupMenu, HICON, ICONINFO, MF_SEPARATOR, MF_STRING,
+    TPM_BOTTOMALIGN, TPM_LEFTALIGN, WM_NULL, WM_USER,
+};
+
+use crate::error::PlatformError;
+
+pub const WM_TRAY_ICON: u32 = WM_USER + 101;
+pub const CMD_CAPTURE: usize = 1001;
+pub const CMD_EXIT: usize = 1002;
+
+pub struct TrayIcon {
+    hwnd: HWND,
+    id: u32,
+    icon: HICON,
+}
+
+impl TrayIcon {
+    pub fn create(hwnd: HWND, tooltip: &str) -> Result<Self, PlatformError> {
+        let icon = create_app_icon()?;
+        let mut nid = NOTIFYICONDATAW {
+            cbSize: size_of::<NOTIFYICONDATAW>() as u32,
+            hWnd: hwnd,
+            uID: 1,
+            uFlags: NIF_MESSAGE | NIF_ICON | NIF_TIP,
+            uCallbackMessage: WM_TRAY_ICON,
+            hIcon: icon,
+            ..Default::default()
+        };
+
+        for (dst, src) in nid.szTip.iter_mut().zip(tooltip.encode_utf16()) {
+            *dst = src;
+        }
+
+        let ok = unsafe { Shell_NotifyIconW(NIM_ADD, &nid).as_bool() };
+        if !ok {
+            unsafe {
+                let _ = DestroyIcon(icon);
+            }
+            return Err(PlatformError::Win32(windows::core::Error::from_win32()));
+        }
+
+        Ok(Self { hwnd, id: 1, icon })
+    }
+
+    pub fn show_context_menu(hwnd: HWND, hotkey_label: &str) {
+        unsafe {
+            let Ok(menu) = CreatePopupMenu() else {
+                return;
+            };
+
+            let capture_label: Vec<u16> = format!("Capture ({hotkey_label})\0")
+                .encode_utf16()
+                .collect();
+            let exit_label: Vec<u16> = "Exit\0".encode_utf16().collect();
+
+            let _ = AppendMenuW(menu, MF_STRING, CMD_CAPTURE, PCWSTR(capture_label.as_ptr()));
+            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+            let _ = AppendMenuW(menu, MF_STRING, CMD_EXIT, PCWSTR(exit_label.as_ptr()));
+
+            let mut pt = POINT::default();
+            let _ = GetCursorPos(&mut pt);
+
+            // Win32 规范要求先置前再弹出菜单，并在结束后投递 WM_NULL，否则点击菜单外区域无法自动关闭。
+            let _ = SetForegroundWindow(hwnd);
+            let _ = TrackPopupMenu(menu, TPM_LEFTALIGN | TPM_BOTTOMALIGN, pt.x, pt.y, 0, hwnd, None);
+            let _ = PostMessageW(hwnd, WM_NULL, WPARAM(0), LPARAM(0));
+            let _ = DestroyMenu(menu);
+        }
+    }
+}
+
+impl Drop for TrayIcon {
+    fn drop(&mut self) {
+        let nid = NOTIFYICONDATAW {
+            cbSize: size_of::<NOTIFYICONDATAW>() as u32,
+            hWnd: self.hwnd,
+            uID: self.id,
+            ..Default::default()
+        };
+        unsafe {
+            let _ = Shell_NotifyIconW(NIM_DELETE, &nid);
+            let _ = DestroyIcon(self.icon);
+        }
+    }
+}
+
+/// 程序化绘制 32x32 ARGB 托盘图标，无需随安装包分发外部 .ico 文件。
+fn create_app_icon() -> Result<HICON, PlatformError> {
+    const SIZE: i32 = 32;
+    let bmi = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: SIZE,
+            biHeight: -SIZE,
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+
+    unsafe {
+        let mut bits = null_mut();
+        let color_bmp = CreateDIBSection(HDC::default(), &bmi, DIB_RGB_COLORS, &mut bits, None, 0)?;
+        let pixels = std::slice::from_raw_parts_mut(bits as *mut u8, (SIZE * SIZE * 4) as usize);
+        render_tray_emblem(pixels, SIZE as usize);
+
+        let mask_bmp = CreateBitmap(SIZE, SIZE, 1, 1, None);
+        let icon_info = ICONINFO {
+            fIcon: true.into(),
+            xHotspot: 0,
+            yHotspot: 0,
+            hbmMask: mask_bmp,
+            hbmColor: color_bmp,
+        };
+        let icon = CreateIconIndirect(&icon_info);
+        let _ = DeleteObject(color_bmp);
+        let _ = DeleteObject(mask_bmp);
+        Ok(icon?)
+    }
+}
+
+fn render_tray_emblem(bgra: &mut [u8], size: usize) {
+    let c = (size as f32 - 1.0) * 0.5;
+    let half = size as f32 * 0.44;
+    let radius = 6.0f32;
+
+    for y in 0..size {
+        for x in 0..size {
+            let dx = (x as f32 - c).abs();
+            let dy = (y as f32 - c).abs();
+            let qx = (dx - (half - radius)).max(0.0);
+            let qy = (dy - (half - radius)).max(0.0);
+            let dist = (qx * qx + qy * qy).sqrt() - radius;
+
+            let idx = (y * size + x) * 4;
+            if dist > 0.5 {
+                continue;
+            }
+
+            let alpha = ((0.5 - dist).clamp(0.0, 1.0) * 255.0) as u8;
+            let in_crosshair = (dx <= 1.2 && (3.2..=9.0).contains(&dy))
+                || (dy <= 1.2 && (3.2..=9.0).contains(&dx))
+                || (dx * dx + dy * dy <= 2.3 * 2.3);
+
+            let (r, g, b) = if in_crosshair {
+                (255u8, 255u8, 255u8)
+            } else {
+                (0x1Au8, 0x9Bu8, 0xFFu8)
+            };
+
+            bgra[idx] = b;
+            bgra[idx + 1] = g;
+            bgra[idx + 2] = r;
+            bgra[idx + 3] = alpha;
+        }
+    }
+}

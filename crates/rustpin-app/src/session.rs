@@ -1,0 +1,419 @@
+use rustpin_core::{CapturedFrame, MonitorInfo, PhysicalPoint, PhysicalRect, Rgba};
+
+const HANDLE_HIT_RADIUS: i32 = 8;
+const MIN_SELECTION_PX: u32 = 2;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ColorFormat {
+    Hex,
+    Rgb,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResizeHandle {
+    TopLeft,
+    Top,
+    TopRight,
+    Right,
+    BottomRight,
+    Bottom,
+    BottomLeft,
+    Left,
+}
+
+impl ResizeHandle {
+    pub const ALL: [Self; 8] = [
+        Self::TopLeft,
+        Self::Top,
+        Self::TopRight,
+        Self::Right,
+        Self::BottomRight,
+        Self::Bottom,
+        Self::BottomLeft,
+        Self::Left,
+    ];
+
+    pub fn position_on(&self, r: PhysicalRect) -> PhysicalPoint {
+        let mid_x = r.x + (r.width as i32) / 2;
+        let mid_y = r.y + (r.height as i32) / 2;
+        match self {
+            Self::TopLeft => PhysicalPoint::new(r.x, r.y),
+            Self::Top => PhysicalPoint::new(mid_x, r.y),
+            Self::TopRight => PhysicalPoint::new(r.right(), r.y),
+            Self::Right => PhysicalPoint::new(r.right(), mid_y),
+            Self::BottomRight => PhysicalPoint::new(r.right(), r.bottom()),
+            Self::Bottom => PhysicalPoint::new(mid_x, r.bottom()),
+            Self::BottomLeft => PhysicalPoint::new(r.x, r.bottom()),
+            Self::Left => PhysicalPoint::new(r.x, mid_y),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HitTarget {
+    Outside,
+    Inside,
+    Handle(ResizeHandle),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DragMode {
+    Idle,
+    Creating { anchor: PhysicalPoint },
+    Moving { origin: PhysicalRect, grab: PhysicalPoint },
+    Resizing { handle: ResizeHandle, origin: PhysicalRect },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolbarAction {
+    Pin,
+    Save,
+    Copy,
+    Cancel,
+}
+
+impl ToolbarAction {
+    pub const ALL: [Self; 4] = [Self::Pin, Self::Save, Self::Copy, Self::Cancel];
+
+    pub const fn label(&self) -> &'static str {
+        match self {
+            Self::Pin => "贴图",
+            Self::Save => "保存",
+            Self::Copy => "复制",
+            Self::Cancel => "取消",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ToolbarButton {
+    pub action: ToolbarAction,
+    pub rect: PhysicalRect,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CaptureOutcome {
+    CopyImage(PhysicalRect),
+    SaveImage(PhysicalRect),
+    PinImage(PhysicalRect),
+    CopyColor(String),
+    Cancelled,
+}
+
+/// 截图交互纯状态机（与 Win32 窗口解耦），统一在全局物理像素坐标系下处理框选、拖拽与缩放。
+pub struct CaptureSession {
+    pub snapshot: CapturedFrame,
+    pub monitors: Vec<MonitorInfo>,
+    pub cursor: PhysicalPoint,
+    pub selection: Option<PhysicalRect>,
+    pub drag: DragMode,
+    pub color_format: ColorFormat,
+    pub hovered_action: Option<ToolbarAction>,
+}
+
+impl CaptureSession {
+    pub fn new(snapshot: CapturedFrame, monitors: Vec<MonitorInfo>, cursor: PhysicalPoint) -> Self {
+        Self {
+            snapshot,
+            monitors,
+            cursor,
+            selection: None,
+            drag: DragMode::Idle,
+            color_format: ColorFormat::Hex,
+            hovered_action: None,
+        }
+    }
+
+    pub fn desktop_bounds(&self) -> PhysicalRect {
+        self.snapshot.bounds
+    }
+
+    pub fn show_magnifier(&self) -> bool {
+        !matches!(self.drag, DragMode::Moving { .. }) && self.hovered_action.is_none()
+    }
+
+    /// 选区完成后在选区下方生成浮动操作栏（贴图 / 保存 / 复制 / 取消），触底时自动上翻。
+    pub fn toolbar_layout(&self) -> Option<(PhysicalRect, [ToolbarButton; 4])> {
+        if !matches!(self.drag, DragMode::Idle) {
+            return None;
+        }
+        let sel = self.selection?;
+        let anchor = PhysicalPoint::new(sel.right() - 1, sel.bottom() - 1);
+        let monitor = self
+            .monitors
+            .iter()
+            .find(|m| m.bounds.contains(anchor))
+            .or_else(|| self.monitors.first())?;
+        let mb = monitor.bounds;
+        let scale = monitor.scale_factor().clamp(1.0, 3.0);
+
+        let pad = (6.0 * scale).round() as i32;
+        let gap = (4.0 * scale).round() as i32;
+        let btn_w = (54.0 * scale).round() as i32;
+        let btn_h = (28.0 * scale).round() as i32;
+        let bar_w = pad * 2 + btn_w * 4 + gap * 3;
+        let bar_h = pad * 2 + btn_h;
+        let margin = (10.0 * scale).round() as i32;
+
+        let bar_x = (sel.right() - bar_w).clamp(mb.x + 8, (mb.right() - bar_w - 8).max(mb.x + 8));
+        let bar_y = if sel.bottom() + margin + bar_h + 8 <= mb.bottom() {
+            sel.bottom() + margin
+        } else if sel.y - margin - bar_h >= mb.y + 8 {
+            sel.y - margin - bar_h
+        } else {
+            (sel.bottom() - margin - bar_h).max(mb.y + 8)
+        };
+
+        let bar_rect = PhysicalRect::new(bar_x, bar_y, bar_w as u32, bar_h as u32);
+        let mut buttons = [ToolbarButton {
+            action: ToolbarAction::Pin,
+            rect: PhysicalRect::default(),
+        }; 4];
+
+        for (i, &action) in ToolbarAction::ALL.iter().enumerate() {
+            let bx = bar_x + pad + i as i32 * (btn_w + gap);
+            let by = bar_y + pad;
+            buttons[i] = ToolbarButton {
+                action,
+                rect: PhysicalRect::new(bx, by, btn_w as u32, btn_h as u32),
+            };
+        }
+
+        Some((bar_rect, buttons))
+    }
+
+    pub fn hit_toolbar(&self, pt: PhysicalPoint) -> Option<ToolbarAction> {
+        let (_, buttons) = self.toolbar_layout()?;
+        buttons
+            .iter()
+            .find(|b| b.rect.contains(pt))
+            .map(|b| b.action)
+    }
+
+    pub fn trigger_toolbar(&self, action: ToolbarAction) -> Option<CaptureOutcome> {
+        match action {
+            ToolbarAction::Pin => self.confirm_pin(),
+            ToolbarAction::Save => self.confirm_save(),
+            ToolbarAction::Copy => self.confirm_copy(),
+            ToolbarAction::Cancel => Some(CaptureOutcome::Cancelled),
+        }
+    }
+
+    pub fn current_color(&self) -> Option<Rgba> {
+        self.snapshot.pixel_at_global(self.cursor)
+    }
+
+    pub fn formatted_color(&self) -> Option<String> {
+        let c = self.current_color()?;
+        Some(match self.color_format {
+            ColorFormat::Hex => c.to_hex(),
+            ColorFormat::Rgb => c.to_rgb_string(),
+        })
+    }
+
+    pub fn toggle_color_format(&mut self) {
+        self.color_format = match self.color_format {
+            ColorFormat::Hex => ColorFormat::Rgb,
+            ColorFormat::Rgb => ColorFormat::Hex,
+        };
+    }
+
+    pub fn hit_test(&self, pt: PhysicalPoint) -> HitTarget {
+        let Some(sel) = self.selection else {
+            return HitTarget::Outside;
+        };
+
+        for handle in ResizeHandle::ALL {
+            let hp = handle.position_on(sel);
+            if (pt.x - hp.x).abs() <= HANDLE_HIT_RADIUS && (pt.y - hp.y).abs() <= HANDLE_HIT_RADIUS
+            {
+                return HitTarget::Handle(handle);
+            }
+        }
+
+        if sel.contains(pt) {
+            HitTarget::Inside
+        } else {
+            HitTarget::Outside
+        }
+    }
+
+    pub fn on_left_down(&mut self, pt: PhysicalPoint) {
+        self.cursor = pt;
+        match self.hit_test(pt) {
+            HitTarget::Handle(handle) => {
+                if let Some(origin) = self.selection {
+                    self.drag = DragMode::Resizing { handle, origin };
+                }
+            }
+            HitTarget::Inside => {
+                if let Some(origin) = self.selection {
+                    self.drag = DragMode::Moving { origin, grab: pt };
+                }
+            }
+            HitTarget::Outside => {
+                self.selection = None;
+                self.drag = DragMode::Creating { anchor: pt };
+            }
+        }
+    }
+
+    pub fn on_mouse_move(&mut self, pt: PhysicalPoint) {
+        self.cursor = pt;
+        let bounds = self.desktop_bounds();
+
+        match self.drag {
+            DragMode::Idle => {
+                self.hovered_action = self.hit_toolbar(pt);
+            }
+            DragMode::Creating { anchor } => {
+                let raw = PhysicalRect::from_points(anchor, pt);
+                self.selection = raw.intersect(&bounds);
+            }
+            DragMode::Moving { origin, grab } => {
+                let moved = origin.translated(pt.x - grab.x, pt.y - grab.y);
+                self.selection = Some(moved.clamp_within(&bounds));
+            }
+            DragMode::Resizing { handle, origin } => {
+                let resized = resize_rect(origin, handle, pt);
+                self.selection = resized.intersect(&bounds);
+            }
+        }
+    }
+
+    pub fn on_left_up(&mut self, pt: PhysicalPoint) {
+        self.on_mouse_move(pt);
+        self.drag = DragMode::Idle;
+        if let Some(sel) = self.selection {
+            if sel.width < MIN_SELECTION_PX || sel.height < MIN_SELECTION_PX {
+                self.selection = None;
+            }
+        }
+    }
+
+    // 已有选区时右键先清空选区；无选区时直接取消本次截图。
+    pub fn on_right_click(&mut self) -> Option<CaptureOutcome> {
+        if self.selection.is_some() {
+            self.selection = None;
+            self.drag = DragMode::Idle;
+            None
+        } else {
+            Some(CaptureOutcome::Cancelled)
+        }
+    }
+
+    pub fn on_double_click(&self, pt: PhysicalPoint) -> Option<CaptureOutcome> {
+        let sel = self.selection?;
+        sel.contains(pt).then_some(CaptureOutcome::CopyImage(sel))
+    }
+
+    pub fn nudge(&mut self, dx: i32, dy: i32) {
+        if let Some(sel) = self.selection {
+            self.selection = Some(sel.translated(dx, dy).clamp_within(&self.desktop_bounds()));
+        }
+    }
+
+    pub fn select_all(&mut self) {
+        self.selection = Some(self.desktop_bounds());
+        self.drag = DragMode::Idle;
+    }
+
+    pub fn confirm_copy(&self) -> Option<CaptureOutcome> {
+        let rect = self.selection.unwrap_or_else(|| self.desktop_bounds());
+        (!rect.is_empty()).then_some(CaptureOutcome::CopyImage(rect))
+    }
+
+    pub fn confirm_save(&self) -> Option<CaptureOutcome> {
+        let rect = self.selection.unwrap_or_else(|| self.desktop_bounds());
+        (!rect.is_empty()).then_some(CaptureOutcome::SaveImage(rect))
+    }
+
+    pub fn confirm_pin(&self) -> Option<CaptureOutcome> {
+        let rect = self.selection.unwrap_or_else(|| self.desktop_bounds());
+        (!rect.is_empty()).then_some(CaptureOutcome::PinImage(rect))
+    }
+
+    pub fn confirm_copy_color(&self) -> Option<CaptureOutcome> {
+        self.formatted_color().map(CaptureOutcome::CopyColor)
+    }
+}
+
+fn resize_rect(origin: PhysicalRect, handle: ResizeHandle, pt: PhysicalPoint) -> PhysicalRect {
+    let mut left = origin.x;
+    let mut top = origin.y;
+    let mut right = origin.right();
+    let mut bottom = origin.bottom();
+
+    match handle {
+        ResizeHandle::TopLeft => {
+            left = pt.x;
+            top = pt.y;
+        }
+        ResizeHandle::Top => top = pt.y,
+        ResizeHandle::TopRight => {
+            right = pt.x;
+            top = pt.y;
+        }
+        ResizeHandle::Right => right = pt.x,
+        ResizeHandle::BottomRight => {
+            right = pt.x;
+            bottom = pt.y;
+        }
+        ResizeHandle::Bottom => bottom = pt.y,
+        ResizeHandle::BottomLeft => {
+            left = pt.x;
+            bottom = pt.y;
+        }
+        ResizeHandle::Left => left = pt.x,
+    }
+
+    PhysicalRect::from_points(PhysicalPoint::new(left, top), PhysicalPoint::new(right, bottom))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_session() -> CaptureSession {
+        let bounds = PhysicalRect::new(0, 0, 1920, 1080);
+        let frame = CapturedFrame::new(bounds, vec![0x80; 1920 * 1080 * 4]).unwrap();
+        let monitor = MonitorInfo {
+            id: 0,
+            name: "DISPLAY1".into(),
+            bounds,
+            dpi: 96,
+            is_primary: true,
+        };
+        CaptureSession::new(frame, vec![monitor], PhysicalPoint::new(100, 100))
+    }
+
+    #[test]
+    fn create_move_and_resize_selection() {
+        let mut s = test_session();
+
+        s.on_left_down(PhysicalPoint::new(100, 100));
+        s.on_mouse_move(PhysicalPoint::new(300, 250));
+        s.on_left_up(PhysicalPoint::new(300, 250));
+        assert_eq!(s.selection, Some(PhysicalRect::new(100, 100, 200, 150)));
+
+        s.on_left_down(PhysicalPoint::new(150, 150));
+        s.on_mouse_move(PhysicalPoint::new(200, 170));
+        s.on_left_up(PhysicalPoint::new(200, 170));
+        assert_eq!(s.selection, Some(PhysicalRect::new(150, 120, 200, 150)));
+
+        s.on_left_down(PhysicalPoint::new(350, 270));
+        s.on_mouse_move(PhysicalPoint::new(400, 300));
+        s.on_left_up(PhysicalPoint::new(400, 300));
+        assert_eq!(s.selection, Some(PhysicalRect::new(150, 120, 250, 180)));
+    }
+
+    #[test]
+    fn right_click_clears_first_then_cancels() {
+        let mut s = test_session();
+        s.selection = Some(PhysicalRect::new(10, 10, 100, 100));
+
+        assert_eq!(s.on_right_click(), None);
+        assert_eq!(s.selection, None);
+        assert_eq!(s.on_right_click(), Some(CaptureOutcome::Cancelled));
+    }
+}

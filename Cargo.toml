@@ -1,0 +1,30 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/rustpin-core",
+    "crates/rustpin-platform",
+    "crates/rustpin-capture",
+    "crates/rustpin-app",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[workspace.dependencies]
+rustpin-core = { path = "crates/rustpin-core" }
+rustpin-platform = { path = "crates/rustpin-platform" }
+rustpin-capture = { path = "crates/rustpin-capture" }
+png = "0.18"
+thiserror = "2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+windows = "0.58"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+panic = "abort"
