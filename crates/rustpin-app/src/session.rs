@@ -1,4 +1,5 @@
 use rustpin_core::{CapturedFrame, MonitorInfo, PhysicalPoint, PhysicalRect, Rgba};
+use rustpin_platform::SnapWindow;
 
 const HANDLE_HIT_RADIUS: i32 = 8;
 const MIN_SELECTION_PX: u32 = 2;
@@ -61,6 +62,7 @@ pub enum DragMode {
     Idle,
     Creating {
         anchor: PhysicalPoint,
+        snap_candidate: Option<PhysicalRect>,
     },
     Moving {
         origin: PhysicalRect,
@@ -112,6 +114,8 @@ pub enum CaptureOutcome {
 pub struct CaptureSession {
     pub snapshot: CapturedFrame,
     pub monitors: Vec<MonitorInfo>,
+    pub snap_windows: Vec<SnapWindow>,
+    pub hovered_snap: Option<PhysicalRect>,
     pub cursor: PhysicalPoint,
     pub selection: Option<PhysicalRect>,
     pub drag: DragMode,
@@ -120,16 +124,49 @@ pub struct CaptureSession {
 }
 
 impl CaptureSession {
-    pub fn new(snapshot: CapturedFrame, monitors: Vec<MonitorInfo>, cursor: PhysicalPoint) -> Self {
-        Self {
+    pub fn new(
+        snapshot: CapturedFrame,
+        monitors: Vec<MonitorInfo>,
+        snap_windows: Vec<SnapWindow>,
+        cursor: PhysicalPoint,
+    ) -> Self {
+        let mut session = Self {
             snapshot,
             monitors,
+            snap_windows,
+            hovered_snap: None,
             cursor,
             selection: None,
             drag: DragMode::Idle,
             color_format: ColorFormat::Hex,
             hovered_action: None,
+        };
+        session.hovered_snap = session.find_snap_rect(cursor);
+        session
+    }
+
+    pub fn active_highlight(&self) -> Option<PhysicalRect> {
+        self.selection.or(self.hovered_snap)
+    }
+
+    pub fn attach_snap_elements(&mut self, elements_by_window: Vec<Vec<PhysicalRect>>) {
+        for (win, elems) in self.snap_windows.iter_mut().zip(elements_by_window) {
+            win.elements = elems;
         }
+        if self.selection.is_none() && matches!(self.drag, DragMode::Idle) {
+            self.hovered_snap = self.find_snap_rect(self.cursor);
+        }
+    }
+
+    /// 先按 Z 轴命中鼠标下最前方的顶层窗口，再在其内部控件中选取面积最小的命中区域。
+    fn find_snap_rect(&self, pt: PhysicalPoint) -> Option<PhysicalRect> {
+        let win = self.snap_windows.iter().find(|w| w.bounds.contains(pt))?;
+        win.elements
+            .iter()
+            .copied()
+            .filter(|r| r.contains(pt))
+            .min_by_key(|r| (r.width as u64) * (r.height as u64))
+            .or(Some(win.bounds))
     }
 
     pub fn desktop_bounds(&self) -> PhysicalRect {
@@ -261,8 +298,17 @@ impl CaptureSession {
                 }
             }
             HitTarget::Outside => {
+                let snap_candidate = if self.selection.is_none() {
+                    self.hovered_snap.or_else(|| self.find_snap_rect(pt))
+                } else {
+                    None
+                };
                 self.selection = None;
-                self.drag = DragMode::Creating { anchor: pt };
+                self.hovered_snap = snap_candidate;
+                self.drag = DragMode::Creating {
+                    anchor: pt,
+                    snap_candidate,
+                };
             }
         }
     }
@@ -273,11 +319,20 @@ impl CaptureSession {
 
         match self.drag {
             DragMode::Idle => {
-                self.hovered_action = self.hit_toolbar(pt);
+                if self.selection.is_none() {
+                    self.hovered_snap = self.find_snap_rect(pt);
+                    self.hovered_action = None;
+                } else {
+                    self.hovered_snap = None;
+                    self.hovered_action = self.hit_toolbar(pt);
+                }
             }
-            DragMode::Creating { anchor } => {
-                let raw = PhysicalRect::from_points(anchor, pt);
-                self.selection = raw.intersect(&bounds);
+            DragMode::Creating { anchor, .. } => {
+                if (pt.x - anchor.x).abs() >= 3 || (pt.y - anchor.y).abs() >= 3 {
+                    self.hovered_snap = None;
+                    let raw = PhysicalRect::from_points(anchor, pt);
+                    self.selection = raw.intersect(&bounds);
+                }
             }
             DragMode::Moving { origin, grab } => {
                 let moved = origin.translated(pt.x - grab.x, pt.y - grab.y);
@@ -291,11 +346,30 @@ impl CaptureSession {
     }
 
     pub fn on_left_up(&mut self, pt: PhysicalPoint) {
+        let drag = self.drag;
         self.on_mouse_move(pt);
         self.drag = DragMode::Idle;
+
+        if let DragMode::Creating {
+            anchor,
+            snap_candidate,
+        } = drag
+        {
+            // 未发生拖拽且命中窗口轮廓时，单击直接锁定该窗口为选区。
+            if (pt.x - anchor.x).abs() < 3 && (pt.y - anchor.y).abs() < 3 {
+                if let Some(snapped) = snap_candidate {
+                    self.selection = Some(snapped);
+                    self.hovered_snap = None;
+                    self.hovered_action = self.hit_toolbar(pt);
+                    return;
+                }
+            }
+        }
+
         if let Some(sel) = self.selection {
             if sel.width < MIN_SELECTION_PX || sel.height < MIN_SELECTION_PX {
                 self.selection = None;
+                self.hovered_snap = self.find_snap_rect(pt);
             }
         }
     }
@@ -305,6 +379,8 @@ impl CaptureSession {
         if self.selection.is_some() {
             self.selection = None;
             self.drag = DragMode::Idle;
+            self.hovered_action = None;
+            self.hovered_snap = self.find_snap_rect(self.cursor);
             None
         } else {
             Some(CaptureOutcome::Cancelled)
@@ -396,7 +472,34 @@ mod tests {
             dpi: 96,
             is_primary: true,
         };
-        CaptureSession::new(frame, vec![monitor], PhysicalPoint::new(100, 100))
+        CaptureSession::new(
+            frame,
+            vec![monitor],
+            vec![SnapWindow {
+                hwnd: 1,
+                bounds: PhysicalRect::new(200, 200, 600, 400),
+                elements: vec![
+                    PhysicalRect::new(200, 200, 180, 400),
+                    PhysicalRect::new(380, 200, 420, 400),
+                ],
+            }],
+            PhysicalPoint::new(100, 100),
+        )
+    }
+
+    #[test]
+    fn click_snaps_smallest_ui_element() {
+        let mut s = test_session();
+        s.on_mouse_move(PhysicalPoint::new(250, 300));
+        assert_eq!(s.hovered_snap, Some(PhysicalRect::new(200, 200, 180, 400)));
+
+        s.on_mouse_move(PhysicalPoint::new(500, 300));
+        assert_eq!(s.hovered_snap, Some(PhysicalRect::new(380, 200, 420, 400)));
+
+        s.on_left_down(PhysicalPoint::new(500, 300));
+        s.on_left_up(PhysicalPoint::new(500, 300));
+        assert_eq!(s.selection, Some(PhysicalRect::new(380, 200, 420, 400)));
+        assert_eq!(s.hovered_snap, None);
     }
 
     #[test]

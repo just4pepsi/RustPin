@@ -2,9 +2,11 @@ use std::cell::RefCell;
 use std::mem::size_of;
 use std::ptr::null_mut;
 use std::rc::Rc;
-use std::sync::Once;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, Once};
 
-use rustpin_core::{CapturedFrame, MonitorInfo, PhysicalPoint};
+use rustpin_core::{CapturedFrame, MonitorInfo, PhysicalPoint, PhysicalRect};
+use rustpin_platform::{collect_window_elements, SnapWindow};
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
@@ -31,6 +33,7 @@ use crate::session::{CaptureOutcome, CaptureSession, HitTarget, ResizeHandle};
 use crate::text::FontSet;
 
 pub const WM_CAPTURE_DONE: u32 = WM_USER + 201;
+const WM_SNAP_READY: u32 = WM_USER + 202;
 
 const OVERLAY_CLASS: PCWSTR = w!("RustPin.OverlayWindow");
 static REGISTER_CLASS: Once = Once::new();
@@ -100,6 +103,8 @@ struct SharedState {
     session: CaptureSession,
     windows: Vec<HWND>,
     outcome: Option<CaptureOutcome>,
+    snap_cancel: Arc<AtomicBool>,
+    pending_elements: Arc<Mutex<Option<Vec<Vec<PhysicalRect>>>>>,
 }
 
 impl SharedState {
@@ -138,6 +143,10 @@ struct OverlayInner {
 
 impl OverlayInner {
     fn destroy_windows(&mut self) {
+        self.shared
+            .borrow()
+            .snap_cancel
+            .store(true, Ordering::Relaxed);
         let hwnds = std::mem::take(&mut self.shared.borrow_mut().windows);
         for hwnd in hwnds {
             unsafe {
@@ -158,6 +167,7 @@ impl ActiveOverlay {
         controller: HWND,
         monitors: Vec<MonitorInfo>,
         snapshot: CapturedFrame,
+        snap_windows: Vec<SnapWindow>,
     ) -> Result<Self, windows::core::Error> {
         register_overlay_class();
 
@@ -166,15 +176,23 @@ impl ActiveOverlay {
             let _ = GetCursorPos(&mut cursor);
         }
 
+        let uia_targets: Vec<(isize, PhysicalRect)> =
+            snap_windows.iter().map(|w| (w.hwnd, w.bounds)).collect();
+        let snap_cancel = Arc::new(AtomicBool::new(false));
+        let pending_elements = Arc::new(Mutex::new(None));
+
         let shared = Rc::new(RefCell::new(SharedState {
             controller,
             session: CaptureSession::new(
                 snapshot,
                 monitors.clone(),
+                snap_windows,
                 PhysicalPoint::new(cursor.x, cursor.y),
             ),
             windows: Vec::with_capacity(monitors.len()),
             outcome: None,
+            snap_cancel: Arc::clone(&snap_cancel),
+            pending_elements: Arc::clone(&pending_elements),
         }));
 
         let mut ctx_vec = Vec::with_capacity(monitors.len());
@@ -243,6 +261,26 @@ impl ActiveOverlay {
                 let _ = SetForegroundWindow(focus_hwnd);
                 let _ = SetFocus(focus_hwnd);
             }
+
+            // 后台异步扫描可见窗口的 UIA 控件树，完成后通知主线程刷新最小单元吸附。
+            let notify_raw = focus_hwnd.0 as isize;
+            std::thread::spawn(move || {
+                let elements = collect_window_elements(&uia_targets, &snap_cancel);
+                if snap_cancel.load(Ordering::Relaxed) {
+                    return;
+                }
+                if let Ok(mut guard) = pending_elements.lock() {
+                    *guard = Some(elements);
+                }
+                unsafe {
+                    let _ = PostMessageW(
+                        HWND(notify_raw as *mut _),
+                        WM_SNAP_READY,
+                        WPARAM(0),
+                        LPARAM(0),
+                    );
+                }
+            });
         }
 
         Ok(Self {
@@ -318,6 +356,19 @@ unsafe extern "system" fn overlay_wnd_proc(
 
     match msg {
         WM_ERASEBKGND => LRESULT(1),
+        WM_SNAP_READY => {
+            let mut state = ctx.shared.borrow_mut();
+            let elements = state
+                .pending_elements
+                .lock()
+                .ok()
+                .and_then(|mut g| g.take());
+            if let Some(elements) = elements {
+                state.session.attach_snap_elements(elements);
+                state.invalidate_all();
+            }
+            LRESULT(0)
+        }
         WM_PAINT => {
             {
                 let shared = ctx.shared.borrow();

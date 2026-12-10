@@ -321,8 +321,10 @@ pub fn render_monitor(
     let mut texts = Vec::with_capacity(5);
 
     if let Some(sel) = session.selection {
-        draw_selection(&mut surface, sel, mb, scale, &mut texts);
+        draw_region_frame(&mut surface, sel, mb, scale, true, &mut texts);
         draw_toolbar(&mut surface, session, mb, scale, &mut texts);
+    } else if let Some(snap) = session.hovered_snap {
+        draw_region_frame(&mut surface, snap, mb, scale, false, &mut texts);
     }
 
     if session.show_magnifier() && mb.contains(session.cursor) {
@@ -340,7 +342,7 @@ fn blit_cached_background(
 ) {
     dst_bgra.copy_from_slice(&cache.veiled_bgra);
 
-    let Some(sel) = session.selection.and_then(|s| s.intersect(&mb)) else {
+    let Some(sel) = session.active_highlight().and_then(|s| s.intersect(&mb)) else {
         return;
     };
 
@@ -487,18 +489,23 @@ fn draw_toolbar_icon(surface: &mut Surface<'_>, action: ToolbarAction, cx: f32, 
     }
 }
 
-fn draw_selection(
+fn draw_region_frame(
     surface: &mut Surface<'_>,
     sel: PhysicalRect,
     mb: PhysicalRect,
     scale: f32,
+    with_handles: bool,
     texts: &mut Vec<TextRun>,
 ) {
     let lx = sel.x - mb.x;
     let ly = sel.y - mb.y;
     let lw = sel.width as i32;
     let lh = sel.height as i32;
-    let border = (1.5 * scale).round().max(1.0) as i32;
+    let border = if with_handles {
+        (1.5 * scale).round().max(1.0) as i32
+    } else {
+        (2.0 * scale).round().max(2.0) as i32
+    };
 
     surface.stroke_rect(
         lx - border - 1,
@@ -517,14 +524,16 @@ fn draw_selection(
         ACCENT,
     );
 
-    let handle_r = 4.2 * scale;
-    for handle in ResizeHandle::ALL {
-        let hp = handle.position_on(sel);
-        let hx = (hp.x - mb.x) as f32;
-        let hy = (hp.y - mb.y) as f32;
-        surface.fill_circle(hx, hy + scale, handle_r + 1.0, Rgba::new(0, 0, 0, 90));
-        surface.fill_circle(hx, hy, handle_r, WHITE);
-        surface.stroke_circle(hx, hy, handle_r, 1.5 * scale, ACCENT);
+    if with_handles {
+        let handle_r = 4.2 * scale;
+        for handle in ResizeHandle::ALL {
+            let hp = handle.position_on(sel);
+            let hx = (hp.x - mb.x) as f32;
+            let hy = (hp.y - mb.y) as f32;
+            surface.fill_circle(hx, hy + scale, handle_r + 1.0, Rgba::new(0, 0, 0, 90));
+            surface.fill_circle(hx, hy, handle_r, WHITE);
+            surface.stroke_circle(hx, hy, handle_r, 1.5 * scale, ACCENT);
+        }
     }
 
     if lx + lw > 0 && lx < mb.width as i32 && ly + lh > 0 && ly < mb.height as i32 {

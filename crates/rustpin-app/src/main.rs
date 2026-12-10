@@ -11,9 +11,9 @@ use std::time::Instant;
 
 use rustpin_capture::capture_desktop;
 use rustpin_platform::{
-    enable_per_monitor_v2, enumerate_monitors, save_png_with_dialog, write_image_to_clipboard,
-    write_text_to_clipboard, HotKeyRegistration, PlatformError, SingleInstance, TrayIcon,
-    CMD_CAPTURE, CMD_EXIT, WM_TRAY_ICON,
+    enable_per_monitor_v2, enumerate_monitors, enumerate_visible_windows, save_png_with_dialog,
+    write_image_to_clipboard, write_text_to_clipboard, HotKeyRegistration, PlatformError,
+    SingleInstance, TrayIcon, CMD_CAPTURE, CMD_EXIT, WM_TRAY_ICON,
 };
 use tracing::{error, info, warn};
 use tracing_subscriber::EnvFilter;
@@ -55,7 +55,7 @@ impl AppController {
             }
         };
 
-        // 在创建 Overlay 之前先冻结当前桌面帧，防止抢占焦点导致下拉菜单或悬浮弹窗消失。
+        // 在创建 Overlay 之前先采集可见窗口轮廓并冻结桌面帧，防止抢占焦点导致悬浮弹窗消失。
         let snapshot = match capture_desktop(&monitors) {
             Ok(frame) => frame,
             Err(err) => {
@@ -63,8 +63,9 @@ impl AppController {
                 return;
             }
         };
+        let snap_rects = enumerate_visible_windows(snapshot.bounds);
 
-        match ActiveOverlay::start(self.hwnd, monitors, snapshot) {
+        match ActiveOverlay::start(self.hwnd, monitors, snapshot, snap_rects) {
             Ok(overlay) => {
                 self.overlay = Some(overlay);
                 info!(
