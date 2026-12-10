@@ -59,9 +59,17 @@ pub enum HitTarget {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DragMode {
     Idle,
-    Creating { anchor: PhysicalPoint },
-    Moving { origin: PhysicalRect, grab: PhysicalPoint },
-    Resizing { handle: ResizeHandle, origin: PhysicalRect },
+    Creating {
+        anchor: PhysicalPoint,
+    },
+    Moving {
+        origin: PhysicalRect,
+        grab: PhysicalPoint,
+    },
+    Resizing {
+        handle: ResizeHandle,
+        origin: PhysicalRect,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -367,7 +375,10 @@ fn resize_rect(origin: PhysicalRect, handle: ResizeHandle, pt: PhysicalPoint) ->
         ResizeHandle::Left => left = pt.x,
     }
 
-    PhysicalRect::from_points(PhysicalPoint::new(left, top), PhysicalPoint::new(right, bottom))
+    PhysicalRect::from_points(
+        PhysicalPoint::new(left, top),
+        PhysicalPoint::new(right, bottom),
+    )
 }
 
 #[cfg(test)]

@@ -19,10 +19,8 @@ use windows::Win32::Graphics::Dxgi::{
 
 use crate::error::CaptureError;
 
-const SUPPORTED_HDR_FORMATS: &[DXGI_FORMAT] = &[
-    DXGI_FORMAT_B8G8R8A8_UNORM,
-    DXGI_FORMAT_R16G16B16A16_FLOAT,
-];
+const SUPPORTED_HDR_FORMATS: &[DXGI_FORMAT] =
+    &[DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R16G16B16A16_FLOAT];
 
 struct FrameReleaseGuard<'a>(&'a IDXGIOutputDuplication);
 
@@ -40,7 +38,8 @@ pub fn capture_dxgi(virtual_bounds: PhysicalRect) -> Result<CapturedFrame, Captu
     }
 
     let factory: IDXGIFactory1 = unsafe { CreateDXGIFactory1()? };
-    let mut canvas = vec![0u8; (virtual_bounds.width as usize) * (virtual_bounds.height as usize) * 4];
+    let mut canvas =
+        vec![0u8; (virtual_bounds.width as usize) * (virtual_bounds.height as usize) * 4];
     let mut captured_outputs = 0usize;
 
     let mut adapter_idx = 0u32;

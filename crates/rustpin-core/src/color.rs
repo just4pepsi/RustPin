@@ -41,7 +41,11 @@ pub fn f16_to_f32(bits: u16) -> f32 {
                 f32::from_bits(sign)
             } else {
                 let value = (mant as f32) * (1.0 / 16_777_216.0);
-                if sign != 0 { -value } else { value }
+                if sign != 0 {
+                    -value
+                } else {
+                    value
+                }
             }
         }
         31 => 0.0,

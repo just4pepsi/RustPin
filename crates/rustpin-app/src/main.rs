@@ -67,7 +67,10 @@ impl AppController {
         match ActiveOverlay::start(self.hwnd, monitors, snapshot) {
             Ok(overlay) => {
                 self.overlay = Some(overlay);
-                info!(elapsed_ms = started.elapsed().as_millis(), "capture overlay ready");
+                info!(
+                    elapsed_ms = started.elapsed().as_millis(),
+                    "capture overlay ready"
+                );
             }
             Err(err) => error!("failed to open capture overlays: {err}"),
         }

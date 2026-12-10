@@ -78,9 +78,7 @@ pub fn capture_gdi(bounds: PhysicalRect) -> Result<CapturedFrame, CaptureError> 
     };
 
     let mut bits = null_mut();
-    let dib = unsafe {
-        CreateDIBSection(mem_dc.0, &bmi, DIB_RGB_COLORS, &mut bits, None, 0)?
-    };
+    let dib = unsafe { CreateDIBSection(mem_dc.0, &bmi, DIB_RGB_COLORS, &mut bits, None, 0)? };
     let dib = OwnedBitmap(dib);
 
     let prev: HGDIOBJ = unsafe { SelectObject(mem_dc.0, dib.0) };

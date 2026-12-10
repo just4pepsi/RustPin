@@ -356,13 +356,15 @@ fn copy_and_veil_background(session: &CaptureSession, mb: PhysicalRect, dst_bgra
         let src_slice = &src_row[src_x0 * 4..(src_x0 + w) * 4];
         let dst_row = &mut dst_bgra[y * w * 4..(y + 1) * w * 4];
 
-        let clear_range = local_sel.and_then(|(sx0, sy0, sx1, sy1)| {
-            (y >= sy0 && y < sy1).then_some(sx0..sx1)
-        });
+        let clear_range =
+            local_sel.and_then(|(sx0, sy0, sx1, sy1)| (y >= sy0 && y < sy1).then_some(sx0..sx1));
 
         match clear_range {
             Some(range) => {
-                darken_slice(&src_slice[..range.start * 4], &mut dst_row[..range.start * 4]);
+                darken_slice(
+                    &src_slice[..range.start * 4],
+                    &mut dst_row[..range.start * 4],
+                );
                 dst_row[range.start * 4..range.end * 4]
                     .copy_from_slice(&src_slice[range.start * 4..range.end * 4]);
                 darken_slice(&src_slice[range.end * 4..], &mut dst_row[range.end * 4..]);
@@ -554,7 +556,14 @@ fn draw_magnifier(
         ACCENT_SOFT,
     );
 
-    surface.stroke_rect(center_x, center_y, cell, cell, (1.5 * scale).round().max(1.0) as i32, ACCENT);
+    surface.stroke_rect(
+        center_x,
+        center_y,
+        cell,
+        cell,
+        (1.5 * scale).round().max(1.0) as i32,
+        ACCENT,
+    );
     surface.stroke_rect(loupe_x, loupe_y, loupe_size, loupe_size, 1, GLASS_BORDER);
     surface.stroke_rounded_rect(panel_rect, radius, 1.0, GLASS_BORDER);
 
@@ -566,7 +575,13 @@ fn draw_magnifier(
     let swatch_cx = (px + pad) as f32 + swatch_r;
     let swatch_cy = info_top as f32 + 10.0 * scale;
     surface.fill_circle(swatch_cx, swatch_cy, swatch_r, color);
-    surface.stroke_circle(swatch_cx, swatch_cy, swatch_r, 1.0, Rgba::new(255, 255, 255, 160));
+    surface.stroke_circle(
+        swatch_cx,
+        swatch_cy,
+        swatch_r,
+        1.0,
+        Rgba::new(255, 255, 255, 160),
+    );
 
     let text_x = px + pad + (swatch_r * 2.0 + 8.0 * scale).round() as i32;
     let text_w = panel_w - (text_x - px) - pad;

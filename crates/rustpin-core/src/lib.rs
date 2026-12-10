@@ -19,11 +19,11 @@ mod tests {
         assert_eq!(r, PhysicalRect::new(40, 80, 60, 120));
 
         let other = PhysicalRect::new(70, 150, 100, 100);
-        assert_eq!(r.intersect(&other), Some(PhysicalRect::new(70, 150, 30, 50)));
         assert_eq!(
-            r.intersect(&PhysicalRect::new(200, 200, 10, 10)),
-            None
+            r.intersect(&other),
+            Some(PhysicalRect::new(70, 150, 30, 50))
         );
+        assert_eq!(r.intersect(&PhysicalRect::new(200, 200, 10, 10)), None);
     }
 
     #[test]
@@ -62,9 +62,7 @@ mod tests {
             Some(Rgba::new(0x11, 0x22, 0x33, 0xFF))
         );
 
-        let cropped = frame
-            .crop_global(PhysicalRect::new(-99, 52, 2, 2))
-            .unwrap();
+        let cropped = frame.crop_global(PhysicalRect::new(-99, 52, 2, 2)).unwrap();
         assert_eq!(cropped.width(), 2);
         assert_eq!(cropped.height(), 2);
         assert_eq!(
