@@ -21,7 +21,7 @@ mod updater;
 
 use std::cell::RefCell;
 use std::path::PathBuf;
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::Instant;
 
 use rustpin_capture::capture_desktop;
 use rustpin_core::{CapturedFrame, PhysicalRect};
@@ -129,6 +129,11 @@ impl AppController {
         let hotkeys_changed = self.config.hotkey_capture != next.hotkey_capture
             || self.config.hotkey_pin != next.hotkey_pin
             || self.config.hotkey_toggle_pins != next.hotkey_toggle_pins;
+        pin::apply_pin_preferences(
+            &next.pin_card_style,
+            &next.pin_double_click,
+            next.pin_default_topmost,
+        );
         self.config = next;
         let warning = if hotkeys_changed {
             self.rebind_hotkeys()
@@ -157,11 +162,7 @@ impl AppController {
         if auto_save && self.config.auto_save {
             let dir = PathBuf::from(&self.config.save_dir);
             if std::fs::create_dir_all(&dir).is_ok() {
-                let ts = SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .map(|d| d.as_secs())
-                    .unwrap_or(0);
-                let path = dir.join(format!("{}_{ts}.png", self.config.file_prefix));
+                let path = dir.join(self.config.format_auto_save_filename());
                 if let Ok(bytes) = frame.encode_png() {
                     if let Err(err) = std::fs::write(&path, bytes) {
                         error!("auto-save PNG failed: {err}");
@@ -428,6 +429,11 @@ fn run_app() -> Result<(), PlatformError> {
     };
 
     let config = AppConfig::load();
+    pin::apply_pin_preferences(
+        &config.pin_card_style,
+        &config.pin_double_click,
+        config.pin_default_topmost,
+    );
     let capture_hotkey = HotKeyRegistration::register_capture(hwnd, &config.hotkey_capture).ok();
     let pin_hotkey = HotKeyRegistration::register_pin(hwnd, &config.hotkey_pin).ok();
     let toggle_pins_hotkey =

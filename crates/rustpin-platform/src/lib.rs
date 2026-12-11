@@ -19,7 +19,10 @@ pub use hotkey::{
 };
 pub use instance::SingleInstance;
 pub use monitor::enumerate_monitors;
-pub use save::save_png_with_dialog;
+pub use save::{
+    local_datetime_stamp, pick_file_dialog, pick_folder_dialog, save_file_dialog,
+    save_png_with_dialog,
+};
 pub use tray::{
     TrayIcon, CMD_CAPTURE, CMD_EXIT, CMD_HISTORY, CMD_PIN_CLIPBOARD, CMD_RECENT_COLOR_BASE,
     CMD_RESTORE_PIN, CMD_SETTINGS, CMD_TOGGLE_PINS, CMD_UNTHRU_PINS, WM_TRAY_ICON,

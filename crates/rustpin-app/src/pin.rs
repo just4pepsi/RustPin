@@ -1,3 +1,12 @@
+//! 桌面悬浮贴图窗口模块。
+//!
+//! 采用 Win32 逐像素透明分层窗口（`UpdateLayeredWindow` + 预乘 BGRA）渲染：
+//! - 默认采用 PixPin 风格紧贴截图边缘的 `1px` 主题蓝细边框 + 柔和蓝色外发光阴影，
+//!   零多余白边留白，在深色代码编辑器与浅色网页上均能清晰浮出原画面，
+//!   同时保证复制/保存/OCR/二次标注始终输出 100% 原始像素；
+//! - 支持滚轮平滑缩放（20%–500%）、`Ctrl+滚轮` 调透明度、右键旋转/镜像/折叠/置顶/鼠标穿透，
+//!   以及与设置中心联动的「外观风格 / 双击行为 / 默认置顶」偏好配置。
+
 use std::cell::RefCell;
 use std::mem::size_of;
 use std::ptr::null_mut;
@@ -10,15 +19,12 @@ use rustpin_platform::{
 };
 use tracing::{error, info};
 use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, CreateCompatibleDC, CreateDIBSection, CreateSolidBrush, DeleteDC, DeleteObject,
-    EndPaint, FillRect, FrameRect, InvalidateRect, SelectObject, SetBrushOrgEx, SetStretchBltMode,
-    StretchDIBits, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HALFTONE, HDC,
-    PAINTSTRUCT, SRCCOPY,
+    CreateCompatibleDC, CreateDIBSection, CreateSolidBrush, DeleteDC, DeleteObject, FillRect,
+    GetDC, ReleaseDC, SelectObject, AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER,
+    BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS, HDC,
 };
-
-use crate::text::{draw_multiline_text, measure_multiline_text};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, ReleaseCapture, VK_CONTROL, VK_ESCAPE, VK_SHIFT,
@@ -27,15 +33,18 @@ use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
     GetCursorPos, GetWindowLongPtrW, GetWindowLongW, GetWindowRect, IsWindow, IsWindowVisible,
     LoadCursorW, PostMessageW, RegisterClassW, SendMessageW, SetForegroundWindow,
-    SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowLongW, SetWindowPos, ShowWindow,
-    TrackPopupMenu, CS_DBLCLKS, GWLP_USERDATA, GWL_EXSTYLE, HTCAPTION, HWND_NOTOPMOST,
-    HWND_TOPMOST, IDC_SIZEALL, LWA_ALPHA, MF_CHECKED, MF_SEPARATOR, MF_STRING, MF_UNCHECKED,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOW, SW_SHOWNA,
-    TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_NONOTIFY, TPM_RETURNCMD, WM_ERASEBKGND, WM_KEYDOWN,
-    WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_MOUSEWHEEL, WM_NCDESTROY, WM_NCLBUTTONDOWN, WM_PAINT,
-    WM_RBUTTONUP, WM_USER, WNDCLASSW, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_EX_TRANSPARENT, WS_POPUP,
+    SetWindowLongPtrW, SetWindowLongW, SetWindowPos, ShowWindow, TrackPopupMenu,
+    UpdateLayeredWindow, CS_DBLCLKS, GWLP_USERDATA, GWL_EXSTYLE, HTCAPTION, HTCLIENT,
+    HTTRANSPARENT, HWND_NOTOPMOST, HWND_TOPMOST, IDC_SIZEALL, MF_CHECKED, MF_SEPARATOR, MF_STRING,
+    MF_UNCHECKED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_HIDE, SW_SHOW, SW_SHOWNA,
+    TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_NONOTIFY, TPM_RETURNCMD, ULW_ALPHA, WM_ERASEBKGND,
+    WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCDESTROY,
+    WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_RBUTTONUP, WM_USER, WNDCLASSW, WS_EX_LAYERED,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
+
+use crate::floating_ui::{track_mouse_leave, WM_MOUSELEAVE};
+use crate::text::{draw_multiline_text, measure_multiline_text};
 
 pub const WM_PIN_ANNOTATE: u32 = WM_USER + 205;
 
@@ -62,9 +71,131 @@ const CMD_PIN_CLOSE: u32 = 2014;
 static REGISTER_PIN_CLASS: Once = Once::new();
 static CONTROLLER_HWND: AtomicIsize = AtomicIsize::new(0);
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PinDoubleClick {
+    Close,
+    Reset,
+    None,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PinPrefs {
+    elevated_card: bool,
+    double_click: PinDoubleClick,
+    default_topmost: bool,
+}
+
+impl Default for PinPrefs {
+    fn default() -> Self {
+        Self {
+            elevated_card: true,
+            double_click: PinDoubleClick::Close,
+            default_topmost: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct PinChromeMetrics {
+    shadow_x: i32,
+    shadow_top: i32,
+    shadow_bottom: i32,
+    mat_pad: i32,
+    card_radius: f32,
+}
+
+impl PinChromeMetrics {
+    const fn for_style(elevated: bool) -> Self {
+        if elevated {
+            // 参考 PixPin 贴图效果：紧贴原图的 1px 主题蓝边框 + 四周柔和对称蓝色外发光光晕，零多余白边。
+            Self {
+                shadow_x: 12,
+                shadow_top: 12,
+                shadow_bottom: 12,
+                mat_pad: 1,
+                card_radius: 1.0,
+            }
+        } else {
+            Self {
+                shadow_x: 6,
+                shadow_top: 6,
+                shadow_bottom: 8,
+                mat_pad: 1,
+                card_radius: 0.5,
+            }
+        }
+    }
+
+    const fn img_offset_x(self) -> i32 {
+        self.shadow_x + self.mat_pad
+    }
+
+    const fn img_offset_y(self) -> i32 {
+        self.shadow_top + self.mat_pad
+    }
+
+    const fn total_w(self, img_w: i32) -> i32 {
+        img_w + (self.shadow_x + self.mat_pad) * 2
+    }
+
+    const fn total_h(self, img_h: i32) -> i32 {
+        img_h + self.shadow_top + self.shadow_bottom + self.mat_pad * 2
+    }
+}
+
 /// 绑定主控制器窗口句柄，供贴图发起「二次标注」消息通知。
 pub fn set_controller_hwnd(hwnd: HWND) {
     CONTROLLER_HWND.store(hwnd.0 as isize, Ordering::Relaxed);
+}
+
+/// 同步设置中心的贴图偏好（外观卡片背景、双击行为、默认置顶），并实时刷新所有已打开的贴图外观。
+pub fn apply_pin_preferences(card_style: &str, double_click: &str, default_topmost: bool) {
+    let next = PinPrefs {
+        elevated_card: card_style != "minimal",
+        double_click: match double_click {
+            "reset" => PinDoubleClick::Reset,
+            "none" => PinDoubleClick::None,
+            _ => PinDoubleClick::Close,
+        },
+        default_topmost,
+    };
+    let prev = PIN_PREFS.with(|slot| {
+        let mut guard = slot.borrow_mut();
+        let old = *guard;
+        *guard = next;
+        old
+    });
+
+    if prev.elevated_card != next.elevated_card {
+        let hwnds: Vec<HWND> = ACTIVE_PINS.with(|v| v.borrow().clone());
+        for hwnd in hwnds {
+            unsafe {
+                if !IsWindow(hwnd).as_bool() {
+                    continue;
+                }
+                let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut PinState;
+                if ptr.is_null() {
+                    continue;
+                }
+                let state = &mut *ptr;
+                let old_m = PinChromeMetrics::for_style(state.elevated_card);
+                let new_m = PinChromeMetrics::for_style(next.elevated_card);
+                let mut rc = RECT::default();
+                let next_pos = if GetWindowRect(hwnd, &mut rc).is_ok() {
+                    let img_x = rc.left + old_m.img_offset_x();
+                    let img_y = rc.top + old_m.img_offset_y();
+                    Some(POINT {
+                        x: img_x - new_m.img_offset_x(),
+                        y: img_y - new_m.img_offset_y(),
+                    })
+                } else {
+                    None
+                };
+                state.elevated_card = next.elevated_card;
+                present_layered_pin(hwnd, state, next_pos);
+            }
+        }
+    }
 }
 
 /// 用二次标注后的新图像原位更新指定贴图窗口；若窗口已关闭则返回 `false`。
@@ -82,7 +213,7 @@ pub fn replace_pin_frame(hwnd: HWND, new_frame: CapturedFrame) -> bool {
         if !state.collapsed {
             resize_centered(hwnd, state);
         } else {
-            let _ = InvalidateRect(hwnd, None, false);
+            present_layered_pin(hwnd, state, None);
         }
         let _ = ShowWindow(hwnd, SW_SHOWNA);
         true
@@ -93,6 +224,7 @@ thread_local! {
     static ACTIVE_PINS: RefCell<Vec<HWND>> = const { RefCell::new(Vec::new()) };
     static CLOSED_HISTORY: RefCell<Vec<CapturedFrame>> = const { RefCell::new(Vec::new()) };
     static CLICK_THROUGH_HWNDS: RefCell<Vec<HWND>> = const { RefCell::new(Vec::new()) };
+    static PIN_PREFS: RefCell<PinPrefs> = RefCell::new(PinPrefs::default());
 }
 
 struct PinState {
@@ -101,33 +233,75 @@ struct PinState {
     opacity: u8,
     collapsed: bool,
     topmost: bool,
+    elevated_card: bool,
+    hovered: bool,
+    tracking_mouse: bool,
 }
 
-/// 创建独立置顶贴图窗口。
+impl PinState {
+    fn display_image_size(&self) -> (i32, i32) {
+        if self.collapsed {
+            let fw = self.frame.width() as f32;
+            let fh = self.frame.height() as f32;
+            let ratio = (THUMBNAIL_MAX_PX as f32 / fw.max(fh)).min(1.0);
+            (
+                ((fw * ratio).round() as i32).max(24),
+                ((fh * ratio).round() as i32).max(24),
+            )
+        } else {
+            (
+                ((self.frame.width() as f32 * self.scale).round() as i32).max(24),
+                ((self.frame.height() as f32 * self.scale).round() as i32).max(24),
+            )
+        }
+    }
+
+    fn metrics(&self) -> PinChromeMetrics {
+        PinChromeMetrics::for_style(self.elevated_card)
+    }
+}
+
+/// 创建独立悬浮贴图窗口（默认采用柔和阴影与浅珠光卡片底座，清晰区分原画面）。
 pub fn spawn_pin_window(frame: CapturedFrame) -> Result<(), windows::core::Error> {
     register_pin_class();
 
+    let prefs = PIN_PREFS.with(|slot| *slot.borrow());
+    let metrics = PinChromeMetrics::for_style(prefs.elevated_card);
     let hinstance = unsafe { GetModuleHandleW(None)? };
     let b = frame.bounds;
+    let init_x = b.x - metrics.img_offset_x();
+    let init_y = b.y - metrics.img_offset_y();
+    let init_w = metrics.total_w(b.width as i32);
+    let init_h = metrics.total_h(b.height as i32);
+
     let state = Box::new(PinState {
         frame,
         scale: 1.0,
         opacity: 255,
         collapsed: false,
-        topmost: true,
+        topmost: prefs.default_topmost,
+        elevated_card: prefs.elevated_card,
+        hovered: false,
+        tracking_mouse: false,
     });
     let state_ptr = Box::into_raw(state);
 
+    let ex_style = if prefs.default_topmost {
+        WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED
+    } else {
+        WS_EX_TOOLWINDOW | WS_EX_LAYERED
+    };
+
     let hwnd = match unsafe {
         CreateWindowExW(
-            WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED,
+            ex_style,
             PIN_CLASS,
             w!("RustPin"),
             WS_POPUP,
-            b.x - 1,
-            b.y - 1,
-            b.width as i32 + 2,
-            b.height as i32 + 2,
+            init_x,
+            init_y,
+            init_w,
+            init_h,
             None,
             None,
             hinstance,
@@ -143,7 +317,14 @@ pub fn spawn_pin_window(frame: CapturedFrame) -> Result<(), windows::core::Error
 
     unsafe {
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, state_ptr as isize);
-        let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA);
+        present_layered_pin(
+            hwnd,
+            &*state_ptr,
+            Some(POINT {
+                x: init_x,
+                y: init_y,
+            }),
+        );
         let _ = ShowWindow(hwnd, SW_SHOW);
     }
     ACTIVE_PINS.with(|v| v.borrow_mut().push(hwnd));
@@ -200,10 +381,18 @@ pub fn disable_all_click_through() {
     let hwnds: Vec<HWND> = CLICK_THROUGH_HWNDS.with(|v| std::mem::take(&mut *v.borrow_mut()));
     for hwnd in hwnds {
         unsafe {
+            if !IsWindow(hwnd).as_bool() {
+                continue;
+            }
             let ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
             if (ex & WS_EX_TRANSPARENT.0) != 0 {
                 SetWindowLongW(hwnd, GWL_EXSTYLE, (ex & !WS_EX_TRANSPARENT.0) as i32);
-                let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA);
+                let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut PinState;
+                if !ptr.is_null() {
+                    let state = &mut *ptr;
+                    state.opacity = 255;
+                    present_layered_pin(hwnd, state, None);
+                }
             }
         }
     }
@@ -270,8 +459,42 @@ unsafe extern "system" fn pin_wnd_proc(
 
     match msg {
         WM_ERASEBKGND => LRESULT(1),
-        WM_PAINT => {
-            paint_pin(hwnd, state);
+        WM_NCHITTEST => {
+            // 外围柔和投影区透明穿透，仅在贴图卡片本体内响应悬停与拖拽。
+            let gx = (lparam.0 & 0xFFFF) as i16 as i32;
+            let gy = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+            let mut rc = RECT::default();
+            if GetWindowRect(hwnd, &mut rc).is_ok() {
+                let lx = gx - rc.left;
+                let ly = gy - rc.top;
+                let m = state.metrics();
+                let (img_w, img_h) = state.display_image_size();
+                let card_x1 = m.shadow_x + img_w + m.mat_pad * 2;
+                let card_y1 = m.shadow_top + img_h + m.mat_pad * 2;
+                if lx >= m.shadow_x && lx < card_x1 && ly >= m.shadow_top && ly < card_y1 {
+                    return LRESULT(HTCLIENT as isize);
+                }
+                return LRESULT(HTTRANSPARENT as isize);
+            }
+            LRESULT(HTCLIENT as isize)
+        }
+        WM_MOUSEMOVE => {
+            if !state.tracking_mouse {
+                track_mouse_leave(hwnd);
+                state.tracking_mouse = true;
+            }
+            if !state.hovered {
+                state.hovered = true;
+                present_layered_pin(hwnd, state, None);
+            }
+            LRESULT(0)
+        }
+        WM_MOUSELEAVE => {
+            state.tracking_mouse = false;
+            if state.hovered {
+                state.hovered = false;
+                present_layered_pin(hwnd, state, None);
+            }
             LRESULT(0)
         }
         WM_LBUTTONDOWN => {
@@ -285,7 +508,16 @@ unsafe extern "system" fn pin_wnd_proc(
             LRESULT(0)
         }
         WM_LBUTTONDBLCLK => {
-            let _ = DestroyWindow(hwnd);
+            let action = PIN_PREFS.with(|slot| slot.borrow().double_click);
+            match action {
+                PinDoubleClick::Close => {
+                    let _ = DestroyWindow(hwnd);
+                }
+                PinDoubleClick::Reset => {
+                    reset_pin_view(hwnd, state);
+                }
+                PinDoubleClick::None => {}
+            }
             LRESULT(0)
         }
         WM_RBUTTONUP => {
@@ -298,7 +530,7 @@ unsafe extern "system" fn pin_wnd_proc(
             if ctrl {
                 let step = if delta > 0 { 25i32 } else { -25i32 };
                 state.opacity = (state.opacity as i32 + step).clamp(51, 255) as u8;
-                let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), state.opacity, LWA_ALPHA);
+                present_layered_pin(hwnd, state, None);
             } else if !state.collapsed {
                 let factor = if delta > 0 { 1.1 } else { 1.0 / 1.1 };
                 state.scale = (state.scale * factor).clamp(0.2, 5.0);
@@ -328,10 +560,11 @@ unsafe extern "system" fn pin_wnd_proc(
             LRESULT(0)
         }
         WM_NCDESTROY => {
+            let m = state.metrics();
             let mut rc = RECT::default();
             if GetWindowRect(hwnd, &mut rc).is_ok() {
-                state.frame.bounds.x = rc.left + 1;
-                state.frame.bounds.y = rc.top + 1;
+                state.frame.bounds.x = rc.left + m.img_offset_x();
+                state.frame.bounds.y = rc.top + m.img_offset_y();
             }
             let archived = state.frame.clone();
             CLOSED_HISTORY.with(|h| {
@@ -442,7 +675,7 @@ unsafe fn show_pin_context_menu(hwnd: HWND, state: &mut PinState) {
         menu,
         MF_STRING,
         CMD_PIN_CLOSE as usize,
-        w!("关闭贴图 (双击 / Esc)"),
+        w!("关闭贴图 (Esc)"),
     );
 
     let mut pt = POINT::default();
@@ -499,11 +732,12 @@ unsafe fn request_annotate_pin(hwnd: HWND, state: &PinState) {
     if ctrl_raw == 0 {
         return;
     }
+    let m = state.metrics();
     let mut frame = state.frame.clone();
     let mut rc = RECT::default();
     if GetWindowRect(hwnd, &mut rc).is_ok() {
-        frame.bounds.x = rc.left + 1;
-        frame.bounds.y = rc.top + 1;
+        frame.bounds.x = rc.left + m.img_offset_x();
+        frame.bounds.y = rc.top + m.img_offset_y();
     }
     let payload = Box::into_raw(Box::new((hwnd, frame)));
     let _ = PostMessageW(
@@ -518,7 +752,6 @@ unsafe fn reset_pin_view(hwnd: HWND, state: &mut PinState) {
     state.scale = 1.0;
     state.opacity = 255;
     state.collapsed = false;
-    let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), state.opacity, LWA_ALPHA);
     resize_centered(hwnd, state);
 }
 
@@ -538,7 +771,7 @@ unsafe fn toggle_pin_topmost(hwnd: HWND, state: &mut PinState) {
         0,
         SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
     );
-    let _ = InvalidateRect(hwnd, None, false);
+    present_layered_pin(hwnd, state, None);
 }
 
 fn copy_pin(state: &PinState) {
@@ -560,42 +793,23 @@ unsafe fn enable_click_through(hwnd: HWND, state: &mut PinState) {
     let ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
     SetWindowLongW(hwnd, GWL_EXSTYLE, (ex | WS_EX_TRANSPARENT.0) as i32);
     state.opacity = state.opacity.min(178);
-    let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), state.opacity, LWA_ALPHA);
+    state.hovered = false;
+    present_layered_pin(hwnd, state, None);
     CLICK_THROUGH_HWNDS.with(|v| v.borrow_mut().push(hwnd));
 }
 
 unsafe fn toggle_collapse(hwnd: HWND, state: &mut PinState) {
     state.collapsed = !state.collapsed;
     let mut rc = RECT::default();
-    if GetWindowRect(hwnd, &mut rc).is_err() {
-        return;
-    }
-
-    let (new_w, new_h) = if state.collapsed {
-        let fw = state.frame.width() as f32;
-        let fh = state.frame.height() as f32;
-        let ratio = (THUMBNAIL_MAX_PX as f32 / fw.max(fh)).min(1.0);
-        (
-            ((fw * ratio).round() as i32).max(24) + 2,
-            ((fh * ratio).round() as i32).max(24) + 2,
-        )
+    let pos = if GetWindowRect(hwnd, &mut rc).is_ok() {
+        Some(POINT {
+            x: rc.left,
+            y: rc.top,
+        })
     } else {
-        (
-            ((state.frame.width() as f32 * state.scale).round() as i32).max(24) + 2,
-            ((state.frame.height() as f32 * state.scale).round() as i32).max(24) + 2,
-        )
+        None
     };
-
-    let _ = SetWindowPos(
-        hwnd,
-        HWND::default(),
-        rc.left,
-        rc.top,
-        new_w,
-        new_h,
-        SWP_NOZORDER | SWP_NOACTIVATE,
-    );
-    let _ = InvalidateRect(hwnd, None, false);
+    present_layered_pin(hwnd, state, pos);
 }
 
 fn rotate_frame_cw(frame: &CapturedFrame) -> Option<CapturedFrame> {
@@ -659,7 +873,7 @@ unsafe fn rotate_pin_cw(hwnd: HWND, state: &mut PinState) {
         if !state.collapsed {
             resize_centered(hwnd, state);
         } else {
-            let _ = InvalidateRect(hwnd, None, false);
+            present_layered_pin(hwnd, state, None);
         }
     }
 }
@@ -670,35 +884,61 @@ unsafe fn rotate_pin_ccw(hwnd: HWND, state: &mut PinState) {
         if !state.collapsed {
             resize_centered(hwnd, state);
         } else {
-            let _ = InvalidateRect(hwnd, None, false);
+            present_layered_pin(hwnd, state, None);
         }
     }
 }
 
 unsafe fn flip_pin_horizontal(hwnd: HWND, state: &mut PinState) {
     flip_frame_horizontal(&mut state.frame);
-    let _ = InvalidateRect(hwnd, None, false);
+    present_layered_pin(hwnd, state, None);
 }
 
 unsafe fn flip_pin_vertical(hwnd: HWND, state: &mut PinState) {
     flip_frame_vertical(&mut state.frame);
-    let _ = InvalidateRect(hwnd, None, false);
+    present_layered_pin(hwnd, state, None);
 }
 
-unsafe fn paint_pin(hwnd: HWND, state: &PinState) {
-    let mut ps = PAINTSTRUCT::default();
-    let hdc = BeginPaint(hwnd, &mut ps);
-
+unsafe fn resize_centered(hwnd: HWND, state: &PinState) {
     let mut rc = RECT::default();
-    let _ = GetWindowRect(hwnd, &mut rc);
-    let win_w = (rc.right - rc.left).max(2);
-    let win_h = (rc.bottom - rc.top).max(2);
+    if GetWindowRect(hwnd, &mut rc).is_err() {
+        present_layered_pin(hwnd, state, None);
+        return;
+    }
+    let m = state.metrics();
+    let (img_w, img_h) = state.display_image_size();
+    let new_w = m.total_w(img_w);
+    let new_h = m.total_h(img_h);
+    let cx = (rc.left + rc.right) / 2;
+    let cy = (rc.top + rc.bottom) / 2;
+    present_layered_pin(
+        hwnd,
+        state,
+        Some(POINT {
+            x: cx - new_w / 2,
+            y: cy - new_h / 2,
+        }),
+    );
+}
+
+/// 生成贴图悬浮卡片（自然多层投影 + 浅珠光底座 + 精雕描边 + 抗锯齿截图内容）的预乘 BGRA 缓冲，
+/// 并通过 `UpdateLayeredWindow` 原子提交，避免缩放/悬停/调透明度时的闪烁。
+unsafe fn present_layered_pin(hwnd: HWND, state: &PinState, pos: Option<POINT>) {
+    let (img_w, img_h) = state.display_image_size();
+    let (win_w, win_h, premul_bgra) = compose_pin_card_premul(
+        &state.frame,
+        img_w,
+        img_h,
+        state.elevated_card,
+        state.topmost,
+        state.hovered,
+    );
 
     let bmi = BITMAPINFO {
         bmiHeader: BITMAPINFOHEADER {
             biSize: size_of::<BITMAPINFOHEADER>() as u32,
-            biWidth: state.frame.width() as i32,
-            biHeight: -(state.frame.height() as i32),
+            biWidth: win_w,
+            biHeight: -win_h,
             biPlanes: 1,
             biBitCount: 32,
             biCompression: BI_RGB.0,
@@ -707,62 +947,267 @@ unsafe fn paint_pin(hwnd: HWND, state: &PinState) {
         ..Default::default()
     };
 
-    SetStretchBltMode(hdc, HALFTONE);
-    let _ = SetBrushOrgEx(hdc, 0, 0, None);
-    StretchDIBits(
-        hdc,
-        1,
-        1,
-        win_w - 2,
-        win_h - 2,
-        0,
-        0,
-        state.frame.width() as i32,
-        state.frame.height() as i32,
-        Some(state.frame.bgra.as_ptr() as *const _),
-        &bmi,
-        DIB_RGB_COLORS,
-        SRCCOPY,
-    );
+    let screen_dc = GetDC(HWND::default());
+    let mem_dc = CreateCompatibleDC(screen_dc);
+    let mut bits = null_mut();
+    if let Ok(bmp) = CreateDIBSection(mem_dc, &bmi, DIB_RGB_COLORS, &mut bits, None, 0) {
+        let prev = SelectObject(mem_dc, bmp);
+        std::ptr::copy_nonoverlapping(premul_bgra.as_ptr(), bits as *mut u8, premul_bgra.len());
 
-    let border_color = if state.topmost {
-        COLORREF(0x00FF_8925)
-    } else {
-        COLORREF(0x00B8_A394)
-    };
-    let border_brush = CreateSolidBrush(border_color);
-    let frame_rc = RECT {
-        left: 0,
-        top: 0,
-        right: win_w,
-        bottom: win_h,
-    };
-    FrameRect(hdc, &frame_rc, border_brush);
-    let _ = DeleteObject(border_brush);
+        let dst_pos = pos.unwrap_or_else(|| {
+            let mut rc = RECT::default();
+            if GetWindowRect(hwnd, &mut rc).is_ok() {
+                POINT {
+                    x: rc.left,
+                    y: rc.top,
+                }
+            } else {
+                POINT::default()
+            }
+        });
+        let win_size = SIZE {
+            cx: win_w,
+            cy: win_h,
+        };
+        let src_pt = POINT { x: 0, y: 0 };
+        let blend = BLENDFUNCTION {
+            BlendOp: AC_SRC_OVER as u8,
+            BlendFlags: 0,
+            SourceConstantAlpha: state.opacity,
+            AlphaFormat: AC_SRC_ALPHA as u8,
+        };
+        let _ = UpdateLayeredWindow(
+            hwnd,
+            screen_dc,
+            Some(&dst_pos),
+            Some(&win_size),
+            mem_dc,
+            Some(&src_pt),
+            COLORREF(0),
+            Some(&blend),
+            ULW_ALPHA,
+        );
 
-    let _ = EndPaint(hwnd, &ps);
+        SelectObject(mem_dc, prev);
+        let _ = DeleteObject(bmp);
+    }
+    let _ = DeleteDC(mem_dc);
+    let _ = ReleaseDC(HWND::default(), screen_dc);
 }
 
-unsafe fn resize_centered(hwnd: HWND, state: &PinState) {
-    let mut rc = RECT::default();
-    if GetWindowRect(hwnd, &mut rc).is_err() {
-        return;
-    }
-    let cx = (rc.left + rc.right) / 2;
-    let cy = (rc.top + rc.bottom) / 2;
-    let new_w = ((state.frame.width() as f32 * state.scale).round() as i32).max(24) + 2;
-    let new_h = ((state.frame.height() as f32 * state.scale).round() as i32).max(24) + 2;
+/// 纯软件合成贴图悬浮外框的预乘 BGRA 图像（紧贴原图的 1px 精致细框 + 柔和蓝色外发光投影）。
+fn compose_pin_card_premul(
+    frame: &CapturedFrame,
+    img_w: i32,
+    img_h: i32,
+    elevated_card: bool,
+    topmost: bool,
+    hovered: bool,
+) -> (i32, i32, Vec<u8>) {
+    let m = PinChromeMetrics::for_style(elevated_card);
+    let win_w = m.total_w(img_w);
+    let win_h = m.total_h(img_h);
+    let w_usize = win_w as usize;
+    let h_usize = win_h as usize;
+    let mut buf = vec![0u8; w_usize * h_usize * 4];
 
-    let _ = SetWindowPos(
-        hwnd,
-        HWND::default(),
-        cx - new_w / 2,
-        cy - new_h / 2,
-        new_w,
-        new_h,
-        SWP_NOZORDER | SWP_NOACTIVATE,
-    );
-    let _ = InvalidateRect(hwnd, None, false);
+    let card_x = m.shadow_x;
+    let card_y = m.shadow_top;
+    let card_w = img_w + m.mat_pad * 2;
+    let card_h = img_h + m.mat_pad * 2;
+    let card_cx = card_x as f32 + card_w as f32 * 0.5;
+    let card_cy = card_y as f32 + card_h as f32 * 0.5;
+    let card_hx = card_w as f32 * 0.5 - m.card_radius;
+    let card_hy = card_h as f32 * 0.5 - m.card_radius;
+
+    let img_x = m.img_offset_x();
+    let img_y = m.img_offset_y();
+
+    // 边框与外发光配色：
+    // - 蓝光晕模式（默认）置顶时采用清澈主题蓝细边框 + 对称蓝色光晕，深色/浅色屏幕均可清晰分离；
+    // - 取消置顶或极简模式采用低饱和中性灰影。
+    let use_blue_glow = elevated_card && topmost;
+    let border_rgb: (f32, f32, f32, f32) = if hovered {
+        (66.0, 152.0, 255.0, 0.98)
+    } else if use_blue_glow {
+        (43.0, 127.0, 255.0, 0.94)
+    } else if topmost {
+        (110.0, 124.0, 145.0, 0.80)
+    } else {
+        (134.0, 146.0, 165.0, 0.72)
+    };
+
+    let (glow_r, glow_g, glow_b, glow_peak, glow_sigma) = if use_blue_glow {
+        if hovered {
+            (46.0f32, 138.0f32, 255.0f32, 0.60f32, 5.1f32)
+        } else {
+            (37.0f32, 124.0f32, 255.0f32, 0.48f32, 4.7f32)
+        }
+    } else if elevated_card {
+        (24.0, 32.0, 48.0, 0.28, 4.8)
+    } else {
+        (15.0, 23.0, 42.0, 0.20, 3.4)
+    };
+    let dark_ambient_peak = if use_blue_glow { 0.14f32 } else { 0.0f32 };
+
+    // 第一阶段：绘制外圈柔和外发光投影与紧贴截图的 1px 精致边框（跳过内部截图区，零多余开销）。
+    for py in 0..win_h {
+        let fy = py as f32 + 0.5;
+        let dy_card = (fy - card_cy).abs() - card_hy;
+        let dy_amb = (fy - (card_cy + 1.5)).abs() - card_hy;
+        let row_off = py as usize * w_usize;
+        let in_img_y = py >= img_y && py < img_y + img_h;
+
+        for px in 0..win_w {
+            if in_img_y && px >= img_x && px < img_x + img_w {
+                continue;
+            }
+            let fx = px as f32 + 0.5;
+            let dx_card = (fx - card_cx).abs() - card_hx;
+            let d_card = sd_rounded_box(dx_card, dy_card, m.card_radius);
+            let card_cov = (0.5 - d_card).clamp(0.0, 1.0);
+
+            let mut dst_r = 0.0f32;
+            let mut dst_g = 0.0f32;
+            let mut dst_b = 0.0f32;
+            let mut dst_a = 0.0f32;
+
+            if card_cov < 1.0 {
+                let d_out = d_card.max(0.0);
+                // 先铺一层极淡的深色环境影，确保贴在纯白底色网页上也能保持轻盈层次感。
+                if dark_ambient_peak > 0.0 {
+                    let d_amb = sd_rounded_box(dx_card, dy_amb, m.card_radius).max(0.0);
+                    let aa = dark_ambient_peak * (-(d_amb / 4.2).powf(1.6)).exp();
+                    if aa > 0.002 {
+                        dst_r = 10.0 * aa;
+                        dst_g = 18.0 * aa;
+                        dst_b = 35.0 * aa;
+                        dst_a = aa;
+                    }
+                }
+                // 再叠加平滑蓝光晕（或中性柔和投影）。
+                let ga = glow_peak * (-(d_out / glow_sigma).powf(1.55)).exp();
+                if ga > 0.002 {
+                    let inv = 1.0 - ga;
+                    dst_r = glow_r * ga + dst_r * inv;
+                    dst_g = glow_g * ga + dst_g * inv;
+                    dst_b = glow_b * ga + dst_b * inv;
+                    dst_a = ga + dst_a * inv;
+                }
+            }
+
+            if card_cov > 0.0 {
+                let ba = border_rgb.3 * card_cov;
+                let inv_b = 1.0 - ba;
+                dst_r = border_rgb.0 * ba + dst_r * inv_b;
+                dst_g = border_rgb.1 * ba + dst_g * inv_b;
+                dst_b = border_rgb.2 * ba + dst_b * inv_b;
+                dst_a = ba + dst_a * inv_b;
+            }
+
+            if dst_a > 0.001 {
+                let idx = (row_off + px as usize) * 4;
+                let a_u8 = (dst_a * 255.0).round().clamp(0.0, 255.0) as u8;
+                buf[idx] = dst_b.round().clamp(0.0, a_u8 as f32) as u8;
+                buf[idx + 1] = dst_g.round().clamp(0.0, a_u8 as f32) as u8;
+                buf[idx + 2] = dst_r.round().clamp(0.0, a_u8 as f32) as u8;
+                buf[idx + 3] = a_u8;
+            }
+        }
+    }
+
+    // 第二阶段：将截图原像素完整绘制进内框（1:1 原尺寸走高速直拷，缩放走双线性插值），零裁切零留白。
+    let src_w = frame.width() as usize;
+    let src_h = frame.height() as usize;
+    let is_identity = src_w as i32 == img_w && src_h as i32 == img_h;
+    let scale_x = src_w as f32 / img_w.max(1) as f32;
+    let scale_y = src_h as f32 / img_h.max(1) as f32;
+
+    for iy in 0..img_h {
+        let py = img_y + iy;
+        let row_dst = py as usize * w_usize;
+        if is_identity {
+            let src_row = &frame.bgra[iy as usize * src_w * 4..(iy as usize + 1) * src_w * 4];
+            let dst_start = (row_dst + img_x as usize) * 4;
+            let dst_row = &mut buf[dst_start..dst_start + src_w * 4];
+            for (s, d) in src_row
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(dst_row.as_chunks_mut::<4>().0.iter_mut())
+            {
+                *d = [s[0], s[1], s[2], 255];
+            }
+        } else {
+            for ix in 0..img_w {
+                let (sb, sg, sr) =
+                    sample_bilinear_bgra(&frame.bgra, src_w, src_h, ix, iy, scale_x, scale_y);
+                let idx = (row_dst + (img_x + ix) as usize) * 4;
+                buf[idx] = sb;
+                buf[idx + 1] = sg;
+                buf[idx + 2] = sr;
+                buf[idx + 3] = 255;
+            }
+        }
+    }
+
+    (win_w, win_h, buf)
+}
+
+#[inline]
+fn sd_rounded_box(dx: f32, dy: f32, radius: f32) -> f32 {
+    let ox = dx.max(0.0);
+    let oy = dy.max(0.0);
+    let outside = (ox * ox + oy * oy).sqrt();
+    let inside = dx.max(dy).min(0.0);
+    outside + inside - radius
+}
+
+#[inline]
+fn sample_bilinear_bgra(
+    src: &[u8],
+    src_w: usize,
+    src_h: usize,
+    dx: i32,
+    dy: i32,
+    scale_x: f32,
+    scale_y: f32,
+) -> (u8, u8, u8) {
+    let fx = ((dx as f32 + 0.5) * scale_x - 0.5).clamp(0.0, (src_w - 1) as f32);
+    let fy = ((dy as f32 + 0.5) * scale_y - 0.5).clamp(0.0, (src_h - 1) as f32);
+    let x0 = fx.floor() as usize;
+    let y0 = fy.floor() as usize;
+    let x1 = (x0 + 1).min(src_w - 1);
+    let y1 = (y0 + 1).min(src_h - 1);
+    let tx = fx - x0 as f32;
+    let ty = fy - y0 as f32;
+    let w00 = (1.0 - tx) * (1.0 - ty);
+    let w10 = tx * (1.0 - ty);
+    let w01 = (1.0 - tx) * ty;
+    let w11 = tx * ty;
+
+    let i00 = (y0 * src_w + x0) * 4;
+    let i10 = (y0 * src_w + x1) * 4;
+    let i01 = (y1 * src_w + x0) * 4;
+    let i11 = (y1 * src_w + x1) * 4;
+
+    let b = src[i00] as f32 * w00
+        + src[i10] as f32 * w10
+        + src[i01] as f32 * w01
+        + src[i11] as f32 * w11;
+    let g = src[i00 + 1] as f32 * w00
+        + src[i10 + 1] as f32 * w10
+        + src[i01 + 1] as f32 * w01
+        + src[i11 + 1] as f32 * w11;
+    let r = src[i00 + 2] as f32 * w00
+        + src[i10 + 2] as f32 * w10
+        + src[i01 + 2] as f32 * w01
+        + src[i11 + 2] as f32 * w11;
+    (
+        b.round().clamp(0.0, 255.0) as u8,
+        g.round().clamp(0.0, 255.0) as u8,
+        r.round().clamp(0.0, 255.0) as u8,
+    )
 }
 
 fn parse_hex_color(s: &str) -> Option<Rgba> {
@@ -920,5 +1365,46 @@ mod tests {
         assert_eq!(blue_grid(&f), vec![2, 1, 4, 3, 6, 5]);
         flip_frame_vertical(&mut f);
         assert_eq!(blue_grid(&f), vec![6, 5, 4, 3, 2, 1]);
+    }
+
+    #[test]
+    fn elevated_pin_card_keeps_premul_invariant_and_blue_glow_border() {
+        // 模拟深色截图（例如 VS Code 编辑器区域）
+        let w = 64u32;
+        let h = 48u32;
+        let mut dark = vec![0u8; (w * h * 4) as usize];
+        for px in dark.as_chunks_mut::<4>().0 {
+            *px = [30, 28, 26, 255];
+        }
+        let frame = CapturedFrame::new(PhysicalRect::new(0, 0, w, h), dark).unwrap();
+        let (win_w, win_h, buf) =
+            compose_pin_card_premul(&frame, w as i32, h as i32, true, true, false);
+        let m = PinChromeMetrics::for_style(true);
+        assert_eq!(win_w, m.total_w(w as i32));
+        assert_eq!(win_h, m.total_h(h as i32));
+
+        // 1. 全图满足预乘 Alpha 约束（B/G/R <= A），避免 UpdateLayeredWindow 边缘发亮伪影
+        for px in buf.as_chunks::<4>().0 {
+            assert!(px[0] <= px[3] && px[1] <= px[3] && px[2] <= px[3]);
+        }
+
+        // 2. 紧贴原图的 1px 边框为清晰蓝色（B 通道明显高于 R 通道）
+        let border_idx = (m.shadow_top as usize * win_w as usize + (win_w / 2) as usize) * 4;
+        assert!(buf[border_idx + 3] > 200);
+        assert!(buf[border_idx] > buf[border_idx + 2] + 100);
+
+        // 3. 外圈存在平滑蓝色外发光投影
+        let glow_idx = ((m.shadow_top - 4) as usize * win_w as usize + (win_w / 2) as usize) * 4;
+        assert!(
+            buf[glow_idx + 3] > 15 && buf[glow_idx + 3] < 160,
+            "expected soft blue glow alpha, got {}",
+            buf[glow_idx + 3]
+        );
+        assert!(buf[glow_idx] > buf[glow_idx + 2]);
+
+        // 4. 截图四角与中心像素 1:1 原样保留（无白边裁切）
+        let top_left_img =
+            (m.img_offset_y() as usize * win_w as usize + m.img_offset_x() as usize) * 4;
+        assert_eq!(&buf[top_left_img..top_left_img + 4], &[30, 28, 26, 255]);
     }
 }

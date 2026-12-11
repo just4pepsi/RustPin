@@ -2,12 +2,14 @@ use std::fs;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use rustpin_core::{PhysicalRect, Rgba};
 use rustpin_ocr::{
     AiApiProtocol, AiVisionOcrConfig, LocalOcrConfig, OcrConfig, OcrProviderKind, PpOcrConfig,
     WindowsOcrConfig,
 };
+use rustpin_platform::local_datetime_stamp;
 
 use crate::canvas::{
     ArrowStyle, LineStyle, MosaicEffect, ShapeKind, StepFormat, StrokeMode, COLOR_PALETTE,
@@ -91,6 +93,10 @@ pub struct AppConfig {
     pub auto_save: bool,
     pub save_dir: String,
     pub file_prefix: String,
+    pub save_name_format: String,
+    pub pin_card_style: String,
+    pub pin_double_click: String,
+    pub pin_default_topmost: bool,
     pub ocr_engine: String,
     pub ocr_fallback_windows: bool,
     pub local_ocr_bridge: String,
@@ -120,6 +126,10 @@ impl Default for AppConfig {
             auto_save: false,
             save_dir: default_save_dir().to_string_lossy().into_owned(),
             file_prefix: "RustPin".into(),
+            save_name_format: "datetime".into(),
+            pin_card_style: "elevated".into(),
+            pin_double_click: "close".into(),
+            pin_default_topmost: true,
             ocr_engine: "local".into(),
             ocr_fallback_windows: true,
             local_ocr_bridge: String::new(),
@@ -230,6 +240,31 @@ impl AppConfig {
         }
     }
 
+    /// 按当前命名格式生成自动保存截图的文件名（不含目录）。
+    pub fn format_auto_save_filename(&self) -> String {
+        let prefix = if self.file_prefix.trim().is_empty() {
+            "RustPin"
+        } else {
+            self.file_prefix.trim()
+        };
+        if self.save_name_format == "timestamp" {
+            let ts = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            format!("{prefix}_{ts}.png")
+        } else {
+            format!("{prefix}_{}.png", local_datetime_stamp())
+        }
+    }
+
+    /// 导出脱敏配置（清除 AI API Key，适合备份分享）。
+    pub fn to_toml_string_redacted(&self) -> String {
+        let mut copy = self.clone();
+        copy.ai_ocr_api_key.clear();
+        copy.to_toml_string()
+    }
+
     pub fn to_toml_string(&self) -> String {
         let mut out = String::new();
         out.push_str("# RustPin 配置文件\n");
@@ -238,6 +273,22 @@ impl AppConfig {
         out.push_str(&format!(
             "file_prefix = \"{}\"\n",
             escape_toml(&self.file_prefix)
+        ));
+        out.push_str(&format!(
+            "save_name_format = \"{}\"\n",
+            escape_toml(&self.save_name_format)
+        ));
+        out.push_str(&format!(
+            "pin_card_style = \"{}\"\n",
+            escape_toml(&self.pin_card_style)
+        ));
+        out.push_str(&format!(
+            "pin_double_click = \"{}\"\n",
+            escape_toml(&self.pin_double_click)
+        ));
+        out.push_str(&format!(
+            "pin_default_topmost = {}\n",
+            self.pin_default_topmost
         ));
         out.push_str(&format!(
             "ocr_engine = \"{}\"\n",
@@ -443,6 +494,29 @@ impl AppConfig {
                     let s = unescape_toml(val);
                     if !s.is_empty() {
                         cfg.file_prefix = s;
+                    }
+                }
+                "save_name_format" => {
+                    let s = unescape_toml(val);
+                    if matches!(s.as_str(), "datetime" | "timestamp") {
+                        cfg.save_name_format = s;
+                    }
+                }
+                "pin_card_style" => {
+                    let s = unescape_toml(val);
+                    if matches!(s.as_str(), "elevated" | "minimal") {
+                        cfg.pin_card_style = s;
+                    }
+                }
+                "pin_double_click" => {
+                    let s = unescape_toml(val);
+                    if matches!(s.as_str(), "close" | "reset" | "none") {
+                        cfg.pin_double_click = s;
+                    }
+                }
+                "pin_default_topmost" => {
+                    if let Ok(b) = val.parse::<bool>() {
+                        cfg.pin_default_topmost = b;
                     }
                 }
                 "ocr_engine" => {
@@ -834,6 +908,10 @@ mod tests {
             auto_save: true,
             save_dir: r"C:\Users\Demo\Pictures\RustPin".into(),
             file_prefix: "Shot".into(),
+            save_name_format: "timestamp".into(),
+            pin_card_style: "minimal".into(),
+            pin_double_click: "reset".into(),
+            pin_default_topmost: false,
             ocr_engine: "ai".into(),
             ocr_fallback_windows: false,
             local_ocr_bridge: r"C:\Tools\ocr_bridge.exe".into(),
@@ -895,6 +973,10 @@ mod tests {
         let toml = cfg.to_toml_string();
         let parsed = AppConfig::from_toml_str(&toml);
         assert_eq!(cfg, parsed);
+
+        let redacted = AppConfig::from_toml_str(&cfg.to_toml_string_redacted());
+        assert!(redacted.ai_ocr_api_key.is_empty());
+        assert_eq!(redacted.ai_ocr_endpoint, cfg.ai_ocr_endpoint);
     }
 
     #[test]

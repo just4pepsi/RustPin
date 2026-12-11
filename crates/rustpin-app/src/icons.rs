@@ -976,6 +976,7 @@ pub(crate) fn draw_pause_toggle_icon(
 pub(crate) enum SettingsIconKind {
     System,
     Capture,
+    Annotation,
     Save,
     Ocr,
     Shortcuts,
@@ -1014,6 +1015,16 @@ pub(crate) fn draw_settings_icon(
                 sd_viewfinder_corners(p, 7.6, 4.6, 2.2) - hs
             });
         }
+        SettingsIconKind::Annotation => {
+            draw_toolbar_icon_sized(
+                surface,
+                ToolbarAction::Tool(ToolKind::Pen),
+                cx,
+                cy,
+                box_px,
+                color,
+            );
+        }
         SettingsIconKind::Save => {
             draw_toolbar_icon_sized(surface, ToolbarAction::Save, cx, cy, box_px, color);
         }
@@ -1038,6 +1049,37 @@ pub(crate) fn draw_settings_icon(
             });
         }
     }
+}
+
+/// 设置中心：密码 / API Key 明文显示与隐藏切换小眼睛图标（与全局 24×24 SDF 视觉语言统一）。
+pub(crate) fn draw_eye_icon(
+    surface: &mut Surface<'_>,
+    cx: f32,
+    cy: f32,
+    scale: f32,
+    visible: bool,
+    color: Rgba,
+) {
+    let box_px = ui_icon_box_px(scale);
+    let hs = stroke_half(box_px, SW);
+    let hs_d = stroke_half(box_px, SW_DETAIL);
+    rasterize_sdf(surface, cx, cy, box_px, color, |p| {
+        // 杏仁形上下双弧眼眶（由两个大圆圆弧交汇而成，边缘平滑流畅）。
+        let top_arc = sd_arc(p, Vec2::new(12.0, 21.0), 14.0, -2.28, 1.42);
+        let bot_arc = sd_arc(p, Vec2::new(12.0, 3.0), 14.0, 0.86, 1.42);
+        let rim = top_arc.min(bot_arc) - hs_d;
+        let pupil = sd_circle(p, Vec2::new(12.0, 12.0), 2.5).abs() - hs_d;
+        let eye = rim.min(pupil);
+        if visible {
+            eye
+        } else {
+            // 隐藏状态叠加一条贯穿对角斜杠（并在斜杠两侧留微小挖空，清晰醒目）。
+            let slash_core = sd_segment(p, Vec2::new(4.6, 4.6), Vec2::new(19.4, 19.4));
+            let slash = slash_core - hs;
+            let cleared_eye = eye.max(-(slash_core - (hs + 1.1)));
+            cleared_eye.min(slash)
+        }
+    });
 }
 
 /// 实心抗锯齿三角形（供二级样式条实心箭头/锥形箭头预览使用）。
@@ -1139,7 +1181,23 @@ mod tests {
     fn secondary_and_settings_icons_render_cleanly() {
         type IconDrawFn = fn(&mut Surface<'_>);
         let mut buf = vec![0u8; 48 * 48 * 4];
-        let draw_fns: [(&str, IconDrawFn); 18] = [
+        let draw_fns: [(&str, IconDrawFn); 21] = [
+            ("eye_open", |s| {
+                draw_eye_icon(s, 24.0, 24.0, 1.5, true, ACCENT)
+            }),
+            ("eye_closed", |s| {
+                draw_eye_icon(s, 24.0, 24.0, 1.5, false, TOOLBAR_ICON)
+            }),
+            ("settings_annotation", |s| {
+                draw_settings_icon(
+                    s,
+                    SettingsIconKind::Annotation,
+                    24.0,
+                    24.0,
+                    1.5,
+                    TOOLBAR_ICON,
+                )
+            }),
             ("polyline", |s| {
                 draw_toolbar_icon(
                     s,
