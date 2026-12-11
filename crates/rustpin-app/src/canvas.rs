@@ -1,18 +1,9 @@
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
-use std::mem::size_of;
-use std::ptr::null_mut;
 
 use rustpin_core::{CapturedFrame, PhysicalPoint, PhysicalRect, Rgba};
-use windows::core::w;
-use windows::Win32::Foundation::{COLORREF, RECT};
-use windows::Win32::Graphics::Gdi::{
-    CreateCompatibleDC, CreateDIBSection, CreateFontW, DeleteDC, DeleteObject, DrawTextW,
-    SelectObject, SetBkMode, SetTextColor, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, CLEARTYPE_QUALITY,
-    CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, DIB_RGB_COLORS, DT_CALCRECT, DT_CENTER,
-    DT_LEFT, DT_NOCLIP, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, FF_SWISS, FW_BOLD, FW_NORMAL, HDC,
-    OUT_DEFAULT_PRECIS, TRANSPARENT,
-};
+
+use crate::text::rasterize_text_mask;
 
 const DEFAULT_COLOR: Rgba = Rgba::new(0xD9, 0x4B, 0x38, 0xFF);
 const WHITE: Rgba = Rgba::new(0xFF, 0xFF, 0xFF, 0xFF);
@@ -1899,7 +1890,7 @@ fn draw_blur_rect(
     }
 }
 
-/// 借助 Win32 ClearType 离屏渲染中文/英文/罗马数字文本，再按亮度遮罩合成到 BGRA 缓冲。
+/// 借助 DirectWrite 离屏灰度抗锯齿渲染中文/英文/罗马数字文本，并生成平滑自适应圆形描边。
 #[allow(clippy::too_many_arguments)]
 fn draw_text_label(
     pos: PhysicalPoint,
@@ -1918,7 +1909,7 @@ fn draw_text_label(
     if text.is_empty() {
         return;
     }
-    let Some((mask, mw, mh)) = rasterize_gdi_text_mask(text, font_size as i32, bold, italic, false)
+    let Some((mask, mw, mh)) = rasterize_text_mask(text, font_size as i32, bold, italic, false)
     else {
         return;
     };
@@ -1929,27 +1920,66 @@ fn draw_text_label(
         let halo = if color == WHITE {
             Rgba::new(0x18, 0x1A, 0x20, 0xCC)
         } else {
-            Rgba::new(0xFF, 0xFF, 0xFF, 0xD8)
+            Rgba::new(0xFF, 0xFF, 0xFF, 0xDC)
         };
-        for &(ox, oy) in &[(-1, 0), (1, 0), (0, -1), (0, 1)] {
-            blit_mask(
-                &mask,
-                mw,
-                mh,
-                lx + ox,
-                ly + oy,
-                halo,
-                bgra,
-                width,
-                height,
-                clip,
-                origin,
-            );
-        }
+        let radius = ((font_size as f32 * 0.065).round() as i32).clamp(1, 4);
+        let (halo_mask, hw, hh) = dilate_circular_mask(&mask, mw, mh, radius);
+        blit_mask(
+            &halo_mask,
+            hw,
+            hh,
+            lx - radius,
+            ly - radius,
+            halo,
+            bgra,
+            width,
+            height,
+            clip,
+            origin,
+        );
     }
     blit_mask(
         &mask, mw, mh, lx, ly, color, bgra, width, height, clip, origin,
     );
+}
+
+/// 生成单次均匀的圆形膨胀描边遮罩，避免 4 方向叠加导致的重影与大字号断边。
+fn dilate_circular_mask(mask: &[u8], mw: usize, mh: usize, radius: i32) -> (Vec<u8>, usize, usize) {
+    let r = radius.max(1) as usize;
+    let ow = mw + r * 2;
+    let oh = mh + r * 2;
+    let mut out = vec![0u8; ow * oh];
+    let rf = radius as f32;
+    let mut kernel: Vec<(i32, i32, f32)> = Vec::new();
+    for dy in -radius..=radius {
+        for dx in -radius..=radius {
+            let d = ((dx * dx + dy * dy) as f32).sqrt();
+            if d <= rf + 0.35 {
+                let w = ((rf + 0.35 - d) / 0.85).clamp(0.0, 1.0);
+                kernel.push((dx, dy, w));
+            }
+        }
+    }
+
+    for sy in 0..mh {
+        let row = sy * mw;
+        for sx in 0..mw {
+            let src = mask[row + sx];
+            if src == 0 {
+                continue;
+            }
+            let cx = sx as i32 + radius;
+            let cy = sy as i32 + radius;
+            for &(dx, dy, w) in &kernel {
+                let val = ((src as f32 * w).round() as u32).min(255) as u8;
+                let idx = (cy + dy) as usize * ow + (cx + dx) as usize;
+                if val > out[idx] {
+                    out[idx] = val;
+                }
+            }
+        }
+    }
+    (out, ow, oh)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1968,7 +1998,7 @@ fn draw_centered_gdi_text(
     let font_px = ((circle_size as f32 * 0.56) / (1.0 + (char_count - 1.0) * 0.32))
         .round()
         .clamp(11.0, 48.0) as i32;
-    let Some((mask, mw, mh)) = rasterize_gdi_text_mask(text, font_px, true, false, true) else {
+    let Some((mask, mw, mh)) = rasterize_text_mask(text, font_px, true, false, true) else {
         return;
     };
     let lx = center.x - origin.x - mw as i32 / 2;
@@ -1976,101 +2006,6 @@ fn draw_centered_gdi_text(
     blit_mask(
         &mask, mw, mh, lx, ly, color, bgra, width, height, clip, origin,
     );
-}
-
-fn rasterize_gdi_text_mask(
-    text: &str,
-    font_px: i32,
-    bold: bool,
-    italic: bool,
-    centered: bool,
-) -> Option<(Vec<u8>, usize, usize)> {
-    let mut wide: Vec<u16> = text.encode_utf16().collect();
-    if wide.is_empty() {
-        return None;
-    }
-
-    unsafe {
-        let dc = CreateCompatibleDC(HDC::default());
-        if dc.is_invalid() {
-            return None;
-        }
-        let font = CreateFontW(
-            -font_px,
-            0,
-            0,
-            0,
-            if bold { FW_BOLD.0 } else { FW_NORMAL.0 } as i32,
-            u32::from(italic),
-            0,
-            0,
-            DEFAULT_CHARSET.0 as u32,
-            OUT_DEFAULT_PRECIS.0 as u32,
-            CLIP_DEFAULT_PRECIS.0 as u32,
-            CLEARTYPE_QUALITY.0 as u32,
-            (DEFAULT_PITCH.0 | FF_SWISS.0) as u32,
-            w!("Microsoft YaHei UI"),
-        );
-        let prev_font = SelectObject(dc, font);
-
-        let mut measure = RECT::default();
-        let flags = DT_SINGLELINE | DT_NOPREFIX | DT_NOCLIP;
-        DrawTextW(dc, &mut wide, &mut measure, flags | DT_CALCRECT);
-        let w = (measure.right - measure.left + 8).clamp(4, 2048);
-        let h = (measure.bottom - measure.top + 4).clamp(4, 512);
-
-        let bmi = BITMAPINFO {
-            bmiHeader: BITMAPINFOHEADER {
-                biSize: size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: w,
-                biHeight: -h,
-                biPlanes: 1,
-                biBitCount: 32,
-                biCompression: BI_RGB.0,
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-
-        let mut bits = null_mut();
-        let result = if let Ok(bmp) = CreateDIBSection(dc, &bmi, DIB_RGB_COLORS, &mut bits, None, 0)
-        {
-            let prev_bmp = SelectObject(dc, bmp);
-            let slice = std::slice::from_raw_parts_mut(bits as *mut u8, (w * h * 4) as usize);
-            slice.fill(0);
-
-            SetBkMode(dc, TRANSPARENT);
-            SetTextColor(dc, COLORREF(0x00FF_FFFF));
-            let mut draw_rc = RECT {
-                left: 0,
-                top: 0,
-                right: w,
-                bottom: h,
-            };
-            let align = if centered {
-                DT_CENTER | DT_VCENTER
-            } else {
-                DT_LEFT
-            };
-            DrawTextW(dc, &mut wide, &mut draw_rc, flags | align);
-
-            let mut mask = vec![0u8; (w * h) as usize];
-            for (dst, &[b, g, r, _]) in mask.iter_mut().zip(slice.as_chunks::<4>().0.iter()) {
-                *dst = r.max(g).max(b);
-            }
-
-            SelectObject(dc, prev_bmp);
-            let _ = DeleteObject(bmp);
-            Some((mask, w as usize, h as usize))
-        } else {
-            None
-        };
-
-        SelectObject(dc, prev_font);
-        let _ = DeleteObject(font);
-        let _ = DeleteDC(dc);
-        result
-    }
 }
 
 #[allow(clippy::too_many_arguments)]

@@ -36,7 +36,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use crate::icons::draw_checkmark_icon;
 use crate::render::{draw_chevron, draw_toolbar_grip, Surface};
-use crate::text::{FontSet, TextAlign, TextRun, TextStyle};
+use crate::text::{measure_text_width, FontSet, TextAlign, TextRun, TextStyle};
 use crate::theme::{
     PanelTheme, ToolbarTheme, ACCENT, ACCENT_HOVER, CONTROL_BORDER, DANGER_BTN_BG,
     DANGER_BTN_HOVER, TEXT_HINT, TOOLBAR_ACTIVE, TOOLBAR_BG, TOOLBAR_BORDER, TOOLBAR_HOVER,
@@ -100,18 +100,20 @@ pub(crate) fn draw_toolbar_divider(surface: &mut Surface<'_>, x: i32, bar_h: i32
     surface.fill_rect(x, div_y, 1, div_h, TOOLBAR_BORDER);
 }
 
-/// 计算白底圆角按键提示气泡的物理像素尺寸。
+/// 使用 DirectWrite 精确测量白底圆角按键提示气泡的物理像素尺寸。
 pub(crate) fn measure_tooltip(label: &str, keys: &[&str], scale: f32) -> (i32, i32, i32, [i32; 3]) {
     let t = ToolbarTheme::for_scale(scale);
     let pad_x = t.tooltip_pad_x;
     let gap = (5.0 * t.scale).round() as i32;
     let tip_h = t.tooltip_h;
-    let label_w = ((label.chars().count() as f32 * 13.5 + 4.0) * t.scale).round() as i32;
+    let label_w = measure_text_width(label, TextStyle::UiRegular, t.scale).ceil() as i32
+        + (4.0 * t.scale).round() as i32;
 
     let mut key_widths = [0i32; 3];
     let mut keys_total_w = 0i32;
     for (i, key) in keys.iter().take(3).enumerate() {
-        let kw = (((key.chars().count() as f32 * 7.2 + 12.0).max(20.0)) * t.scale).round() as i32;
+        let text_w = measure_text_width(key, TextStyle::UiCaption, t.scale).ceil() as i32;
+        let kw = (text_w + (11.0 * t.scale).round() as i32).max((20.0 * t.scale).round() as i32);
         key_widths[i] = kw;
         keys_total_w += gap + kw;
     }
@@ -150,7 +152,7 @@ pub(crate) fn draw_tooltip_card(
         width: label_w,
         height: tip_rect.height as i32,
         text: label.into(),
-        style: TextStyle::UiSemibold,
+        style: TextStyle::UiRegular,
         align: TextAlign::Center,
         color: TOOLBAR_ICON,
     });

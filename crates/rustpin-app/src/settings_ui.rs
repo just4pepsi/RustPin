@@ -311,7 +311,7 @@ pub fn open_settings_window(
             CLIP_DEFAULT_PRECIS.0 as u32,
             CLEARTYPE_QUALITY.0 as u32,
             (DEFAULT_PITCH.0 | FF_DONTCARE.0) as u32,
-            w!("Segoe UI"),
+            w!("Microsoft YaHei UI"),
         )
     };
     let inline_edit = unsafe {

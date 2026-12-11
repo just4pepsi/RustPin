@@ -37,13 +37,14 @@ pub const TEXT_SECONDARY: Rgba = Rgba::new(0x9A, 0xA3, 0xB2, 0xFF);
 pub const TEXT_HINT: Rgba = Rgba::new(0x78, 0x82, 0x94, 0xFF);
 pub const TEXT_MUTED: Rgba = Rgba::new(0x52, 0x5B, 0x6A, 0xFF);
 
-/// 全局字体族与基准字号（按显示器 DPI 缩放）
-pub const FONT_UI_FAMILY: &str = "Segoe UI";
+/// 全局字体族与基准字号（按显示器 DPI 缩放；优先 Microsoft YaHei UI 保证中英混排基线与字重统一）
+pub const FONT_UI_FAMILY: &str = "Microsoft YaHei UI";
 pub const FONT_MONO_FAMILY: &str = "Consolas";
-pub const FONT_SIZE_UI_TITLE: f32 = 21.0;
-pub const FONT_SIZE_UI_BODY: f32 = 14.5;
+pub const FONT_SIZE_UI_TITLE: f32 = 20.5;
+pub const FONT_SIZE_UI_BODY: f32 = 14.0;
+pub const FONT_SIZE_UI_REGULAR: f32 = 13.0;
 pub const FONT_SIZE_UI_SEMIBOLD: f32 = 13.0;
-pub const FONT_SIZE_UI_VALUE: f32 = 15.5;
+pub const FONT_SIZE_UI_VALUE: f32 = 15.0;
 pub const FONT_SIZE_UI_CAPTION: f32 = 11.5;
 pub const FONT_SIZE_MONO_SEMIBOLD: f32 = 13.0;
 pub const FONT_SIZE_MONO_REGULAR: f32 = 12.0;

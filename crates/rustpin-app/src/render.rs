@@ -14,7 +14,7 @@ use crate::session::{
     CaptureSession, ColorFormat, DragMode, PopupLayout, ResizeHandle, ShapeHit, SliderTarget,
     StylePopover, StyleWidget, ToolbarAction,
 };
-use crate::text::{TextAlign, TextRun, TextStyle};
+use crate::text::{measure_text_width, TextAlign, TextRun, TextStyle};
 use crate::theme::{
     ToolbarTheme, ACCENT, ACCENT_SOFT, CONTRAST_OUTLINE, DANGER, GLASS_BG, GLASS_BORDER,
     GLASS_DIVIDER, TEXT_HINT, TEXT_PRIMARY, TEXT_SECONDARY, TOOLBAR_ACTIVE, TOOLBAR_BG,
@@ -1221,7 +1221,8 @@ fn collect_region_frame_bounds(
 
     if lx + lw > 0 && lx < mb.width as i32 && ly + lh > 0 && ly < mb.height as i32 {
         let label = format!("{} × {}", sel.width, sel.height);
-        let pill_w = ((label.chars().count() as f32 * 7.6 + 22.0) * scale).round() as i32;
+        let pill_w = measure_text_width(&label, TextStyle::UiSemibold, scale).ceil() as i32
+            + (20.0 * scale).round() as i32;
         let pill_h = (26.0 * scale).round() as i32;
         let gap = (10.0 * scale).round() as i32;
         let pill_x = lx.clamp(8, (mb.width as i32 - pill_w - 8).max(8));
@@ -1305,7 +1306,7 @@ fn collect_active_shape_bounds(
                 } else {
                     format!("圆角 {cur_r}px")
                 };
-                let bw = (estimate_ui_text_width(&badge, scale).ceil() as i32
+                let bw = (measure_text_width(&badge, TextStyle::UiCaption, scale).ceil() as i32
                     + (16.0 * scale).round() as i32)
                     .max((72.0 * scale).round() as i32);
                 let bh = (24.0 * scale).round() as i32;
@@ -2562,7 +2563,7 @@ fn draw_active_shape_handles(
                 } else {
                     format!("圆角 {cur_r}px")
                 };
-                let bw = (estimate_ui_text_width(&badge, scale).ceil() as i32
+                let bw = (measure_text_width(&badge, TextStyle::UiCaption, scale).ceil() as i32
                     + (16.0 * scale).round() as i32)
                     .max((72.0 * scale).round() as i32);
                 let bh = (24.0 * scale).round() as i32;
@@ -2649,7 +2650,8 @@ fn draw_region_frame(
 
     if lx + lw > 0 && lx < mb.width as i32 && ly + lh > 0 && ly < mb.height as i32 {
         let label = format!("{} × {}", sel.width, sel.height);
-        let pill_w = ((label.chars().count() as f32 * 7.6 + 22.0) * scale).round() as i32;
+        let pill_w = measure_text_width(&label, TextStyle::UiSemibold, scale).ceil() as i32
+            + (20.0 * scale).round() as i32;
         let pill_h = (26.0 * scale).round() as i32;
         let gap = (10.0 * scale).round() as i32;
         let radius = 6.0 * scale;
@@ -2677,22 +2679,6 @@ fn draw_region_frame(
             color: TEXT_PRIMARY,
         });
     }
-}
-
-fn estimate_ui_text_width(text: &str, scale: f32) -> f32 {
-    let base: f32 = text
-        .chars()
-        .map(|ch| {
-            if ch == ' ' {
-                4.2
-            } else if ch.is_ascii() {
-                8.0
-            } else {
-                13.6
-            }
-        })
-        .sum();
-    base * scale
 }
 
 fn expand_rect(r: PhysicalRect, pad: i32) -> PhysicalRect {
@@ -2800,9 +2786,11 @@ fn compute_shortcut_guide_layout(
     let mut key_col_w = 0i32;
     let mut desc_col_w = 0i32;
     for (i, &(key, desc)) in rows.iter().enumerate() {
-        let kw =
-            (estimate_ui_text_width(key, scale).ceil() as i32 + pill_pad_x * 2).max(pill_min_w);
-        let dw = estimate_ui_text_width(desc, scale).ceil() as i32 + (4.0 * scale).round() as i32;
+        let kw = (measure_text_width(key, TextStyle::UiSemibold, scale).ceil() as i32
+            + pill_pad_x * 2)
+            .max(pill_min_w);
+        let dw = measure_text_width(desc, TextStyle::UiRegular, scale).ceil() as i32
+            + (6.0 * scale).round() as i32;
         pill_widths[i] = kw;
         key_col_w = key_col_w.max(kw);
         desc_col_w = desc_col_w.max(dw);
@@ -2920,7 +2908,7 @@ fn draw_shortcut_guide_with_layout(
             width: gl.desc_col_w,
             height: gl.row_h,
             text: desc.into(),
-            style: TextStyle::UiSemibold,
+            style: TextStyle::UiRegular,
             align: TextAlign::Left,
             color: TEXT_PRIMARY,
         });

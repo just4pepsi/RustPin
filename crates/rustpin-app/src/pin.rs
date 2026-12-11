@@ -12,13 +12,13 @@ use tracing::{error, info};
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, CreateCompatibleDC, CreateDIBSection, CreateFontW, CreateSolidBrush, DeleteDC,
-    DeleteObject, DrawTextW, EndPaint, FillRect, FrameRect, InvalidateRect, SelectObject,
-    SetBkMode, SetBrushOrgEx, SetStretchBltMode, SetTextColor, StretchDIBits, BITMAPINFO,
-    BITMAPINFOHEADER, BI_RGB, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET,
-    DEFAULT_PITCH, DIB_RGB_COLORS, DT_CALCRECT, DT_LEFT, DT_NOPREFIX, DT_WORDBREAK, FF_SWISS,
-    FW_NORMAL, FW_SEMIBOLD, HALFTONE, HDC, OUT_DEFAULT_PRECIS, PAINTSTRUCT, SRCCOPY, TRANSPARENT,
+    BeginPaint, CreateCompatibleDC, CreateDIBSection, CreateSolidBrush, DeleteDC, DeleteObject,
+    EndPaint, FillRect, FrameRect, InvalidateRect, SelectObject, SetBrushOrgEx, SetStretchBltMode,
+    StretchDIBits, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HALFTONE, HDC,
+    PAINTSTRUCT, SRCCOPY,
 };
+
+use crate::text::{draw_multiline_text, measure_multiline_text};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, ReleaseCapture, VK_CONTROL, VK_ESCAPE, VK_SHIFT,
@@ -796,31 +796,9 @@ fn render_text_card(text: &str) -> CapturedFrame {
     let max_w = 420i32;
     let pad = 16i32;
 
-    let (w, h) = unsafe {
-        let dc = CreateCompatibleDC(HDC::default());
-        let font = create_card_font(16, FW_NORMAL.0 as i32);
-        let prev = SelectObject(dc, font);
-        let mut wide: Vec<u16> = clipped.encode_utf16().collect();
-        let mut rc = RECT {
-            left: 0,
-            top: 0,
-            right: max_w - pad * 2,
-            bottom: 0,
-        };
-        DrawTextW(
-            dc,
-            &mut wide,
-            &mut rc,
-            DT_CALCRECT | DT_LEFT | DT_WORDBREAK | DT_NOPREFIX,
-        );
-        SelectObject(dc, prev);
-        let _ = DeleteObject(font);
-        let _ = DeleteDC(dc);
-        (
-            (rc.right + pad * 2).clamp(160, max_w),
-            (rc.bottom + pad * 2).clamp(56, 360),
-        )
-    };
+    let (tw, th) = measure_multiline_text(&clipped, (max_w - pad * 2) as f32, 15.0, false);
+    let w = (tw + pad * 2).clamp(160, max_w);
+    let h = (th + pad * 2).clamp(56, 360);
 
     render_card_bitmap(w, h, None, &clipped)
 }
@@ -872,33 +850,21 @@ fn render_card_bitmap(w: i32, h: i32, swatch: Option<Rgba>, text: &str) -> Captu
                 16
             };
 
-            let font = create_card_font(
-                if swatch.is_some() { 15 } else { 16 },
-                if swatch.is_some() {
-                    FW_SEMIBOLD.0 as i32
-                } else {
-                    FW_NORMAL.0 as i32
-                },
+            let text_top = if swatch.is_some() { 32 } else { 14 };
+            let text_rect = PhysicalRect::new(
+                text_left,
+                text_top,
+                (w - 14 - text_left).max(0) as u32,
+                (h - 14 - text_top).max(0) as u32,
             );
-            let prev_font = SelectObject(dc, font);
-            SetBkMode(dc, TRANSPARENT);
-            SetTextColor(dc, COLORREF(0x0029_231F));
-            let mut wide: Vec<u16> = text.encode_utf16().collect();
-            let mut text_rc = RECT {
-                left: text_left,
-                top: if swatch.is_some() { 32 } else { 14 },
-                right: w - 14,
-                bottom: h - 14,
-            };
-            DrawTextW(
+            draw_multiline_text(
                 dc,
-                &mut wide,
-                &mut text_rc,
-                DT_LEFT | DT_WORDBREAK | DT_NOPREFIX,
+                text_rect,
+                text,
+                if swatch.is_some() { 14.5 } else { 15.0 },
+                swatch.is_some(),
+                Rgba::new(0x1F, 0x23, 0x29, 0xFF),
             );
-
-            SelectObject(dc, prev_font);
-            let _ = DeleteObject(font);
 
             let slice = std::slice::from_raw_parts(bits as *const u8, bgra.len());
             bgra.copy_from_slice(slice);
@@ -914,25 +880,6 @@ fn render_card_bitmap(w: i32, h: i32, swatch: Option<Rgba>, text: &str) -> Captu
 
     CapturedFrame::new(PhysicalRect::new(0, 0, w as u32, h as u32), bgra)
         .expect("card dimensions are valid")
-}
-
-unsafe fn create_card_font(height: i32, weight: i32) -> windows::Win32::Graphics::Gdi::HFONT {
-    CreateFontW(
-        -height,
-        0,
-        0,
-        0,
-        weight,
-        0,
-        0,
-        0,
-        DEFAULT_CHARSET.0 as u32,
-        OUT_DEFAULT_PRECIS.0 as u32,
-        CLIP_DEFAULT_PRECIS.0 as u32,
-        CLEARTYPE_QUALITY.0 as u32,
-        (DEFAULT_PITCH.0 | FF_SWISS.0) as u32,
-        w!("Segoe UI"),
-    )
 }
 
 #[cfg(test)]
