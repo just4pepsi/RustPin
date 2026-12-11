@@ -26,6 +26,8 @@ pub const CMD_EXIT: usize = 1002;
 pub const CMD_PIN_CLIPBOARD: usize = 1003;
 pub const CMD_RESTORE_PIN: usize = 1004;
 pub const CMD_UNTHRU_PINS: usize = 1005;
+pub const CMD_HISTORY: usize = 1006;
+pub const CMD_SETTINGS: usize = 1007;
 
 pub struct TrayIcon {
     hwnd: HWND,
@@ -78,6 +80,8 @@ impl TrayIcon {
             .collect();
             let restore_label: Vec<u16> = "恢复上次关闭的贴图\0".encode_utf16().collect();
             let unthru_label: Vec<u16> = "取消所有贴图鼠标穿透\0".encode_utf16().collect();
+            let history_label: Vec<u16> = "截图历史...\0".encode_utf16().collect();
+            let settings_label: Vec<u16> = "设置中心...\0".encode_utf16().collect();
             let exit_label: Vec<u16> = "退出\0".encode_utf16().collect();
 
             let _ = AppendMenuW(menu, MF_STRING, CMD_CAPTURE, PCWSTR(capture_label.as_ptr()));
@@ -98,6 +102,14 @@ impl TrayIcon {
                 MF_STRING,
                 CMD_UNTHRU_PINS,
                 PCWSTR(unthru_label.as_ptr()),
+            );
+            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+            let _ = AppendMenuW(menu, MF_STRING, CMD_HISTORY, PCWSTR(history_label.as_ptr()));
+            let _ = AppendMenuW(
+                menu,
+                MF_STRING,
+                CMD_SETTINGS,
+                PCWSTR(settings_label.as_ptr()),
             );
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
             let _ = AppendMenuW(menu, MF_STRING, CMD_EXIT, PCWSTR(exit_label.as_ptr()));

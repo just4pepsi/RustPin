@@ -21,7 +21,7 @@ use windows::Win32::UI::Input::Ime::{
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, RegisterHotKey, ReleaseCapture, SetCapture, SetFocus, UnregisterHotKey,
     HOT_KEY_MODIFIERS, VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_F3, VK_LEFT, VK_RETURN, VK_RIGHT,
-    VK_SHIFT, VK_UP,
+    VK_SHIFT, VK_TAB, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetCursorPos, GetWindowLongPtrW, LoadCursorW,
@@ -37,7 +37,7 @@ use crate::canvas::ToolKind;
 
 use crate::render::{render_monitor, MonitorCache};
 use crate::session::{
-    CaptureOutcome, CaptureSession, HitTarget, ResizeHandle, StyleAction, StylePopover,
+    CaptureOutcome, CaptureSession, HitTarget, ResizeHandle, ShapeHit, StyleAction, StylePopover,
 };
 use crate::text::FontSet;
 
@@ -179,6 +179,8 @@ impl ActiveOverlay {
         monitors: Vec<MonitorInfo>,
         snapshot: CapturedFrame,
         snap_windows: Vec<SnapWindow>,
+        show_shortcut_guide: bool,
+        default_window_snap: bool,
     ) -> Result<Self, windows::core::Error> {
         register_overlay_class();
 
@@ -192,14 +194,17 @@ impl ActiveOverlay {
         let snap_cancel = Arc::new(AtomicBool::new(false));
         let pending_elements = Arc::new(Mutex::new(None));
 
+        let mut session = CaptureSession::new(
+            snapshot,
+            monitors.clone(),
+            snap_windows,
+            PhysicalPoint::new(cursor.x, cursor.y),
+        );
+        session.apply_preferences(show_shortcut_guide, default_window_snap);
+
         let shared = Rc::new(RefCell::new(SharedState {
             controller,
-            session: CaptureSession::new(
-                snapshot,
-                monitors.clone(),
-                snap_windows,
-                PhysicalPoint::new(cursor.x, cursor.y),
-            ),
+            session,
             windows: Vec::with_capacity(monitors.len()),
             outcome: None,
             snap_cancel: Arc::clone(&snap_cancel),
@@ -425,6 +430,12 @@ unsafe extern "system" fn overlay_wnd_proc(
                 || shared.session.hit_style_bar(gp).is_some()
             {
                 IDC_HAND
+            } else if let Some(hit) = shared.session.hit_active_shape(gp) {
+                match hit {
+                    ShapeHit::CornerRadius => IDC_HAND,
+                    ShapeHit::Handle(h) => cursor_for_hit(HitTarget::Handle(h)),
+                    ShapeHit::Inside => IDC_SIZEALL,
+                }
             } else if shared.session.canvas.active_tool == Some(ToolKind::Text)
                 && shared.session.hit_test(gp) == HitTarget::Inside
             {
@@ -503,7 +514,7 @@ unsafe extern "system" fn overlay_wnd_proc(
             let delta = ((wparam.0 >> 16) as i16) as i32;
             let step = if delta > 0 { 1 } else { -1 };
             let mut shared = ctx.shared.borrow_mut();
-            if shared.session.canvas.adjust_thickness(step) {
+            if shared.session.handle_wheel(step) {
                 shared.invalidate_all();
             }
             LRESULT(0)
@@ -572,9 +583,29 @@ fn handle_key_down(ctx: &WindowCtx, vk: u16) {
                 shared.finish(outcome);
             }
         }
-        x if x == VK_F3.0 || (x == b'T' as u16 && !ctrl_down) => {
+        x if x == VK_F3.0 || (x == b'T' as u16 && ctrl_down) => {
             if let Some(outcome) = shared.session.confirm_pin() {
                 shared.finish(outcome);
+            }
+        }
+        x if x == b'T' as u16 && !ctrl_down => {
+            if let Some(outcome) = shared.session.confirm_translate() {
+                shared.finish(outcome);
+            }
+        }
+        x if x == b'L' as u16 && !ctrl_down => {
+            if let Some(outcome) = shared.session.confirm_long_screenshot() {
+                shared.finish(outcome);
+            }
+        }
+        x if x == b'G' as u16 && !ctrl_down => {
+            if let Some(outcome) = shared.session.confirm_record_screen() {
+                shared.finish(outcome);
+            }
+        }
+        x if x == VK_TAB.0 && !ctrl_down => {
+            if shared.session.toggle_snap_mode() {
+                shared.invalidate_all();
             }
         }
         x if x == b'Z' as u16 && ctrl_down => {

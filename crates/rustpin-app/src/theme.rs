@@ -21,7 +21,16 @@ pub const TOOLTIP_KEY_BG: Rgba = Rgba::new(0xE2, 0xE4, 0xE9, 0xFF);
 
 pub const DANGER: Rgba = Rgba::new(0xE0, 0x3A, 0x3A, 0xFF);
 pub const DANGER_SOFT: Rgba = Rgba::new(0xFD, 0xEC, 0xEC, 0xFF);
+pub const DANGER_BTN_BG: Rgba = Rgba::new(0xF0, 0x5B, 0x5B, 0xFF);
+pub const DANGER_BTN_HOVER: Rgba = Rgba::new(0xE0, 0x3A, 0x3A, 0xFF);
+pub const ACCENT_HOVER: Rgba = Rgba::new(0x19, 0x76, 0xEB, 0xFF);
 pub const SUCCESS_GREEN: Rgba = Rgba::new(0x63, 0xD4, 0x4A, 0xFF);
+pub const SUCCESS_SOFT: Rgba = Rgba::new(0xE8, 0xF8, 0xEC, 0xFF);
+pub const SUCCESS_TEXT: Rgba = Rgba::new(0x1E, 0x8E, 0x3E, 0xFF);
+
+pub const PANEL_CANVAS_BG: Rgba = Rgba::new(0xF5, 0xF6, 0xF8, 0xFF);
+pub const PANEL_DIVIDER: Rgba = Rgba::new(0xEE, 0xF0, 0xF4, 0xFF);
+pub const CONTROL_BORDER: Rgba = Rgba::new(0xD8, 0xDE, 0xE8, 0xFF);
 
 pub const TEXT_PRIMARY: Rgba = Rgba::new(0xF5, 0xF7, 0xFA, 0xFF);
 pub const TEXT_SECONDARY: Rgba = Rgba::new(0x9A, 0xA3, 0xB2, 0xFF);
@@ -31,6 +40,8 @@ pub const TEXT_MUTED: Rgba = Rgba::new(0x52, 0x5B, 0x6A, 0xFF);
 /// 全局字体族与基准字号（按显示器 DPI 缩放）
 pub const FONT_UI_FAMILY: &str = "Segoe UI";
 pub const FONT_MONO_FAMILY: &str = "Consolas";
+pub const FONT_SIZE_UI_TITLE: f32 = 21.0;
+pub const FONT_SIZE_UI_BODY: f32 = 14.5;
 pub const FONT_SIZE_UI_SEMIBOLD: f32 = 13.0;
 pub const FONT_SIZE_UI_VALUE: f32 = 15.5;
 pub const FONT_SIZE_UI_CAPTION: f32 = 11.5;
@@ -62,6 +73,15 @@ pub struct ToolbarTheme {
     pub tooltip_pad_x: i32,
     pub tooltip_key_h: i32,
     pub tooltip_key_radius: f32,
+    pub popover_radius: f32,
+    pub popover_pad: i32,
+    pub popover_title_h: i32,
+    pub popover_row_h: i32,
+    pub popover_row_gap: i32,
+    pub popover_arrow_h: f32,
+    pub popover_arrow_half_w: f32,
+    pub popover_shadow_pad: i32,
+    pub popover_gap: i32,
 }
 
 impl ToolbarTheme {
@@ -94,6 +114,52 @@ impl ToolbarTheme {
             tooltip_pad_x: (10.0 * s).round() as i32,
             tooltip_key_h: (20.0 * s).round() as i32,
             tooltip_key_radius: 5.0 * s,
+            popover_radius: 10.0 * s,
+            popover_pad: (7.0 * s).round() as i32,
+            popover_title_h: (26.0 * s).round() as i32,
+            popover_row_h: (32.0 * s).round() as i32,
+            popover_row_gap: (2.0 * s).round() as i32,
+            popover_arrow_h: 6.5 * s,
+            popover_arrow_half_w: 6.5 * s,
+            popover_shadow_pad: (11.0 * s).round() as i32,
+            popover_gap: (4.0 * s).round() as i32,
+        }
+    }
+}
+
+/// 设置中心、截图历史等独立面板窗口共享的布局与圆角规范（与主工具栏共享全局色板）。
+#[derive(Debug, Clone, Copy)]
+pub struct PanelTheme {
+    pub scale: f32,
+    pub sidebar_w: i32,
+    pub content_pad: i32,
+    pub card_radius: f32,
+    pub card_pad_x: i32,
+    pub card_pad_y: i32,
+    pub row_h: i32,
+    pub ctrl_radius: f32,
+    pub btn_h: i32,
+    pub dropdown_w: i32,
+    pub dropdown_h: i32,
+    pub checkbox_sz: i32,
+}
+
+impl PanelTheme {
+    pub fn for_scale(scale: f32) -> Self {
+        let s = scale.clamp(1.0, 3.0);
+        Self {
+            scale: s,
+            sidebar_w: (206.0 * s).round() as i32,
+            content_pad: (26.0 * s).round() as i32,
+            card_radius: 12.0 * s,
+            card_pad_x: (22.0 * s).round() as i32,
+            card_pad_y: (14.0 * s).round() as i32,
+            row_h: (54.0 * s).round() as i32,
+            ctrl_radius: 7.0 * s,
+            btn_h: (36.0 * s).round() as i32,
+            dropdown_w: (236.0 * s).round() as i32,
+            dropdown_h: (36.0 * s).round() as i32,
+            checkbox_sz: (18.0 * s).round() as i32,
         }
     }
 }

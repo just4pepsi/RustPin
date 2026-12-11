@@ -1,5 +1,6 @@
 pub mod ai_ocr;
 pub mod local_ocr;
+pub mod mmmojo_ocr;
 pub mod pp_ocr;
 pub mod translate;
 pub mod windows_native;
@@ -8,7 +9,7 @@ use rustpin_core::{CapturedFrame, PhysicalRect};
 use thiserror::Error;
 
 pub use ai_ocr::{AiVisionOcrConfig, AiVisionOcrEngine};
-pub use local_ocr::{LocalOcrConfig, LocalOcrEngine};
+pub use local_ocr::{detect_local_ocr_paths, DetectedLocalOcr, LocalOcrConfig, LocalOcrEngine};
 pub use pp_ocr::{PpOcrConfig, PpOcrEngine};
 pub use translate::{
     auto_target_lang, ocr_and_translate, AiTranslator, AiTranslatorConfig, FreeWebTranslator,
@@ -141,23 +142,36 @@ impl OcrManager {
     }
 
     pub fn recognize(&self, frame: &CapturedFrame) -> Result<OcrResult, OcrError> {
+        self.recognize_with_provider(frame).map(|(res, _)| res)
+    }
+
+    /// 执行 OCR 识别并返回实际生效的引擎名称（便于 UI 明确提示当前引擎或是否发生回退）。
+    pub fn recognize_with_provider(
+        &self,
+        frame: &CapturedFrame,
+    ) -> Result<(OcrResult, String), OcrError> {
         if frame.width() == 0 || frame.height() == 0 || frame.bgra.is_empty() {
             return Err(OcrError::InvalidImage("图像尺寸为空".into()));
         }
 
         if self.engine.is_available() {
-            return self.engine.recognize(frame);
+            return self
+                .engine
+                .recognize(frame)
+                .map(|r| (r, self.engine.name().to_string()));
         }
 
         if self.config.fallback_to_windows && self.engine.kind() != OcrProviderKind::WindowsNative {
             let fallback = WindowsOcrEngine::new(self.config.windows.clone());
             if fallback.is_available() {
-                return fallback.recognize(frame);
+                return fallback
+                    .recognize(frame)
+                    .map(|r| (r, format!("{}（已回退）", fallback.name())));
             }
         }
 
-        Err(OcrError::Unavailable(format!(
-            "{} 当前不可用",
+        Err(OcrError::NotConfigured(format!(
+            "{} 当前未配置或不可用，请在设置中心「文字识别」页面填写对应参数",
             self.engine.name()
         )))
     }

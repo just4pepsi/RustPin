@@ -3,13 +3,16 @@ use windows::core::PCWSTR;
 use windows::Win32::Foundation::{COLORREF, RECT};
 use windows::Win32::Graphics::Gdi::{
     CreateFontW, DeleteObject, DrawTextW, SelectObject, SetBkMode, SetTextColor, BACKGROUND_MODE,
-    CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, DT_CENTER, DT_LEFT,
-    DT_NOCLIP, DT_SINGLELINE, DT_VCENTER, FF_DONTCARE, FW_NORMAL, FW_SEMIBOLD, HDC, HFONT,
-    OUT_DEFAULT_PRECIS, TRANSPARENT,
+    CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, DT_CENTER,
+    DT_END_ELLIPSIS, DT_LEFT, DT_NOCLIP, DT_SINGLELINE, DT_VCENTER, FF_DONTCARE, FW_NORMAL,
+    FW_SEMIBOLD, HDC, HFONT, OUT_DEFAULT_PRECIS, TRANSPARENT,
 };
 
 #[derive(Debug, Clone, Copy)]
 pub enum TextStyle {
+    UiTitle,
+    UiBody,
+    UiBodySemibold,
     UiSemibold,
     UiValue,
     UiCaption,
@@ -20,6 +23,7 @@ pub enum TextStyle {
 #[derive(Debug, Clone, Copy)]
 pub enum TextAlign {
     Left,
+    LeftEllipsis,
     Center,
 }
 
@@ -36,11 +40,15 @@ pub struct TextRun {
 }
 
 use crate::theme::{
-    FONT_MONO_FAMILY, FONT_SIZE_MONO_REGULAR, FONT_SIZE_MONO_SEMIBOLD, FONT_SIZE_UI_CAPTION,
-    FONT_SIZE_UI_SEMIBOLD, FONT_SIZE_UI_VALUE, FONT_UI_FAMILY,
+    FONT_MONO_FAMILY, FONT_SIZE_MONO_REGULAR, FONT_SIZE_MONO_SEMIBOLD, FONT_SIZE_UI_BODY,
+    FONT_SIZE_UI_CAPTION, FONT_SIZE_UI_SEMIBOLD, FONT_SIZE_UI_TITLE, FONT_SIZE_UI_VALUE,
+    FONT_UI_FAMILY,
 };
 
 pub struct FontSet {
+    ui_title: HFONT,
+    ui_body: HFONT,
+    ui_body_semibold: HFONT,
     ui_semibold: HFONT,
     ui_value: HFONT,
     ui_caption: HFONT,
@@ -51,6 +59,21 @@ pub struct FontSet {
 impl FontSet {
     pub fn new(scale: f32) -> Self {
         Self {
+            ui_title: create_font(
+                FONT_UI_FAMILY,
+                (FONT_SIZE_UI_TITLE * scale).round() as i32,
+                FW_SEMIBOLD.0 as i32,
+            ),
+            ui_body: create_font(
+                FONT_UI_FAMILY,
+                (FONT_SIZE_UI_BODY * scale).round() as i32,
+                FW_NORMAL.0 as i32,
+            ),
+            ui_body_semibold: create_font(
+                FONT_UI_FAMILY,
+                (FONT_SIZE_UI_BODY * scale).round() as i32,
+                FW_SEMIBOLD.0 as i32,
+            ),
             ui_semibold: create_font(
                 FONT_UI_FAMILY,
                 (FONT_SIZE_UI_SEMIBOLD * scale).round() as i32,
@@ -87,6 +110,9 @@ impl FontSet {
             let prev_bk = SetBkMode(hdc, TRANSPARENT);
             for run in runs {
                 let font = match run.style {
+                    TextStyle::UiTitle => self.ui_title,
+                    TextStyle::UiBody => self.ui_body,
+                    TextStyle::UiBodySemibold => self.ui_body_semibold,
                     TextStyle::UiSemibold => self.ui_semibold,
                     TextStyle::UiValue => self.ui_value,
                     TextStyle::UiCaption => self.ui_caption,
@@ -108,16 +134,14 @@ impl FontSet {
                     right: run.x + run.width,
                     bottom: run.y + run.height,
                 };
-                let align_flag = match run.align {
-                    TextAlign::Left => DT_LEFT,
-                    TextAlign::Center => DT_CENTER,
+                let flags = match run.align {
+                    TextAlign::Left => DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP,
+                    TextAlign::LeftEllipsis => {
+                        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS
+                    }
+                    TextAlign::Center => DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP,
                 };
-                DrawTextW(
-                    hdc,
-                    &mut wide,
-                    &mut rect,
-                    align_flag | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP,
-                );
+                DrawTextW(hdc, &mut wide, &mut rect, flags);
                 SelectObject(hdc, prev_font);
             }
             SetBkMode(hdc, BACKGROUND_MODE(prev_bk as u32));
@@ -128,6 +152,9 @@ impl FontSet {
 impl Drop for FontSet {
     fn drop(&mut self) {
         unsafe {
+            let _ = DeleteObject(self.ui_title);
+            let _ = DeleteObject(self.ui_body);
+            let _ = DeleteObject(self.ui_body_semibold);
             let _ = DeleteObject(self.ui_semibold);
             let _ = DeleteObject(self.ui_value);
             let _ = DeleteObject(self.ui_caption);

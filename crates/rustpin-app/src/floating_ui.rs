@@ -4,17 +4,19 @@ use std::mem::size_of;
 use std::ptr::null_mut;
 
 use rustpin_core::{PhysicalPoint, PhysicalRect, Rgba};
-use windows::core::w;
-use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::core::{w, PCWSTR};
+use windows::Win32::Foundation::{
+    COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM,
+};
 use windows::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
 };
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CreateCompatibleDC, CreateDIBSection, CreatePen, CreateRoundRectRgn,
     CreateSolidBrush, DeleteDC, DeleteObject, EndPaint, FillRect, GetDC, GetDeviceCaps,
-    GetStockObject, InvalidateRect, Rectangle, ReleaseDC, SelectObject, SetWindowRgn, BITMAPINFO,
-    BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HDC, LOGPIXELSX, NULL_BRUSH, PAINTSTRUCT, PS_SOLID,
-    SRCCOPY,
+    GetStockObject, InvalidateRect, Rectangle, ReleaseDC, SelectObject, SetWindowRgn, AC_SRC_ALPHA,
+    AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS, HDC,
+    LOGPIXELSX, NULL_BRUSH, PAINTSTRUCT, PS_SOLID, SRCCOPY,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -23,18 +25,21 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetSystemMetrics, GetWindowRect, LoadCursorW,
-    RegisterClassW, SendMessageW, SetCursor, SetLayeredWindowAttributes, SetWindowPos, ShowWindow,
-    CS_HREDRAW, CS_VREDRAW, HTCAPTION, HWND_TOPMOST, IDC_ARROW, IDC_HAND, IDC_SIZEALL,
-    LWA_COLORKEY, SM_CXSCREEN, SM_CYSCREEN, SWP_NOACTIVATE, SW_HIDE, SW_SHOWNOACTIVATE,
-    WM_ERASEBKGND, WM_NCLBUTTONDOWN, WM_PAINT, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    LoadImageW, RegisterClassW, SendMessageW, SetCursor, SetLayeredWindowAttributes, SetWindowPos,
+    ShowWindow, UpdateLayeredWindow, CS_HREDRAW, CS_VREDRAW, HTCAPTION, HWND_TOPMOST, ICON_BIG,
+    ICON_SMALL, IDC_ARROW, IDC_HAND, IDC_IBEAM, IDC_SIZEALL, IMAGE_ICON, LR_DEFAULTCOLOR,
+    LWA_COLORKEY, SM_CXICON, SM_CXSCREEN, SM_CXSMICON, SM_CYICON, SM_CYSCREEN, SM_CYSMICON,
+    SWP_NOACTIVATE, SW_HIDE, SW_SHOWNOACTIVATE, ULW_ALPHA, WM_ERASEBKGND, WM_NCLBUTTONDOWN,
+    WM_PAINT, WM_SETICON, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
-use crate::render::{draw_toolbar_grip, Surface};
+use crate::render::{draw_chevron, draw_toolbar_grip, Surface};
 use crate::text::{FontSet, TextAlign, TextRun, TextStyle};
 use crate::theme::{
-    ToolbarTheme, ACCENT, TOOLBAR_ACTIVE, TOOLBAR_BG, TOOLBAR_BORDER, TOOLBAR_HOVER, TOOLBAR_ICON,
-    TOOLBAR_ICON_DISABLED, TOOLTIP_KEY_BG, WHITE,
+    PanelTheme, ToolbarTheme, ACCENT, ACCENT_HOVER, CONTROL_BORDER, DANGER_BTN_BG,
+    DANGER_BTN_HOVER, TEXT_HINT, TOOLBAR_ACTIVE, TOOLBAR_BG, TOOLBAR_BORDER, TOOLBAR_HOVER,
+    TOOLBAR_ICON, TOOLBAR_ICON_DISABLED, TOOLTIP_KEY_BG, WHITE,
 };
 
 pub(crate) const WM_MOUSELEAVE: u32 = 0x02A3;
@@ -227,6 +232,7 @@ pub(crate) enum CursorKind {
     Arrow,
     Hand,
     Move,
+    IBeam,
 }
 
 pub(crate) fn apply_cursor(kind: CursorKind) -> bool {
@@ -234,6 +240,7 @@ pub(crate) fn apply_cursor(kind: CursorKind) -> bool {
         CursorKind::Arrow => IDC_ARROW,
         CursorKind::Hand => IDC_HAND,
         CursorKind::Move => IDC_SIZEALL,
+        CursorKind::IBeam => IDC_IBEAM,
     };
     unsafe {
         if let Ok(cur) = LoadCursorW(None, id) {
@@ -242,6 +249,249 @@ pub(crate) fn apply_cursor(kind: CursorKind) -> bool {
         }
     }
     false
+}
+
+/// 为独立面板窗口挂载可执行文件内嵌的应用图标（标题栏与任务栏同步显示）。
+pub(crate) fn apply_window_app_icon(hwnd: HWND) {
+    const APP_ICON_RES_ID: usize = 1;
+    unsafe {
+        let Ok(hmod) = GetModuleHandleW(None) else {
+            return;
+        };
+        let hinst: HINSTANCE = hmod.into();
+        let sm_w = GetSystemMetrics(SM_CXSMICON).max(16);
+        let sm_h = GetSystemMetrics(SM_CYSMICON).max(16);
+        if let Ok(icon_sm) = LoadImageW(
+            Some(&hinst),
+            PCWSTR(APP_ICON_RES_ID as *const u16),
+            IMAGE_ICON,
+            sm_w,
+            sm_h,
+            LR_DEFAULTCOLOR,
+        ) {
+            SendMessageW(
+                hwnd,
+                WM_SETICON,
+                WPARAM(ICON_SMALL as usize),
+                LPARAM(icon_sm.0 as isize),
+            );
+        }
+        let bg_w = GetSystemMetrics(SM_CXICON).max(32);
+        let bg_h = GetSystemMetrics(SM_CYICON).max(32);
+        if let Ok(icon_bg) = LoadImageW(
+            Some(&hinst),
+            PCWSTR(APP_ICON_RES_ID as *const u16),
+            IMAGE_ICON,
+            bg_w,
+            bg_h,
+            LR_DEFAULTCOLOR,
+        ) {
+            SendMessageW(
+                hwnd,
+                WM_SETICON,
+                WPARAM(ICON_BIG as usize),
+                LPARAM(icon_bg.0 as isize),
+            );
+        }
+    }
+}
+
+/// 绘制统一风格的面板白色圆角卡片容器。
+pub(crate) fn draw_panel_card(surface: &mut Surface<'_>, rect: PhysicalRect, pt: PanelTheme) {
+    surface.fill_rounded_rect(rect, pt.card_radius, WHITE);
+    surface.stroke_rounded_rect(rect, pt.card_radius, 1.0, TOOLBAR_BORDER);
+}
+
+/// 绘制现代化蓝色圆角复选框（选中时填充强调蓝并绘制抗锯齿白色对勾）。
+pub(crate) fn draw_modern_checkbox(
+    surface: &mut Surface<'_>,
+    x: i32,
+    cy: i32,
+    checked: bool,
+    hovered: bool,
+    pt: PanelTheme,
+) {
+    let sz = pt.checkbox_sz;
+    let r = PhysicalRect::new(x, cy - sz / 2, sz as u32, sz as u32);
+    let radius = 4.5 * pt.scale;
+    if checked {
+        surface.fill_rounded_rect(r, radius, if hovered { ACCENT_HOVER } else { ACCENT });
+        let cx = r.x as f32 + sz as f32 * 0.5;
+        let cyf = r.y as f32 + sz as f32 * 0.5;
+        let sw = (1.9 * pt.scale).max(1.6);
+        surface.draw_line_aa(
+            cx - 4.2 * pt.scale,
+            cyf + 0.2 * pt.scale,
+            cx - 1.1 * pt.scale,
+            cyf + 3.4 * pt.scale,
+            sw,
+            WHITE,
+        );
+        surface.draw_line_aa(
+            cx - 1.1 * pt.scale,
+            cyf + 3.4 * pt.scale,
+            cx + 4.4 * pt.scale,
+            cyf - 3.2 * pt.scale,
+            sw,
+            WHITE,
+        );
+    } else {
+        surface.fill_rounded_rect(r, radius, WHITE);
+        surface.stroke_rounded_rect(
+            r,
+            radius,
+            (1.2 * pt.scale).max(1.0),
+            if hovered { ACCENT } else { CONTROL_BORDER },
+        );
+    }
+}
+
+/// 绘制现代化圆角下拉选择框。
+pub(crate) fn draw_modern_dropdown(
+    surface: &mut Surface<'_>,
+    rect: PhysicalRect,
+    label: &str,
+    open: bool,
+    hovered: bool,
+    pt: PanelTheme,
+    texts: &mut Vec<TextRun>,
+) {
+    surface.fill_rounded_rect(rect, pt.ctrl_radius, WHITE);
+    let border = if open || hovered {
+        ACCENT
+    } else {
+        CONTROL_BORDER
+    };
+    surface.stroke_rounded_rect(rect, pt.ctrl_radius, if open { 1.4 } else { 1.0 }, border);
+    let pad = (12.0 * pt.scale).round() as i32;
+    texts.push(TextRun {
+        x: rect.x + pad,
+        y: rect.y,
+        width: (rect.width as i32 - pad - (28.0 * pt.scale).round() as i32).max(20),
+        height: rect.height as i32,
+        text: label.into(),
+        style: TextStyle::UiBody,
+        align: TextAlign::LeftEllipsis,
+        color: TOOLBAR_ICON,
+    });
+    draw_chevron(
+        surface,
+        rect.right() as f32 - 15.0 * pt.scale,
+        rect.y as f32 + rect.height as f32 * 0.5,
+        pt.scale * 1.15,
+        open,
+    );
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ButtonVariant {
+    Primary,
+    Secondary,
+    Danger,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ButtonStyle {
+    pub variant: ButtonVariant,
+    pub hovered: bool,
+    pub disabled: bool,
+}
+
+/// 绘制现代化圆角按钮（主强调蓝 / 次级白底 / 危险珊瑚红）。
+pub(crate) fn draw_modern_button(
+    surface: &mut Surface<'_>,
+    rect: PhysicalRect,
+    label: &str,
+    style: ButtonStyle,
+    pt: PanelTheme,
+    texts: &mut Vec<TextRun>,
+) {
+    let (bg, border, fg) = match style.variant {
+        ButtonVariant::Primary => {
+            if style.disabled {
+                (TOOLBAR_HOVER, None, TOOLBAR_ICON_DISABLED)
+            } else if style.hovered {
+                (ACCENT_HOVER, None, WHITE)
+            } else {
+                (ACCENT, None, WHITE)
+            }
+        }
+        ButtonVariant::Secondary => {
+            if style.disabled {
+                (TOOLBAR_HOVER, Some(TOOLBAR_BORDER), TOOLBAR_ICON_DISABLED)
+            } else if style.hovered {
+                (TOOLBAR_HOVER, Some(CONTROL_BORDER), TOOLBAR_ICON)
+            } else {
+                (WHITE, Some(CONTROL_BORDER), TOOLBAR_ICON)
+            }
+        }
+        ButtonVariant::Danger => {
+            if style.disabled {
+                (TOOLBAR_HOVER, None, TOOLBAR_ICON_DISABLED)
+            } else if style.hovered {
+                (DANGER_BTN_HOVER, None, WHITE)
+            } else {
+                (DANGER_BTN_BG, None, WHITE)
+            }
+        }
+    };
+
+    surface.fill_rounded_rect(rect, pt.ctrl_radius, bg);
+    if let Some(bc) = border {
+        surface.stroke_rounded_rect(rect, pt.ctrl_radius, 1.0, bc);
+    }
+    texts.push(TextRun {
+        x: rect.x,
+        y: rect.y,
+        width: rect.width as i32,
+        height: rect.height as i32,
+        text: label.into(),
+        style: TextStyle::UiBodySemibold,
+        align: TextAlign::Center,
+        color: fg,
+    });
+}
+
+/// 绘制现代化圆角单行输入框（支持聚焦蓝框与输入光标提示）。
+pub(crate) fn draw_modern_input(
+    surface: &mut Surface<'_>,
+    rect: PhysicalRect,
+    value: &str,
+    focused: bool,
+    hovered: bool,
+    pt: PanelTheme,
+    texts: &mut Vec<TextRun>,
+) {
+    surface.fill_rounded_rect(rect, pt.ctrl_radius, WHITE);
+    let border = if focused {
+        ACCENT
+    } else if hovered {
+        TEXT_HINT
+    } else {
+        CONTROL_BORDER
+    };
+    surface.stroke_rounded_rect(
+        rect,
+        pt.ctrl_radius,
+        if focused { 1.5 } else { 1.0 },
+        border,
+    );
+    let pad = (12.0 * pt.scale).round() as i32;
+    let display = if focused {
+        format!("{value}|")
+    } else {
+        value.to_string()
+    };
+    texts.push(TextRun {
+        x: rect.x + pad,
+        y: rect.y,
+        width: (rect.width as i32 - pad * 2).max(20),
+        height: rect.height as i32,
+        text: display,
+        style: TextStyle::UiBody,
+        align: TextAlign::LeftEllipsis,
+        color: TOOLBAR_ICON,
+    });
 }
 
 /// 将自绘 BGRA 像素缓冲与 ClearType 文本合成为双缓冲并一次性贴到目标 DC（无闪烁）。
@@ -253,6 +503,21 @@ pub(crate) fn blit_surface_with_texts(
     fonts: &FontSet,
     texts: &[TextRun],
 ) {
+    blit_surface_with_overlay(hdc, width, height, bgra, fonts, texts, |_, _| {});
+}
+
+/// 两阶段合成双缓冲：先绘制底层像素与文本，再在顶层绘制悬浮下拉/弹层像素与文本，彻底杜绝底层文字透出遮挡。
+pub(crate) fn blit_surface_with_overlay<F>(
+    hdc: HDC,
+    width: i32,
+    height: i32,
+    bgra: &[u8],
+    fonts: &FontSet,
+    base_texts: &[TextRun],
+    draw_overlay: F,
+) where
+    F: FnOnce(&mut Surface<'_>, &mut Vec<TextRun>),
+{
     if width <= 0 || height <= 0 {
         return;
     }
@@ -279,9 +544,17 @@ pub(crate) fn blit_surface_with_texts(
             let prev = SelectObject(mem_dc, bitmap);
             let byte_len = (width as usize) * (height as usize) * 4;
             if bgra.len() >= byte_len && !bits.is_null() {
-                std::ptr::copy_nonoverlapping(bgra.as_ptr(), bits as *mut u8, byte_len);
+                let dst = std::slice::from_raw_parts_mut(bits as *mut u8, byte_len);
+                dst.copy_from_slice(&bgra[..byte_len]);
+                fonts.draw_runs(mem_dc, base_texts);
+
+                let mut overlay_texts = Vec::new();
+                {
+                    let mut overlay_surface = Surface::new(width as usize, height as usize, dst);
+                    draw_overlay(&mut overlay_surface, &mut overlay_texts);
+                }
+                fonts.draw_runs(mem_dc, &overlay_texts);
             }
-            fonts.draw_runs(mem_dc, texts);
             let _ = BitBlt(hdc, 0, 0, width, height, mem_dc, 0, 0, SRCCOPY);
             SelectObject(mem_dc, prev);
             let _ = DeleteObject(bitmap);
@@ -685,5 +958,457 @@ unsafe extern "system" fn tooltip_wnd_proc(
             LRESULT(0)
         }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+/// 带指向箭头的悬浮下拉菜单数据描述。
+pub(crate) struct PopoverMenuSpec<'a> {
+    pub title: &'a str,
+    pub items: &'a [&'a str],
+    pub selected: usize,
+    pub hovered: Option<usize>,
+}
+
+/// 带指向箭头的悬浮菜单定位与内部命中布局（坐标均为弹窗窗口局部坐标）。
+#[derive(Debug, Clone)]
+pub(crate) struct PopoverPlacement {
+    pub win_x: i32,
+    pub win_y: i32,
+    pub win_w: i32,
+    pub win_h: i32,
+    pub card_rect: PhysicalRect,
+    pub title_rect: PhysicalRect,
+    pub item_rects: Vec<PhysicalRect>,
+    pub arrow_cx: f32,
+    pub arrow_down: bool,
+}
+
+impl PopoverPlacement {
+    pub(crate) fn hit_item(&self, pt: PhysicalPoint) -> Option<usize> {
+        self.item_rects.iter().position(|r| r.contains(pt))
+    }
+}
+
+/// 根据宿主工具栏位置与触发按钮矩形，计算带指向箭头弹窗的屏幕定位与翻转方向。
+pub(crate) fn compute_popover_placement(
+    bar_hwnd: HWND,
+    anchor_btn: PhysicalRect,
+    card_w: i32,
+    item_count: usize,
+    scale: f32,
+) -> Option<PopoverPlacement> {
+    let mut bar_rc = RECT::default();
+    unsafe {
+        if GetWindowRect(bar_hwnd, &mut bar_rc).is_err() {
+            return None;
+        }
+    }
+    let screen_w = unsafe { GetSystemMetrics(SM_CXSCREEN) };
+    let screen_h = unsafe { GetSystemMetrics(SM_CYSCREEN) };
+    Some(compute_popover_placement_in_bounds(
+        bar_rc, anchor_btn, card_w, item_count, scale, screen_w, screen_h,
+    ))
+}
+
+fn compute_popover_placement_in_bounds(
+    bar_rc: RECT,
+    anchor_btn: PhysicalRect,
+    card_w: i32,
+    item_count: usize,
+    scale: f32,
+    screen_w: i32,
+    screen_h: i32,
+) -> PopoverPlacement {
+    let t = ToolbarTheme::for_scale(scale);
+    let pad = t.popover_pad;
+    let title_gap = (2.0 * t.scale).round() as i32;
+    let rows_h = if item_count == 0 {
+        0
+    } else {
+        item_count as i32 * t.popover_row_h + (item_count as i32 - 1) * t.popover_row_gap
+    };
+    let card_h = pad * 2 + t.popover_title_h + title_gap + rows_h;
+    let arrow_h_i = t.popover_arrow_h.ceil() as i32;
+    let shadow_pad = t.popover_shadow_pad;
+
+    let win_w = card_w + shadow_pad * 2;
+    let win_h = card_h + arrow_h_i + shadow_pad * 2;
+
+    let anchor_cx_screen = bar_rc.left + anchor_btn.x + anchor_btn.width as i32 / 2;
+    let card_screen_x = (anchor_cx_screen - card_w / 2).clamp(8, (screen_w - card_w - 8).max(8));
+    let win_x = card_screen_x - shadow_pad;
+
+    let gap = t.popover_gap;
+    let arrow_down = bar_rc.top - gap - arrow_h_i - card_h >= 8;
+    let (win_y, card_y) = if arrow_down {
+        let card_screen_y = bar_rc.top - gap - arrow_h_i - card_h;
+        (card_screen_y - shadow_pad, shadow_pad)
+    } else {
+        let card_screen_y = (bar_rc.bottom + gap + arrow_h_i).min((screen_h - card_h - 8).max(8));
+        (
+            card_screen_y - arrow_h_i - shadow_pad,
+            shadow_pad + arrow_h_i,
+        )
+    };
+
+    let card_rect = PhysicalRect::new(shadow_pad, card_y, card_w as u32, card_h as u32);
+    let inner_w = (card_w - pad * 2).max(1) as u32;
+    let title_rect = PhysicalRect::new(
+        card_rect.x + pad,
+        card_rect.y + pad,
+        inner_w,
+        t.popover_title_h as u32,
+    );
+
+    let mut y = card_rect.y + pad + t.popover_title_h + title_gap;
+    let mut item_rects = Vec::with_capacity(item_count);
+    for _ in 0..item_count {
+        item_rects.push(PhysicalRect::new(
+            card_rect.x + pad,
+            y,
+            inner_w,
+            t.popover_row_h as u32,
+        ));
+        y += t.popover_row_h + t.popover_row_gap;
+    }
+
+    let min_arrow_x = card_rect.x as f32 + t.popover_radius + t.popover_arrow_half_w + 2.0;
+    let max_arrow_x = (card_rect.right() as f32 - t.popover_radius - t.popover_arrow_half_w - 2.0)
+        .max(min_arrow_x);
+    let arrow_cx = ((anchor_cx_screen - win_x) as f32).clamp(min_arrow_x, max_arrow_x);
+
+    PopoverPlacement {
+        win_x,
+        win_y,
+        win_w,
+        win_h,
+        card_rect,
+        title_rect,
+        item_rects,
+        arrow_cx,
+        arrow_down,
+    }
+}
+
+/// 圆角矩形 + 圆润指向箭头气泡的一体化有符号距离场（负值在气泡内，0 为轮廓边界）。
+fn sd_popover_bubble(px: f32, py: f32, placement: &PopoverPlacement, t: ToolbarTheme) -> f32 {
+    let card = placement.card_rect;
+    let radius = t.popover_radius;
+    let cx = card.x as f32 + card.width as f32 * 0.5;
+    let cy = card.y as f32 + card.height as f32 * 0.5;
+    let hx = card.width as f32 * 0.5 - radius;
+    let hy = card.height as f32 * 0.5 - radius;
+    let dx = (px - cx).abs() - hx;
+    let dy = (py - cy).abs() - hy;
+    let d_box = dx.max(0.0).hypot(dy.max(0.0)) + dx.max(dy).min(0.0) - radius;
+
+    let tip_r = 1.15 * t.scale;
+    let overlap = 2.0 * t.scale;
+    let inner_h = (t.popover_arrow_h - tip_r).max(1.0) + overlap;
+    let slope = t.popover_arrow_half_w / t.popover_arrow_h.max(1.0);
+    let inner_w = inner_h * slope;
+
+    let u = (px - placement.arrow_cx).abs();
+    let v = if placement.arrow_down {
+        py - (card.bottom() as f32 - overlap)
+    } else {
+        (card.y as f32 + overlap) - py
+    };
+
+    // 对称等腰三角形 (0,0)-(inner_w,0)-(0,inner_h) 的精确距离场
+    let len_sq = inner_w * inner_w + inner_h * inner_h;
+    let proj = (((u - inner_w) * (-inner_w) + v * inner_h) / len_sq).clamp(0.0, 1.0);
+    let qx = inner_w * (1.0 - proj);
+    let qy = inner_h * proj;
+    let dist_hyp = (u - qx).hypot(v - qy);
+    let dist_base = (u - inner_w).max(0.0).hypot(v);
+    let inside = v >= 0.0 && (u - inner_w) * inner_h + v * inner_w <= 0.0;
+    let d_tri = if inside {
+        -dist_hyp.min(dist_base)
+    } else {
+        dist_hyp.min(dist_base)
+    } - tip_r;
+
+    d_box.min(d_tri)
+}
+
+/// 将预乘 BGRA 表面与 ClearType 文本合成为透明分层窗口，支持抗锯齿箭头与柔和投影。
+pub(crate) fn present_layered_surface_with_texts(
+    hwnd: HWND,
+    bounds: PhysicalRect,
+    premul_bgra: &[u8],
+    alpha_plane: &[u8],
+    fonts: &FontSet,
+    texts: &[TextRun],
+) {
+    let width = bounds.width as i32;
+    let height = bounds.height as i32;
+    if width <= 0 || height <= 0 {
+        return;
+    }
+    let pixel_count = (width as usize) * (height as usize);
+    let byte_len = pixel_count * 4;
+    if premul_bgra.len() < byte_len || alpha_plane.len() < pixel_count {
+        return;
+    }
+
+    let bmi = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: width,
+            biHeight: -height,
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+
+    unsafe {
+        let screen_dc = GetDC(None);
+        if screen_dc.is_invalid() {
+            return;
+        }
+        let mem_dc = CreateCompatibleDC(screen_dc);
+        if !mem_dc.is_invalid() {
+            let mut bits = null_mut();
+            if let Ok(bitmap) = CreateDIBSection(mem_dc, &bmi, DIB_RGB_COLORS, &mut bits, None, 0) {
+                let prev = SelectObject(mem_dc, bitmap);
+                if !bits.is_null() {
+                    let dst = std::slice::from_raw_parts_mut(bits as *mut u8, byte_len);
+                    dst.copy_from_slice(&premul_bgra[..byte_len]);
+                    fonts.draw_runs(mem_dc, texts);
+                    // GDI 文本绘制会将触及像素的 Alpha 清零，需按原 Alpha 平面恢复（文本均位于不透明卡片内）
+                    for (px, &a) in dst.as_chunks_mut::<4>().0.iter_mut().zip(alpha_plane) {
+                        px[3] = a;
+                    }
+                }
+
+                let pt_dst = POINT {
+                    x: bounds.x,
+                    y: bounds.y,
+                };
+                let size = SIZE {
+                    cx: width,
+                    cy: height,
+                };
+                let pt_src = POINT { x: 0, y: 0 };
+                let blend = BLENDFUNCTION {
+                    BlendOp: AC_SRC_OVER as u8,
+                    BlendFlags: 0,
+                    SourceConstantAlpha: 255,
+                    AlphaFormat: AC_SRC_ALPHA as u8,
+                };
+                let _ = UpdateLayeredWindow(
+                    hwnd,
+                    None,
+                    Some(&pt_dst),
+                    Some(&size),
+                    mem_dc,
+                    Some(&pt_src),
+                    COLORREF(0),
+                    Some(&blend),
+                    ULW_ALPHA,
+                );
+
+                SelectObject(mem_dc, prev);
+                let _ = DeleteObject(bitmap);
+            }
+            let _ = DeleteDC(mem_dc);
+        }
+        ReleaseDC(None, screen_dc);
+    }
+}
+
+/// 渲染并原子提交带指向箭头的白底圆角选项弹窗（供录屏延迟、帧率等菜单共用）。
+pub(crate) fn render_popover_menu_layered(
+    hwnd: HWND,
+    placement: &PopoverPlacement,
+    spec: &PopoverMenuSpec<'_>,
+    fonts: &FontSet,
+    scale: f32,
+) {
+    let t = ToolbarTheme::for_scale(scale);
+    let w = placement.win_w as usize;
+    let h = placement.win_h as usize;
+    let mut bgra = vec![0u8; w * h * 4];
+    let mut alpha_plane = vec![0u8; w * h];
+
+    let shadow_dy = 2.5 * t.scale;
+    let shadow_radius = 9.5 * t.scale;
+    let shadow_peak = 0.16_f32;
+    let br = TOOLBAR_BORDER.r as f32;
+    let bg = TOOLBAR_BORDER.g as f32;
+    let bb = TOOLBAR_BORDER.b as f32;
+
+    for py in 0..h {
+        let fy = py as f32 + 0.5;
+        for px in 0..w {
+            let fx = px as f32 + 0.5;
+            let d = sd_popover_bubble(fx, fy, placement, t);
+            let d_sh = sd_popover_bubble(fx, fy - shadow_dy, placement, t);
+
+            // 预乘 Alpha 合成：底层柔和阴影 -> 气泡细边框 -> 纯白卡片内部
+            let mut a = if d_sh < shadow_radius {
+                let norm = (d_sh.max(0.0) / shadow_radius).clamp(0.0, 1.0);
+                (1.0 - norm).powf(2.4) * shadow_peak
+            } else {
+                0.0
+            };
+            let mut r = 0.0_f32;
+            let mut g = 0.0_f32;
+            let mut b = 0.0_f32;
+
+            let cov_outer = (0.5 - d).clamp(0.0, 1.0);
+            if cov_outer > 0.0 {
+                let inv = 1.0 - cov_outer;
+                r = br * cov_outer + r * inv;
+                g = bg * cov_outer + g * inv;
+                b = bb * cov_outer + b * inv;
+                a = cov_outer + a * inv;
+            }
+
+            let cov_inner = (0.5 - (d + t.border_width)).clamp(0.0, 1.0);
+            if cov_inner > 0.0 {
+                let inv = 1.0 - cov_inner;
+                r = 255.0 * cov_inner + r * inv;
+                g = 255.0 * cov_inner + g * inv;
+                b = 255.0 * cov_inner + b * inv;
+                a = cov_inner + a * inv;
+            }
+
+            let idx = py * w + px;
+            let out_a = (a * 255.0).round().clamp(0.0, 255.0) as u8;
+            alpha_plane[idx] = out_a;
+            if out_a > 0 {
+                let off = idx * 4;
+                bgra[off] = b.round().clamp(0.0, 255.0) as u8;
+                bgra[off + 1] = g.round().clamp(0.0, 255.0) as u8;
+                bgra[off + 2] = r.round().clamp(0.0, 255.0) as u8;
+                bgra[off + 3] = out_a;
+            }
+        }
+    }
+
+    let mut texts = Vec::with_capacity(spec.items.len() + 1);
+    {
+        let mut surface = Surface::new(w, h, &mut bgra);
+        let tr = placement.title_rect;
+        texts.push(TextRun {
+            x: tr.x,
+            y: tr.y,
+            width: tr.width as i32,
+            height: tr.height as i32,
+            text: spec.title.into(),
+            style: TextStyle::UiSemibold,
+            align: TextAlign::Center,
+            color: TEXT_HINT,
+        });
+
+        for (i, (&label, &r)) in spec.items.iter().zip(&placement.item_rects).enumerate() {
+            let selected = spec.selected == i;
+            let hovered = spec.hovered == Some(i);
+            if selected {
+                surface.fill_rounded_rect(r, t.btn_radius, ACCENT);
+            } else if hovered {
+                surface.fill_rounded_rect(r, t.btn_radius, TOOLBAR_HOVER);
+            }
+            texts.push(TextRun {
+                x: r.x,
+                y: r.y,
+                width: r.width as i32,
+                height: r.height as i32,
+                text: label.into(),
+                style: TextStyle::UiSemibold,
+                align: TextAlign::Center,
+                color: if selected { WHITE } else { TOOLBAR_ICON },
+            });
+        }
+    }
+
+    present_layered_surface_with_texts(
+        hwnd,
+        PhysicalRect::new(
+            placement.win_x,
+            placement.win_y,
+            placement.win_w.max(0) as u32,
+            placement.win_h.max(0) as u32,
+        ),
+        &bgra,
+        &alpha_plane,
+        fonts,
+        &texts,
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn popover_flips_arrow_and_hits_items() {
+        let btn = PhysicalRect::new(30, 6, 62, 38);
+        let bar_low = RECT {
+            left: 500,
+            top: 600,
+            right: 800,
+            bottom: 650,
+        };
+        let above = compute_popover_placement_in_bounds(bar_low, btn, 108, 4, 1.0, 1920, 1080);
+        assert!(above.arrow_down);
+        assert_eq!(above.item_rects.len(), 4);
+        let second = above.item_rects[1];
+        assert_eq!(
+            above.hit_item(PhysicalPoint::new(second.x + 10, second.y + 10)),
+            Some(1)
+        );
+
+        let bar_top = RECT {
+            left: 500,
+            top: 20,
+            right: 800,
+            bottom: 70,
+        };
+        let below = compute_popover_placement_in_bounds(bar_top, btn, 108, 4, 1.0, 1920, 1080);
+        assert!(!below.arrow_down);
+        assert!(below.card_rect.y > above.card_rect.y);
+    }
+
+    #[test]
+    fn bubble_sdf_includes_arrow_tip_and_card_center() {
+        let t = ToolbarTheme::for_scale(1.0);
+        let btn = PhysicalRect::new(30, 6, 62, 38);
+        let bar_low = RECT {
+            left: 500,
+            top: 600,
+            right: 800,
+            bottom: 650,
+        };
+        let placement = compute_popover_placement_in_bounds(bar_low, btn, 108, 4, 1.0, 1920, 1080);
+        let card = placement.card_rect;
+        let d_center = sd_popover_bubble(
+            card.x as f32 + card.width as f32 * 0.5,
+            card.y as f32 + card.height as f32 * 0.5,
+            &placement,
+            t,
+        );
+        assert!(d_center < -10.0);
+
+        let d_near_tip = sd_popover_bubble(
+            placement.arrow_cx,
+            card.bottom() as f32 + t.popover_arrow_h - 1.5,
+            &placement,
+            t,
+        );
+        assert!(d_near_tip < 0.0);
+
+        let d_outside_tip = sd_popover_bubble(
+            placement.arrow_cx,
+            card.bottom() as f32 + t.popover_arrow_h + 3.0,
+            &placement,
+            t,
+        );
+        assert!(d_outside_tip > 2.0);
     }
 }

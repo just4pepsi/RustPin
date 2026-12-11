@@ -71,6 +71,13 @@ pub enum SliderTarget {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShapeHit {
+    CornerRadius,
+    Handle(ResizeHandle),
+    Inside,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DragMode {
     Idle,
     Creating {
@@ -88,6 +95,15 @@ pub enum DragMode {
     Drawing {
         anchor: PhysicalPoint,
     },
+    MovingShape {
+        origin: PhysicalRect,
+        grab: PhysicalPoint,
+    },
+    ResizingShape {
+        handle: ResizeHandle,
+        origin: PhysicalRect,
+    },
+    AdjustingCornerRadius,
     Sliding(SliderTarget),
 }
 
@@ -134,9 +150,9 @@ impl ToolbarAction {
             Self::Tool(ToolKind::Eraser) => ("橡皮擦", &[]),
             Self::Undo => ("撤销", &["Ctrl", "Z"]),
             Self::LongScreenshot => ("长截图", &["L"]),
-            Self::RecordScreen => ("录屏", &["R"]),
+            Self::RecordScreen => ("录屏", &["G"]),
             Self::Translate => ("翻译", &["T"]),
-            Self::Pin => ("贴图", &["F3"]),
+            Self::Pin => ("贴图", &["Ctrl", "T"]),
             Self::Save => ("保存", &["Ctrl", "S"]),
             Self::Cancel => ("取消", &["Esc"]),
             Self::Copy => ("复制", &["Enter"]),
@@ -212,6 +228,8 @@ pub enum StyleAction {
     SelectArrowStyle(ArrowStyle),
     SelectStepFormat(StepFormat),
     SelectMosaicEffect(MosaicEffect),
+    SetCornerRadius(u32),
+    SetCornerRadiusFull,
     DragSlider(SliderTarget),
 }
 
@@ -235,9 +253,12 @@ pub enum PopupLayout {
     Slider {
         target: SliderTarget,
         rect: PhysicalRect,
+        anchor_x: i32,
+        anchor_above: bool,
         label_rect: PhysicalRect,
         track_rect: PhysicalRect,
         value_rect: PhysicalRect,
+        presets: Vec<(&'static str, Option<u32>, PhysicalRect)>,
         hint_rect: PhysicalRect,
         title: &'static str,
         min: u32,
@@ -263,6 +284,9 @@ pub struct CaptureSession {
     pub snapshot: CapturedFrame,
     pub monitors: Vec<MonitorInfo>,
     pub snap_windows: Vec<SnapWindow>,
+    pub snap_window_only: bool,
+    pub show_guide_enabled: bool,
+    pub snap_level: usize,
     pub hovered_snap: Option<PhysicalRect>,
     pub cursor: PhysicalPoint,
     pub selection: Option<PhysicalRect>,
@@ -285,6 +309,9 @@ impl CaptureSession {
             snapshot,
             monitors,
             snap_windows,
+            snap_window_only: false,
+            show_guide_enabled: true,
+            snap_level: 0,
             hovered_snap: None,
             cursor,
             selection: None,
@@ -312,15 +339,84 @@ impl CaptureSession {
         }
     }
 
-    /// 先按 Z 轴命中鼠标下最前方的顶层窗口，再在其内部控件中选取面积最小的命中区域。
-    fn find_snap_rect(&self, pt: PhysicalPoint) -> Option<PhysicalRect> {
-        let win = self.snap_windows.iter().find(|w| w.bounds.contains(pt))?;
-        win.elements
+    /// 收集鼠标下最前方顶层窗口内所有包含该点的候选区域（按面积从小到大去重排列）。
+    fn snap_candidates(&self, pt: PhysicalPoint) -> Vec<PhysicalRect> {
+        let Some(win) = self.snap_windows.iter().find(|w| w.bounds.contains(pt)) else {
+            return Vec::new();
+        };
+        if self.snap_window_only {
+            return vec![win.bounds];
+        }
+        let mut rects: Vec<PhysicalRect> = win
+            .elements
             .iter()
             .copied()
             .filter(|r| r.contains(pt))
-            .min_by_key(|r| (r.width as u64) * (r.height as u64))
-            .or(Some(win.bounds))
+            .collect();
+        rects.push(win.bounds);
+        rects.sort_by_key(|r| (r.width as u64) * (r.height as u64));
+        rects.dedup();
+        rects
+    }
+
+    /// 先按 Z 轴命中鼠标下最前方的顶层窗口，再按当前层级选取对应的 UI 元素或整窗区域。
+    fn find_snap_rect(&self, pt: PhysicalPoint) -> Option<PhysicalRect> {
+        let candidates = self.snap_candidates(pt);
+        if candidates.is_empty() {
+            return None;
+        }
+        let idx = self.snap_level.min(candidates.len() - 1);
+        Some(candidates[idx])
+    }
+
+    /// 滚轮切换当前光标下的上层（更大）或下层（更小）UI 元素吸附区域。
+    pub fn cycle_snap_level(&mut self, delta: i32) -> bool {
+        if self.selection.is_some() || !matches!(self.drag, DragMode::Idle) || self.snap_window_only
+        {
+            return false;
+        }
+        let candidates = self.snap_candidates(self.cursor);
+        if candidates.len() <= 1 {
+            return false;
+        }
+        let max_idx = candidates.len() - 1;
+        let cur = self.snap_level.min(max_idx);
+        let next = if delta > 0 {
+            (cur + 1).min(max_idx)
+        } else {
+            cur.saturating_sub(1)
+        };
+        if next == cur && self.hovered_snap == Some(candidates[next]) {
+            return false;
+        }
+        self.snap_level = next;
+        self.hovered_snap = Some(candidates[next]);
+        true
+    }
+
+    /// Tab 切换「仅检测顶层窗口」与「检测窗口内 UI 元素」模式。
+    pub fn toggle_snap_mode(&mut self) -> bool {
+        if self.selection.is_some() {
+            return false;
+        }
+        self.snap_window_only = !self.snap_window_only;
+        self.snap_level = 0;
+        self.hovered_snap = self.find_snap_rect(self.cursor);
+        true
+    }
+
+    pub fn apply_preferences(&mut self, show_guide: bool, window_only: bool) {
+        self.show_guide_enabled = show_guide;
+        self.snap_window_only = window_only;
+        if self.selection.is_none() {
+            self.hovered_snap = self.find_snap_rect(self.cursor);
+        }
+    }
+
+    pub fn show_shortcut_guide(&self) -> bool {
+        self.show_guide_enabled
+            && self.canvas.active_tool.is_none()
+            && !self.canvas.is_editing_text()
     }
 
     pub fn desktop_bounds(&self) -> PhysicalRect {
@@ -330,7 +426,12 @@ impl CaptureSession {
     pub fn show_magnifier(&self) -> bool {
         !matches!(
             self.drag,
-            DragMode::Moving { .. } | DragMode::Drawing { .. } | DragMode::Sliding(_)
+            DragMode::Moving { .. }
+                | DragMode::Drawing { .. }
+                | DragMode::MovingShape { .. }
+                | DragMode::ResizingShape { .. }
+                | DragMode::AdjustingCornerRadius
+                | DragMode::Sliding(_)
         ) && self.hovered_action.is_none()
             && self.canvas.active_tool.is_none()
     }
@@ -346,7 +447,12 @@ impl CaptureSession {
     pub fn toolbar_layout(&self) -> Option<ToolbarLayout> {
         if !matches!(
             self.drag,
-            DragMode::Idle | DragMode::Drawing { .. } | DragMode::Sliding(_)
+            DragMode::Idle
+                | DragMode::Drawing { .. }
+                | DragMode::MovingShape { .. }
+                | DragMode::ResizingShape { .. }
+                | DragMode::AdjustingCornerRadius
+                | DragMode::Sliding(_)
         ) {
             return None;
         }
@@ -447,7 +553,7 @@ impl CaptureSession {
                 if self.canvas.shape_kind == ShapeKind::Rect {
                     specs.push(Some((
                         StyleWidget::CornerRadiusBtn,
-                        (64.0 * scale).round() as i32,
+                        (68.0 * scale).round() as i32,
                     )));
                 }
                 specs.push(None);
@@ -704,8 +810,8 @@ impl CaptureSession {
                     SliderTarget::CornerRadius => (
                         "圆角",
                         0,
-                        50,
-                        self.canvas.shape_corner_radius,
+                        100,
+                        self.canvas.shape_corner_radius.min(100),
                         StyleWidget::CornerRadiusBtn,
                     ),
                     SliderTarget::MosaicStrength => (
@@ -771,17 +877,27 @@ impl CaptureSession {
                 let pad_x = (14.0 * scale).round() as i32;
                 let pad_y = (10.0 * scale).round() as i32;
                 let row_h = (24.0 * scale).round() as i32;
+                let preset_h = (24.0 * scale).round() as i32;
+                let has_presets = target == SliderTarget::CornerRadius;
+                let preset_block_h = if has_presets {
+                    (8.0 * scale).round() as i32 + preset_h
+                } else {
+                    0
+                };
                 let hint_h = (20.0 * scale).round() as i32;
                 let label_w = (42.0 * scale).round() as i32;
-                let track_w = (118.0 * scale).round() as i32;
-                let val_w = (34.0 * scale).round() as i32;
+                let track_w = (126.0 * scale).round() as i32;
+                let val_w = (36.0 * scale).round() as i32;
                 let pw = pad_x * 2 + label_w + track_w + val_w + (16.0 * scale).round() as i32;
-                let ph = pad_y * 2 + row_h + (6.0 * scale).round() as i32 + hint_h;
-                let (px, py) = place(
-                    anchor_x(anchor_widget) - (24.0 * scale).round() as i32,
-                    pw,
-                    ph,
-                );
+                let ph = pad_y * 2 + row_h + preset_block_h + (6.0 * scale).round() as i32 + hint_h;
+                let trig_cx = bar
+                    .items
+                    .iter()
+                    .find(|it| it.widget == anchor_widget)
+                    .map(|it| it.rect.x + it.rect.width as i32 / 2)
+                    .unwrap_or(bar.bar_rect.x + bar.bar_rect.width as i32 / 2);
+                let (px, py) = place(trig_cx - pw / 2, pw, ph);
+                let anchor_above = py >= bar.bar_rect.bottom();
 
                 let row_y = py + pad_y;
                 let label_rect = PhysicalRect::new(px + pad_x, row_y, label_w as u32, row_h as u32);
@@ -797,9 +913,32 @@ impl CaptureSession {
                     val_w as u32,
                     row_h as u32,
                 );
+
+                let mut presets = Vec::new();
+                if has_presets {
+                    let chip_gap = (6.0 * scale).round() as i32;
+                    let inner_w = pw - pad_x * 2;
+                    let chip_w = (inner_w - chip_gap * 3) / 4;
+                    let cy = row_y + row_h + (8.0 * scale).round() as i32;
+                    let defs = [
+                        ("直角", Some(0)),
+                        ("8", Some(8)),
+                        ("24", Some(24)),
+                        ("胶囊", None),
+                    ];
+                    for (i, (label, val)) in defs.into_iter().enumerate() {
+                        let cx = px + pad_x + i as i32 * (chip_w + chip_gap);
+                        presets.push((
+                            label,
+                            val,
+                            PhysicalRect::new(cx, cy, chip_w.max(24) as u32, preset_h as u32),
+                        ));
+                    }
+                }
+
                 let hint_rect = PhysicalRect::new(
                     px + pad_x,
-                    row_y + row_h + (6.0 * scale).round() as i32,
+                    row_y + row_h + preset_block_h + (6.0 * scale).round() as i32,
                     (pw - pad_x * 2) as u32,
                     hint_h as u32,
                 );
@@ -807,9 +946,12 @@ impl CaptureSession {
                 Some(PopupLayout::Slider {
                     target,
                     rect: PhysicalRect::new(px, py, pw as u32, ph as u32),
+                    anchor_x: trig_cx,
+                    anchor_above,
                     label_rect,
                     track_rect,
                     value_rect,
+                    presets,
                     hint_rect,
                     title,
                     min,
@@ -879,9 +1021,26 @@ impl CaptureSession {
                     }
                 }
                 PopupLayout::Slider {
-                    target, track_rect, ..
+                    target,
+                    track_rect,
+                    presets,
+                    ..
                 } => {
-                    if track_rect.contains(pt) {
+                    for &(_, val, pr) in &presets {
+                        if pr.contains(pt) {
+                            return Some(match val {
+                                Some(v) => StyleAction::SetCornerRadius(v),
+                                None => StyleAction::SetCornerRadiusFull,
+                            });
+                        }
+                    }
+                    let expanded_track = PhysicalRect::new(
+                        track_rect.x - 4,
+                        track_rect.y - 4,
+                        track_rect.width + 8,
+                        track_rect.height + 8,
+                    );
+                    if expanded_track.contains(pt) {
                         return Some(StyleAction::DragSlider(target));
                     }
                 }
@@ -924,6 +1083,12 @@ impl CaptureSession {
             StyleAction::SelectMosaicEffect(ef) => {
                 self.canvas.set_mosaic_effect(ef);
                 self.style_popover = StylePopover::None;
+            }
+            StyleAction::SetCornerRadius(v) => {
+                self.canvas.set_corner_radius(v);
+            }
+            StyleAction::SetCornerRadiusFull => {
+                self.canvas.set_corner_radius_full();
             }
             StyleAction::DragSlider(target) => {
                 self.drag = DragMode::Sliding(target);
@@ -1134,8 +1299,86 @@ impl CaptureSession {
         }
     }
 
+    /// 统一处理滚轮交互：未框选时切换吸附层级；悬停圆角滑块时调圆角；其余情况调画笔/边框粗细。
+    pub fn handle_wheel(&mut self, delta: i32) -> bool {
+        if self.selection.is_none() {
+            return self.cycle_snap_level(delta);
+        }
+        if self.style_popover == StylePopover::Slider(SliderTarget::CornerRadius)
+            || self.hovered_style == Some(StyleWidget::CornerRadiusBtn)
+        {
+            return self.canvas.adjust_corner_radius(delta);
+        }
+        self.canvas.adjust_thickness(delta)
+    }
+
+    /// 返回当前活动矩形右上角内侧的画布圆角拖拽控点坐标（矩形过小时不显示）。
+    pub fn active_shape_corner_handle(&self) -> Option<PhysicalPoint> {
+        let (kind, rect, corner_radius) = self.canvas.active_shape()?;
+        if kind != ShapeKind::Rect || rect.width < 32 || rect.height < 32 {
+            return None;
+        }
+        let scale = self
+            .monitor_for(PhysicalPoint::new(rect.x, rect.y))
+            .map(|m| m.scale_factor().clamp(1.0, 3.0))
+            .unwrap_or(1.0);
+        let max_r = (rect.width.min(rect.height) as f32 * 0.5).max(1.0);
+        let eff_r = corner_radius.min(max_r);
+        let min_inset = (13.0 * scale).min(rect.width as f32 * 0.35);
+        let hx = (rect.right() as f32 - eff_r.max(min_inset))
+            .max(rect.x as f32 + rect.width as f32 * 0.5)
+            .round() as i32;
+        let hy = (rect.y as f32 + (13.0 * scale).min(rect.height as f32 * 0.35)).round() as i32;
+        Some(PhysicalPoint::new(hx, hy))
+    }
+
+    /// 命中检测当前活动图形的圆角控点、8 方向缩放控点或图形内部移动区域。
+    pub fn hit_active_shape(&self, pt: PhysicalPoint) -> Option<ShapeHit> {
+        let (_, rect, _) = self.canvas.active_shape()?;
+        if let Some(cp) = self.active_shape_corner_handle() {
+            let dx = pt.x - cp.x;
+            let dy = pt.y - cp.y;
+            if dx * dx + dy * dy <= 10 * 10 {
+                return Some(ShapeHit::CornerRadius);
+            }
+        }
+        for handle in ResizeHandle::ALL {
+            let hp = handle.position_on(rect);
+            if (pt.x - hp.x).abs() <= HANDLE_HIT_RADIUS && (pt.y - hp.y).abs() <= HANDLE_HIT_RADIUS
+            {
+                return Some(ShapeHit::Handle(handle));
+            }
+        }
+        rect.contains(pt).then_some(ShapeHit::Inside)
+    }
+
     pub fn on_left_down(&mut self, pt: PhysicalPoint) {
         self.cursor = pt;
+        if self.canvas.active_tool == Some(ToolKind::Shape) {
+            if let Some((_, shape_rect, _)) = self.canvas.active_shape() {
+                if let Some(hit) = self.hit_active_shape(pt) {
+                    match hit {
+                        ShapeHit::CornerRadius => {
+                            self.drag = DragMode::AdjustingCornerRadius;
+                        }
+                        ShapeHit::Handle(handle) => {
+                            self.drag = DragMode::ResizingShape {
+                                handle,
+                                origin: shape_rect,
+                            };
+                        }
+                        ShapeHit::Inside => {
+                            self.drag = DragMode::MovingShape {
+                                origin: shape_rect,
+                                grab: pt,
+                            };
+                        }
+                    }
+                    return;
+                }
+            }
+        }
+
         match self.hit_test(pt) {
             HitTarget::Handle(handle) => {
                 if let Some(origin) = self.selection {
@@ -1173,6 +1416,7 @@ impl CaptureSession {
         match self.drag {
             DragMode::Idle => {
                 if self.selection.is_none() {
+                    self.snap_level = 0;
                     self.hovered_snap = self.find_snap_rect(pt);
                     self.hovered_action = None;
                     self.hovered_style = None;
@@ -1200,6 +1444,28 @@ impl CaptureSession {
             DragMode::Drawing { anchor } => {
                 self.canvas.update_draw(anchor, pt);
             }
+            DragMode::MovingShape { origin, grab } => {
+                let clamp_bounds = self.selection.unwrap_or(bounds);
+                let moved = origin
+                    .translated(pt.x - grab.x, pt.y - grab.y)
+                    .clamp_within(&clamp_bounds);
+                self.canvas.update_active_shape_rect(moved);
+            }
+            DragMode::ResizingShape { handle, origin } => {
+                let clamp_bounds = self.selection.unwrap_or(bounds);
+                if let Some(resized) = resize_rect(origin, handle, pt).intersect(&clamp_bounds) {
+                    if resized.width >= 8 && resized.height >= 8 {
+                        self.canvas.update_active_shape_rect(resized);
+                    }
+                }
+            }
+            DragMode::AdjustingCornerRadius => {
+                if let Some((ShapeKind::Rect, rect, _)) = self.canvas.active_shape() {
+                    let max_r = (rect.width.min(rect.height) / 2).min(200) as i32;
+                    let new_r = (rect.right() - pt.x).clamp(0, max_r) as u32;
+                    self.canvas.set_corner_radius(new_r);
+                }
+            }
             DragMode::Sliding(target) => {
                 self.update_slider_from_x(target, pt.x);
             }
@@ -1211,7 +1477,13 @@ impl CaptureSession {
         self.on_mouse_move(pt);
         self.drag = DragMode::Idle;
 
-        if matches!(drag, DragMode::Sliding(_)) {
+        if matches!(
+            drag,
+            DragMode::Sliding(_)
+                | DragMode::MovingShape { .. }
+                | DragMode::ResizingShape { .. }
+                | DragMode::AdjustingCornerRadius
+        ) {
             return;
         }
         if matches!(drag, DragMode::Drawing { .. }) {
@@ -1300,19 +1572,40 @@ impl CaptureSession {
         self.drag = DragMode::Idle;
     }
 
+    fn target_rect_or_desktop(&self) -> PhysicalRect {
+        self.selection
+            .or(self.hovered_snap)
+            .unwrap_or_else(|| self.desktop_bounds())
+    }
+
     pub fn confirm_copy(&self) -> Option<CaptureOutcome> {
-        let rect = self.selection.unwrap_or_else(|| self.desktop_bounds());
+        let rect = self.target_rect_or_desktop();
         (!rect.is_empty()).then_some(CaptureOutcome::CopyImage(rect))
     }
 
     pub fn confirm_save(&self) -> Option<CaptureOutcome> {
-        let rect = self.selection.unwrap_or_else(|| self.desktop_bounds());
+        let rect = self.target_rect_or_desktop();
         (!rect.is_empty()).then_some(CaptureOutcome::SaveImage(rect))
     }
 
     pub fn confirm_pin(&self) -> Option<CaptureOutcome> {
-        let rect = self.selection.unwrap_or_else(|| self.desktop_bounds());
+        let rect = self.target_rect_or_desktop();
         (!rect.is_empty()).then_some(CaptureOutcome::PinImage(rect))
+    }
+
+    pub fn confirm_translate(&self) -> Option<CaptureOutcome> {
+        let rect = self.target_rect_or_desktop();
+        (!rect.is_empty()).then_some(CaptureOutcome::TranslateImage(rect))
+    }
+
+    pub fn confirm_long_screenshot(&self) -> Option<CaptureOutcome> {
+        let rect = self.target_rect_or_desktop();
+        (!rect.is_empty()).then_some(CaptureOutcome::LongScreenshot(rect))
+    }
+
+    pub fn confirm_record_screen(&self) -> Option<CaptureOutcome> {
+        let rect = self.target_rect_or_desktop();
+        (!rect.is_empty()).then_some(CaptureOutcome::RecordScreen(rect))
     }
 
     pub fn confirm_copy_color(&self) -> Option<CaptureOutcome> {
@@ -1427,5 +1720,53 @@ mod tests {
         assert_eq!(s.on_right_click(), None);
         assert_eq!(s.selection, None);
         assert_eq!(s.on_right_click(), Some(CaptureOutcome::Cancelled));
+    }
+
+    #[test]
+    fn wheel_cycles_snap_hierarchy_and_tab_toggles_window_mode() {
+        let mut s = test_session();
+        s.on_mouse_move(PhysicalPoint::new(250, 300));
+        // 默认先吸附最小子元素
+        assert_eq!(s.hovered_snap, Some(PhysicalRect::new(200, 200, 180, 400)));
+
+        // 向上滚动切换到上层整窗
+        assert!(s.cycle_snap_level(1));
+        assert_eq!(s.hovered_snap, Some(PhysicalRect::new(200, 200, 600, 400)));
+
+        // 向下滚动回到子元素
+        assert!(s.cycle_snap_level(-1));
+        assert_eq!(s.hovered_snap, Some(PhysicalRect::new(200, 200, 180, 400)));
+
+        // Tab 切换仅窗口检测模式
+        assert!(s.toggle_snap_mode());
+        assert!(s.snap_window_only);
+        assert_eq!(s.hovered_snap, Some(PhysicalRect::new(200, 200, 600, 400)));
+    }
+
+    #[test]
+    fn drag_on_canvas_corner_handle_and_wheel_adjust_radius() {
+        let mut s = test_session();
+        s.selection = Some(PhysicalRect::new(100, 100, 800, 600));
+        s.canvas.toggle_tool(ToolKind::Shape);
+
+        // 画一个 300x160 矩形
+        s.on_left_down(PhysicalPoint::new(200, 200));
+        s.on_mouse_move(PhysicalPoint::new(500, 360));
+        s.on_left_up(PhysicalPoint::new(500, 360));
+
+        let handle = s.active_shape_corner_handle().expect("corner handle");
+        assert_eq!(s.hit_active_shape(handle), Some(ShapeHit::CornerRadius));
+
+        // 拖拽圆角控点向左 60px，应同步更新矩形圆角
+        s.on_left_down(handle);
+        assert_eq!(s.drag, DragMode::AdjustingCornerRadius);
+        s.on_mouse_move(PhysicalPoint::new(500 - 60, handle.y));
+        s.on_left_up(PhysicalPoint::new(500 - 60, handle.y));
+        assert_eq!(s.canvas.shape_corner_radius, 60);
+
+        // 悬停圆角按钮时滚轮应调整圆角而非线宽
+        s.hovered_style = Some(StyleWidget::CornerRadiusBtn);
+        assert!(s.handle_wheel(1));
+        assert!(s.canvas.shape_corner_radius > 60);
     }
 }

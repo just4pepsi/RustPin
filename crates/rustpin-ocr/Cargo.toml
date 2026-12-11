@@ -14,5 +14,7 @@ windows = { workspace = true, features = [
     "Graphics_Imaging",
     "Media_Ocr",
     "Storage_Streams",
+    "Win32_Foundation",
     "Win32_Networking_WinHttp",
+    "Win32_System_LibraryLoader",
 ] }

@@ -8,35 +8,32 @@ use rustpin_platform::PlatformError;
 use rustpin_recorder::{GifRecorder, RecordConfig};
 use tracing::{error, info};
 use windows::core::{w, HSTRING};
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, InvalidateRect, HDC, PAINTSTRUCT};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GetSystemMetrics, GetWindowRect, KillTimer,
-    MessageBoxW, RegisterClassW, SetTimer, SetWindowPos, ShowWindow, CS_HREDRAW, CS_VREDRAW,
-    HWND_TOPMOST, MB_ICONINFORMATION, MB_OK, SM_CXSCREEN, SM_CYSCREEN, SWP_NOACTIVATE, SWP_NOSIZE,
-    SW_HIDE, SW_SHOWNOACTIVATE, WM_DESTROY, WM_ERASEBKGND, WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONDOWN,
-    WM_MOUSEMOVE, WM_MOVE, WM_PAINT, WM_SETCURSOR, WM_TIMER, WNDCLASSW, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, KillTimer, MessageBoxW, RegisterClassW,
+    SetTimer, ShowWindow, CS_HREDRAW, CS_VREDRAW, MB_ICONINFORMATION, MB_OK, SW_HIDE,
+    SW_SHOWNOACTIVATE, WM_DESTROY, WM_ERASEBKGND, WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONDOWN,
+    WM_MOUSEMOVE, WM_MOVE, WM_PAINT, WM_SETCURSOR, WM_TIMER, WNDCLASSW, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
 };
 
 use crate::floating_ui::{
     apply_cursor, apply_rounded_window_region, begin_window_drag, blit_surface_with_texts,
-    compute_floating_bar_pos, draw_toolbar_button_bg, draw_toolbar_divider, draw_toolbar_shell,
-    mouse_point, toolbar_icon_color, track_mouse_leave, window_scale_factor, CursorKind,
-    FloatingTooltip, GlobalEscGuard, HollowFrameWindow, WM_MOUSELEAVE,
+    compute_floating_bar_pos, compute_popover_placement, draw_toolbar_button_bg,
+    draw_toolbar_divider, draw_toolbar_shell, mouse_point, render_popover_menu_layered,
+    toolbar_icon_color, track_mouse_leave, window_scale_factor, CursorKind, FloatingTooltip,
+    GlobalEscGuard, HollowFrameWindow, PopoverMenuSpec, PopoverPlacement, WM_MOUSELEAVE,
 };
 use crate::render::{draw_toolbar_icon, Surface};
 use crate::session::ToolbarAction;
 use crate::text::{FontSet, TextAlign, TextRun, TextStyle};
-use crate::theme::{
-    ToolbarTheme, ACCENT, DANGER, DANGER_SOFT, TEXT_HINT, TOOLBAR_BG, TOOLBAR_BORDER,
-    TOOLBAR_HOVER, TOOLBAR_ICON, WHITE,
-};
+use crate::theme::{ToolbarTheme, ACCENT, DANGER, DANGER_SOFT, TEXT_HINT, TOOLBAR_ICON};
 
 const RECORD_BAR_CLASS: windows::core::PCWSTR = w!("RustPin.RecordBarWindow");
-const RECORD_DELAY_POPUP_CLASS: windows::core::PCWSTR = w!("RustPin.RecordDelayPopupWindow");
+const RECORD_POPUP_CLASS: windows::core::PCWSTR = w!("RustPin.RecordMenuPopupWindow");
 
 const TIMER_FRAME: usize = 1;
 const TIMER_TICK: usize = 2;
@@ -44,7 +41,38 @@ const TIMER_ESC_FALLBACK: usize = 3;
 const HOTKEY_ESC_RECORD: i32 = 0x5102;
 
 const DELAY_PRESETS: [u32; 6] = [0, 1, 2, 3, 5, 10];
+const DELAY_LABELS: [&str; 6] = ["无延迟", "-1s", "-2s", "-3s", "-5s", "-10s"];
 const FPS_PRESETS: [u32; 4] = [15, 24, 30, 60];
+const FPS_LABELS: [&str; 4] = ["15FPS", "24FPS", "30FPS", "60FPS"];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RecordPopupKind {
+    Delay,
+    Fps,
+}
+
+impl RecordPopupKind {
+    const fn title(self) -> &'static str {
+        match self {
+            Self::Delay => "录制延迟",
+            Self::Fps => "录制帧率",
+        }
+    }
+
+    const fn items(self) -> &'static [&'static str] {
+        match self {
+            Self::Delay => &DELAY_LABELS,
+            Self::Fps => &FPS_LABELS,
+        }
+    }
+
+    const fn trigger_button(self) -> RecordBtn {
+        match self {
+            Self::Delay => RecordBtn::TimerDelay,
+            Self::Fps => RecordBtn::Fps,
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RecordPhase {
@@ -161,44 +189,12 @@ impl RecordBarLayout {
         self.buttons.iter().copied().find(|b| b.rect.contains(pt))
     }
 
-    fn timer_rect(&self) -> PhysicalRect {
-        self.buttons[0].rect
-    }
-}
-
-struct DelayPopupLayout {
-    width: i32,
-    height: i32,
-    title_rect: PhysicalRect,
-    item_rects: [PhysicalRect; 6],
-}
-
-impl DelayPopupLayout {
-    fn compute(scale: f32) -> Self {
-        let pad = (8.0 * scale).round() as i32;
-        let width = (104.0 * scale).round() as i32;
-        let title_h = (26.0 * scale).round() as i32;
-        let row_h = (32.0 * scale).round() as i32;
-        let row_gap = (2.0 * scale).round() as i32;
-        let inner_w = (width - pad * 2) as u32;
-
-        let title_rect = PhysicalRect::new(pad, pad, inner_w, title_h as u32);
-        let mut y = pad + title_h + (2.0 * scale).round() as i32;
-        let mut item_rects = [PhysicalRect::default(); 6];
-        for r in &mut item_rects {
-            *r = PhysicalRect::new(pad, y, inner_w, row_h as u32);
-            y += row_h + row_gap;
-        }
-        Self {
-            width,
-            height: y - row_gap + pad,
-            title_rect,
-            item_rects,
-        }
-    }
-
-    fn hit_item(&self, pt: PhysicalPoint) -> Option<usize> {
-        self.item_rects.iter().position(|r| r.contains(pt))
+    fn button_rect(&self, kind: RecordBtn) -> PhysicalRect {
+        self.buttons
+            .iter()
+            .find(|b| b.kind == kind)
+            .map(|b| b.rect)
+            .unwrap_or_default()
     }
 }
 
@@ -210,10 +206,8 @@ struct RecordSessionState {
     tooltip: FloatingTooltip,
     esc_guard: GlobalEscGuard,
     layout: RecordBarLayout,
-    popup_layout: DelayPopupLayout,
     fonts: FontSet,
     bar_bgra: Vec<u8>,
-    popup_bgra: Vec<u8>,
     phase: RecordPhase,
     delay_idx: usize,
     fps_idx: usize,
@@ -223,7 +217,8 @@ struct RecordSessionState {
     hovered: Option<RecordBtn>,
     hovering_grip: bool,
     tracking_bar: bool,
-    popup_visible: bool,
+    active_popup: Option<RecordPopupKind>,
+    popup_placement: Option<PopoverPlacement>,
     popup_hovered: Option<usize>,
     tracking_popup: bool,
 }
@@ -239,7 +234,6 @@ pub fn spawn_record_session(rect: PhysicalRect) -> Result<(), PlatformError> {
     let frame = HollowFrameWindow::new(rect, ACCENT)?;
     let scale = window_scale_factor(frame.hwnd());
     let layout = RecordBarLayout::compute(scale);
-    let popup_layout = DelayPopupLayout::compute(scale);
     let (bar_x, bar_y) = compute_floating_bar_pos(rect, layout.width, layout.m.bar_h, scale);
 
     let hinstance = unsafe { GetModuleHandleW(None)? };
@@ -252,9 +246,9 @@ pub fn spawn_record_session(rect: PhysicalRect) -> Result<(), PlatformError> {
     };
     let popup_wc = WNDCLASSW {
         style: CS_HREDRAW | CS_VREDRAW,
-        lpfnWndProc: Some(delay_popup_wnd_proc),
+        lpfnWndProc: Some(record_popup_wnd_proc),
         hInstance: hinstance.into(),
-        lpszClassName: RECORD_DELAY_POPUP_CLASS,
+        lpszClassName: RECORD_POPUP_CLASS,
         ..Default::default()
     };
     unsafe {
@@ -287,26 +281,20 @@ pub fn spawn_record_session(rect: PhysicalRect) -> Result<(), PlatformError> {
 
     let popup_hwnd = unsafe {
         CreateWindowExW(
-            WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
-            RECORD_DELAY_POPUP_CLASS,
+            WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED,
+            RECORD_POPUP_CLASS,
             w!(""),
             WS_POPUP,
             bar_x,
-            (bar_y - popup_layout.height - 8).max(8),
-            popup_layout.width,
-            popup_layout.height,
+            bar_y,
+            1,
+            1,
             None,
             None,
             hinstance,
             None,
         )?
     };
-    apply_rounded_window_region(
-        popup_hwnd,
-        popup_layout.width,
-        popup_layout.height,
-        layout.m.bar_radius.round() as i32,
-    );
 
     let esc_guard = GlobalEscGuard::register(bar_hwnd, HOTKEY_ESC_RECORD);
     if !esc_guard.is_hotkey_registered() {
@@ -317,7 +305,6 @@ pub fn spawn_record_session(rect: PhysicalRect) -> Result<(), PlatformError> {
 
     let tooltip = FloatingTooltip::new(scale)?;
     let bar_bgra = vec![0u8; (layout.width as usize) * (layout.m.bar_h as usize) * 4];
-    let popup_bgra = vec![0u8; (popup_layout.width as usize) * (popup_layout.height as usize) * 4];
     let fonts = FontSet::new(scale);
 
     ACTIVE_RECORD.with(|slot| {
@@ -329,10 +316,8 @@ pub fn spawn_record_session(rect: PhysicalRect) -> Result<(), PlatformError> {
             tooltip,
             esc_guard,
             layout,
-            popup_layout,
             fonts,
             bar_bgra,
-            popup_bgra,
             phase: RecordPhase::Idle,
             delay_idx: 0,
             fps_idx: 0,
@@ -342,7 +327,8 @@ pub fn spawn_record_session(rect: PhysicalRect) -> Result<(), PlatformError> {
             hovered: None,
             hovering_grip: false,
             tracking_bar: false,
-            popup_visible: false,
+            active_popup: None,
+            popup_placement: None,
             popup_hovered: None,
             tracking_popup: false,
         });
@@ -373,54 +359,58 @@ fn close_active_record() {
     }
 }
 
-fn reposition_delay_popup(state: &RecordSessionState) {
-    let mut bar_rc = RECT::default();
-    unsafe {
-        if GetWindowRect(state.bar_hwnd, &mut bar_rc).is_err() {
-            return;
-        }
-    }
-    let timer = state.layout.timer_rect();
-    let anchor_cx = bar_rc.left + timer.x + timer.width as i32 / 2;
-    let screen_w = unsafe { GetSystemMetrics(SM_CXSCREEN) };
-    let screen_h = unsafe { GetSystemMetrics(SM_CYSCREEN) };
-    let gap = (8.0 * state.layout.m.scale).round() as i32;
-
-    let px = (anchor_cx - state.popup_layout.width / 2)
-        .clamp(8, (screen_w - state.popup_layout.width - 8).max(8));
-    let py = if bar_rc.top - gap - state.popup_layout.height >= 8 {
-        bar_rc.top - gap - state.popup_layout.height
-    } else {
-        (bar_rc.bottom + gap).min((screen_h - state.popup_layout.height - 8).max(8))
+fn render_active_popup(state: &RecordSessionState) {
+    let (Some(kind), Some(placement)) = (state.active_popup, state.popup_placement.as_ref()) else {
+        return;
     };
-
-    unsafe {
-        let _ = SetWindowPos(
-            state.popup_hwnd,
-            HWND_TOPMOST,
-            px,
-            py,
-            0,
-            0,
-            SWP_NOSIZE | SWP_NOACTIVATE,
-        );
-    }
+    let selected = match kind {
+        RecordPopupKind::Delay => state.delay_idx,
+        RecordPopupKind::Fps => state.fps_idx,
+    };
+    let spec = PopoverMenuSpec {
+        title: kind.title(),
+        items: kind.items(),
+        selected,
+        hovered: state.popup_hovered,
+    };
+    render_popover_menu_layered(
+        state.popup_hwnd,
+        placement,
+        &spec,
+        &state.fonts,
+        state.layout.m.scale,
+    );
 }
 
-fn set_delay_popup_visible(state: &mut RecordSessionState, visible: bool) {
-    if state.popup_visible == visible {
+fn update_active_popup_placement(state: &mut RecordSessionState) -> bool {
+    let Some(kind) = state.active_popup else {
+        state.popup_placement = None;
+        return false;
+    };
+    let scale = state.layout.m.scale;
+    let card_w = (108.0 * scale).round() as i32;
+    let anchor = state.layout.button_rect(kind.trigger_button());
+    state.popup_placement =
+        compute_popover_placement(state.bar_hwnd, anchor, card_w, kind.items().len(), scale);
+    state.popup_placement.is_some()
+}
+
+fn set_active_popup(state: &mut RecordSessionState, next: Option<RecordPopupKind>) {
+    if state.active_popup == next {
         return;
     }
-    state.popup_visible = visible;
+    state.active_popup = next;
     state.popup_hovered = None;
-    if visible {
+    if next.is_some() {
         state.tooltip.hide();
-        reposition_delay_popup(state);
-        unsafe {
-            let _ = ShowWindow(state.popup_hwnd, SW_SHOWNOACTIVATE);
-            let _ = InvalidateRect(state.popup_hwnd, None, false);
+        if update_active_popup_placement(state) {
+            render_active_popup(state);
+            unsafe {
+                let _ = ShowWindow(state.popup_hwnd, SW_SHOWNOACTIVATE);
+            }
         }
     } else {
+        state.popup_placement = None;
         unsafe {
             let _ = ShowWindow(state.popup_hwnd, SW_HIDE);
         }
@@ -447,7 +437,7 @@ fn default_gif_path() -> PathBuf {
 }
 
 fn begin_recording_now(state: &mut RecordSessionState) {
-    set_delay_popup_visible(state, false);
+    set_active_popup(state, None);
     let fps = FPS_PRESETS[state.fps_idx];
     let config = RecordConfig {
         fps,
@@ -492,10 +482,11 @@ fn render_record_bar(state: &mut RecordSessionState, hdc: HDC) {
 
             match btn.kind {
                 RecordBtn::TimerDelay => {
+                    let popup_open = state.active_popup == Some(RecordPopupKind::Delay);
                     draw_toolbar_button_bg(
                         &mut surface,
                         btn.rect,
-                        state.popup_visible,
+                        popup_open,
                         hovered,
                         state.phase != RecordPhase::Idle,
                         m,
@@ -513,7 +504,7 @@ fn render_record_bar(state: &mut RecordSessionState, hdc: HDC) {
                     };
                     let color = if matches!(state.phase, RecordPhase::Countdown(_)) {
                         DANGER
-                    } else if state.popup_visible {
+                    } else if popup_open {
                         ACCENT
                     } else {
                         TOOLBAR_ICON
@@ -530,15 +521,23 @@ fn render_record_bar(state: &mut RecordSessionState, hdc: HDC) {
                     });
                 }
                 RecordBtn::Fps => {
+                    let popup_open = state.active_popup == Some(RecordPopupKind::Fps);
                     draw_toolbar_button_bg(
                         &mut surface,
                         btn.rect,
-                        false,
+                        popup_open,
                         hovered,
                         state.phase != RecordPhase::Idle,
                         m,
                     );
                     let fps = FPS_PRESETS[state.fps_idx];
+                    let color = if state.phase != RecordPhase::Idle {
+                        TEXT_HINT
+                    } else if popup_open {
+                        ACCENT
+                    } else {
+                        TOOLBAR_ICON
+                    };
                     texts.push(TextRun {
                         x: btn.rect.x,
                         y: btn.rect.y,
@@ -547,11 +546,7 @@ fn render_record_bar(state: &mut RecordSessionState, hdc: HDC) {
                         text: format!("{fps}FPS"),
                         style: TextStyle::UiValue,
                         align: TextAlign::Center,
-                        color: if state.phase == RecordPhase::Idle {
-                            TOOLBAR_ICON
-                        } else {
-                            TEXT_HINT
-                        },
+                        color,
                     });
                 }
                 RecordBtn::RecordToggle => {
@@ -653,64 +648,7 @@ fn render_record_bar(state: &mut RecordSessionState, hdc: HDC) {
     blit_surface_with_texts(hdc, w, h, &state.bar_bgra, &state.fonts, &texts);
 }
 
-fn render_delay_popup(state: &mut RecordSessionState, hdc: HDC) {
-    let m = state.layout.m;
-    let w = state.popup_layout.width;
-    let h = state.popup_layout.height;
-
-    let mut texts = Vec::with_capacity(7);
-    {
-        let mut surface = Surface::new(w as usize, h as usize, &mut state.popup_bgra);
-        let full = PhysicalRect::new(0, 0, w as u32, h as u32);
-        surface.fill_rect(0, 0, w, h, WHITE);
-        surface.fill_rounded_rect(full, m.bar_radius, TOOLBAR_BG);
-        surface.stroke_rounded_rect(full, m.bar_radius, m.border_width, TOOLBAR_BORDER);
-
-        let tr = state.popup_layout.title_rect;
-        texts.push(TextRun {
-            x: tr.x,
-            y: tr.y,
-            width: tr.width as i32,
-            height: tr.height as i32,
-            text: "录制延迟".into(),
-            style: TextStyle::UiSemibold,
-            align: TextAlign::Center,
-            color: TEXT_HINT,
-        });
-
-        for (i, &delay) in DELAY_PRESETS.iter().enumerate() {
-            let r = state.popup_layout.item_rects[i];
-            let selected = state.delay_idx == i;
-            let hovered = state.popup_hovered == Some(i);
-
-            if selected {
-                surface.fill_rounded_rect(r, m.btn_radius, ACCENT);
-            } else if hovered {
-                surface.fill_rounded_rect(r, m.btn_radius, TOOLBAR_HOVER);
-            }
-
-            let label = if delay == 0 {
-                "无延迟".to_string()
-            } else {
-                format!("-{delay}s")
-            };
-            texts.push(TextRun {
-                x: r.x,
-                y: r.y,
-                width: r.width as i32,
-                height: r.height as i32,
-                text: label,
-                style: TextStyle::UiSemibold,
-                align: TextAlign::Center,
-                color: if selected { WHITE } else { TOOLBAR_ICON },
-            });
-        }
-    }
-
-    blit_surface_with_texts(hdc, w, h, &state.popup_bgra, &state.fonts, &texts);
-}
-
-unsafe extern "system" fn delay_popup_wnd_proc(
+unsafe extern "system" fn record_popup_wnd_proc(
     hwnd: HWND,
     msg: u32,
     wparam: WPARAM,
@@ -718,17 +656,6 @@ unsafe extern "system" fn delay_popup_wnd_proc(
 ) -> LRESULT {
     match msg {
         WM_ERASEBKGND => LRESULT(1),
-        WM_PAINT => {
-            let mut ps = PAINTSTRUCT::default();
-            let hdc = BeginPaint(hwnd, &mut ps);
-            ACTIVE_RECORD.with(|slot| {
-                if let Some(state) = slot.borrow_mut().as_mut() {
-                    render_delay_popup(state, hdc);
-                }
-            });
-            let _ = EndPaint(hwnd, &ps);
-            LRESULT(0)
-        }
         WM_MOUSEMOVE => {
             let pt = mouse_point(lparam);
             ACTIVE_RECORD.with(|slot| {
@@ -737,10 +664,10 @@ unsafe extern "system" fn delay_popup_wnd_proc(
                         track_mouse_leave(hwnd);
                         state.tracking_popup = true;
                     }
-                    let next = state.popup_layout.hit_item(pt);
+                    let next = state.popup_placement.as_ref().and_then(|p| p.hit_item(pt));
                     if next != state.popup_hovered {
                         state.popup_hovered = next;
-                        let _ = InvalidateRect(hwnd, None, false);
+                        render_active_popup(state);
                     }
                 }
             });
@@ -751,7 +678,7 @@ unsafe extern "system" fn delay_popup_wnd_proc(
                 if let Some(state) = slot.borrow_mut().as_mut() {
                     state.tracking_popup = false;
                     if state.popup_hovered.take().is_some() {
-                        let _ = InvalidateRect(hwnd, None, false);
+                        render_active_popup(state);
                     }
                 }
             });
@@ -776,9 +703,13 @@ unsafe extern "system" fn delay_popup_wnd_proc(
             let pt = mouse_point(lparam);
             ACTIVE_RECORD.with(|slot| {
                 if let Some(state) = slot.borrow_mut().as_mut() {
-                    if let Some(idx) = state.popup_layout.hit_item(pt) {
-                        state.delay_idx = idx;
-                        set_delay_popup_visible(state, false);
+                    let hit = state.popup_placement.as_ref().and_then(|p| p.hit_item(pt));
+                    if let (Some(kind), Some(idx)) = (state.active_popup, hit) {
+                        match kind {
+                            RecordPopupKind::Delay => state.delay_idx = idx,
+                            RecordPopupKind::Fps => state.fps_idx = idx,
+                        }
+                        set_active_popup(state, None);
                     }
                 }
             });
@@ -811,8 +742,8 @@ unsafe extern "system" fn bar_wnd_proc(
             ACTIVE_RECORD.with(|slot| {
                 if let Some(state) = slot.borrow_mut().as_mut() {
                     state.tooltip.hide();
-                    if state.popup_visible {
-                        reposition_delay_popup(state);
+                    if state.active_popup.is_some() && update_active_popup_placement(state) {
+                        render_active_popup(state);
                     }
                 }
             });
@@ -840,7 +771,10 @@ unsafe extern "system" fn bar_wnd_proc(
                     if next != state.hovered {
                         state.hovered = next;
                         if let Some(btn) = hit {
-                            if state.popup_visible && btn.kind == RecordBtn::TimerDelay {
+                            let popup_matches = state
+                                .active_popup
+                                .is_some_and(|k| k.trigger_button() == btn.kind);
+                            if popup_matches {
                                 state.tooltip.hide();
                             } else {
                                 let (label, keys) = btn.kind.tooltip_parts(state.phase);
@@ -913,6 +847,7 @@ unsafe extern "system" fn bar_wnd_proc(
                     ACTIVE_RECORD.with(|slot| {
                         if let Some(state) = slot.borrow_mut().as_mut() {
                             state.tooltip.hide();
+                            set_active_popup(state, None);
                         }
                     });
                     begin_window_drag(hwnd);
@@ -921,8 +856,12 @@ unsafe extern "system" fn bar_wnd_proc(
                     ACTIVE_RECORD.with(|slot| {
                         if let Some(state) = slot.borrow_mut().as_mut() {
                             if state.phase == RecordPhase::Idle {
-                                let next = !state.popup_visible;
-                                set_delay_popup_visible(state, next);
+                                let next = if state.active_popup == Some(RecordPopupKind::Delay) {
+                                    None
+                                } else {
+                                    Some(RecordPopupKind::Delay)
+                                };
+                                set_active_popup(state, next);
                             }
                         }
                     });
@@ -931,8 +870,12 @@ unsafe extern "system" fn bar_wnd_proc(
                     ACTIVE_RECORD.with(|slot| {
                         if let Some(state) = slot.borrow_mut().as_mut() {
                             if state.phase == RecordPhase::Idle {
-                                state.fps_idx = (state.fps_idx + 1) % FPS_PRESETS.len();
-                                let _ = InvalidateRect(state.bar_hwnd, None, false);
+                                let next = if state.active_popup == Some(RecordPopupKind::Fps) {
+                                    None
+                                } else {
+                                    Some(RecordPopupKind::Fps)
+                                };
+                                set_active_popup(state, next);
                             }
                         }
                     });
@@ -941,7 +884,7 @@ unsafe extern "system" fn bar_wnd_proc(
                     let mut finished_recorder: Option<GifRecorder> = None;
                     ACTIVE_RECORD.with(|slot| {
                         if let Some(state) = slot.borrow_mut().as_mut() {
-                            set_delay_popup_visible(state, false);
+                            set_active_popup(state, None);
                             match state.phase {
                                 RecordPhase::Idle => {
                                     let delay = DELAY_PRESETS[state.delay_idx];

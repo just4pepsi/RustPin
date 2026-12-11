@@ -1,7 +1,10 @@
+use std::fs;
 use std::path::PathBuf;
+use std::process::Command;
 
 use rustpin_core::CapturedFrame;
 
+use crate::local_ocr::{run_cli_ocr, write_temp_png};
 use crate::{OcrEngine, OcrError, OcrProviderKind, OcrResult};
 
 #[derive(Debug, Clone)]
@@ -27,7 +30,7 @@ impl Default for PpOcrConfig {
     }
 }
 
-/// PP-OCRv4 离线高精度 OCR 实现（预留独立子进程 / ONNX Runtime 接入点）。
+/// PP-OCRv4 离线高精度 OCR 实现：通过独立推理子进程执行，保持主程序体积与常驻内存最小化。
 pub struct PpOcrEngine {
     config: PpOcrConfig,
 }
@@ -64,16 +67,26 @@ impl OcrEngine for PpOcrEngine {
             .is_some_and(|exe| exe.is_file())
     }
 
-    fn recognize(&self, _frame: &CapturedFrame) -> Result<OcrResult, OcrError> {
+    fn recognize(&self, frame: &CapturedFrame) -> Result<OcrResult, OcrError> {
         if !self.is_available() {
             return Err(OcrError::NotConfigured(
                 "尚未配置 PP-OCRv4 模型目录或推理子进程路径".into(),
             ));
         }
 
-        // 后续接入独立子进程共享内存 IPC 或本地 ort 推理调用
-        Err(OcrError::NotConfigured(
-            "PP-OCRv4 子进程通信协议尚未接入".into(),
-        ))
+        let exe = self.config.worker_exe.as_ref().unwrap();
+        let model_dir = self.config.model_dir.as_ref().unwrap();
+        let temp_png = write_temp_png(frame, "pp_ocr")?;
+
+        let mut cmd = Command::new(exe);
+        cmd.arg("--image")
+            .arg(&temp_png)
+            .arg("--models")
+            .arg(model_dir)
+            .arg("--threads")
+            .arg(self.config.threads.max(1).to_string());
+        let res = run_cli_ocr(cmd, "PP-OCRv4 子进程");
+        let _ = fs::remove_file(&temp_png);
+        res
     }
 }

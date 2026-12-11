@@ -3,8 +3,8 @@ use rustpin_core::{CapturedFrame, MonitorInfo, PhysicalPoint, PhysicalRect, Rgba
 use crate::canvas::{ArrowStyle, LineStyle, ShapeKind, StrokeMode, ToolKind, COLOR_PALETTE};
 use crate::floating_ui::{draw_tooltip_card, measure_tooltip};
 use crate::session::{
-    CaptureSession, PopupLayout, ResizeHandle, SliderTarget, StylePopover, StyleWidget,
-    ToolbarAction,
+    CaptureSession, DragMode, PopupLayout, ResizeHandle, ShapeHit, SliderTarget, StylePopover,
+    StyleWidget, ToolbarAction,
 };
 use crate::text::{TextAlign, TextRun, TextStyle};
 use crate::theme::{
@@ -385,14 +385,25 @@ pub fn render_monitor(
 
     if let Some(sel) = session.selection {
         draw_region_frame(&mut surface, sel, mb, scale, true, &mut texts);
+        draw_active_shape_handles(&mut surface, session, mb, scale, &mut texts);
         draw_toolbar(&mut surface, session, mb, scale, &mut texts);
         draw_style_bar(&mut surface, session, mb, scale, &mut texts);
     } else if let Some(snap) = session.hovered_snap {
         draw_region_frame(&mut surface, snap, mb, scale, false, &mut texts);
     }
 
-    if session.show_magnifier() && mb.contains(session.cursor) {
-        draw_magnifier(&mut surface, session, mb, scale, &mut texts);
+    let magnifier_rect = if session.show_magnifier() && mb.contains(session.cursor) {
+        Some(magnifier_panel_rect(session, mb, scale))
+    } else {
+        None
+    };
+
+    if session.show_shortcut_guide() && mb.contains(session.cursor) {
+        draw_shortcut_guide(&mut surface, session, mb, scale, magnifier_rect, &mut texts);
+    }
+
+    if let Some(panel_rect) = magnifier_rect {
+        draw_magnifier(&mut surface, session, mb, panel_rect, scale, &mut texts);
     }
 
     texts
@@ -727,24 +738,23 @@ fn draw_style_bar(
                 });
             }
             StyleWidget::CornerRadiusBtn => {
-                let icx = local.x as f32 + 11.0 * scale;
-                let r = 5.5 * scale;
-                surface.draw_line_aa(icx - r, cy + r, icx - r, cy - 1.0 * scale, w, TOOLBAR_ICON);
-                surface.draw_line_aa(icx - r, cy + r, icx + r, cy + r, w, TOOLBAR_ICON);
-                surface.draw_line_aa(icx + r, cy + r, icx + r, cy - 1.0 * scale, w, TOOLBAR_ICON);
-                surface.draw_line_aa(
-                    icx - r + 2.0 * scale,
-                    cy - r,
-                    icx + r - 2.0 * scale,
-                    cy - r,
-                    w,
-                    TOOLBAR_ICON,
-                );
-                let vx = local.x + (23.0 * scale).round() as i32;
-                let vw = (local.width as i32 - (23.0 * scale).round() as i32).max(26);
-                let vrc = PhysicalRect::new(vx, local.y, vw as u32, local.height);
                 let active =
                     session.style_popover == StylePopover::Slider(SliderTarget::CornerRadius);
+                let icon_color = if active || is_hovered {
+                    ACCENT
+                } else {
+                    TOOLBAR_ICON
+                };
+                draw_corner_radius_icon(
+                    surface,
+                    local.x as f32 + 11.5 * scale,
+                    cy,
+                    scale,
+                    icon_color,
+                );
+                let vx = local.x + (24.0 * scale).round() as i32;
+                let vw = (local.width as i32 - (24.0 * scale).round() as i32).max(28);
+                let vrc = PhysicalRect::new(vx, local.y, vw as u32, local.height);
                 surface.fill_rounded_rect(
                     vrc,
                     6.0 * scale,
@@ -1380,22 +1390,32 @@ fn draw_style_popup(
             }
         }
         PopupLayout::Slider {
+            target,
             rect,
+            anchor_x,
+            anchor_above,
             label_rect,
             track_rect,
             value_rect,
+            presets,
             hint_rect,
             title,
             min,
             max,
             value,
-            ..
         } => {
             let local_pop =
                 PhysicalRect::new(rect.x - mb.x, rect.y - mb.y, rect.width, rect.height);
             surface.draw_soft_shadow(local_pop, radius, (3.0 * scale).round() as i32);
             surface.fill_rounded_rect(local_pop, radius, TOOLBAR_BG);
             surface.stroke_rounded_rect(local_pop, radius, 1.0, TOOLBAR_BORDER);
+            draw_popover_caret(
+                surface,
+                local_pop,
+                (anchor_x - mb.x) as f32,
+                anchor_above,
+                scale,
+            );
 
             texts.push(TextRun {
                 x: label_rect.x - mb.x,
@@ -1416,16 +1436,64 @@ fn draw_style_popup(
             );
             draw_slider_track(surface, local_track, scale, min, max, value);
 
+            let display_val = if target == SliderTarget::CornerRadius {
+                session.canvas.shape_corner_radius
+            } else {
+                value
+            };
             texts.push(TextRun {
                 x: value_rect.x - mb.x,
                 y: value_rect.y - mb.y,
                 width: value_rect.width as i32,
                 height: value_rect.height as i32,
-                text: format!("{value}"),
+                text: format!("{display_val}"),
                 style: TextStyle::UiValue,
                 align: TextAlign::Center,
                 color: TOOLBAR_ICON,
             });
+
+            if !presets.is_empty() {
+                let full_r = session
+                    .canvas
+                    .active_shape()
+                    .filter(|(k, _, _)| *k == ShapeKind::Rect)
+                    .map(|(_, r, _)| (r.width.min(r.height) / 2).clamp(1, 200))
+                    .unwrap_or(100);
+                for (label, preset_val, gr) in presets {
+                    let lr = PhysicalRect::new(gr.x - mb.x, gr.y - mb.y, gr.width, gr.height);
+                    let is_active = match preset_val {
+                        Some(v) => session.canvas.shape_corner_radius == v,
+                        None => session.canvas.shape_corner_radius >= full_r && full_r > 24,
+                    };
+                    let is_hov = gr.contains(session.cursor);
+                    let bg = if is_active {
+                        ACCENT
+                    } else if is_hov {
+                        TOOLBAR_ACTIVE
+                    } else {
+                        TOOLBAR_HOVER
+                    };
+                    let tc = if is_active {
+                        WHITE
+                    } else if is_hov {
+                        ACCENT
+                    } else {
+                        TOOLBAR_ICON
+                    };
+                    surface.fill_rounded_rect(lr, 6.0 * scale, bg);
+                    texts.push(TextRun {
+                        x: lr.x,
+                        y: lr.y,
+                        width: lr.width as i32,
+                        height: lr.height as i32,
+                        text: label.into(),
+                        style: TextStyle::UiCaption,
+                        align: TextAlign::Center,
+                        color: tc,
+                    });
+                }
+            }
+
             texts.push(TextRun {
                 x: hint_rect.x - mb.x,
                 y: hint_rect.y - mb.y,
@@ -1436,6 +1504,168 @@ fn draw_style_popup(
                 align: TextAlign::Left,
                 color: TEXT_HINT,
             });
+        }
+    }
+}
+
+/// 绘制圆角图标：外框三边为精致虚点，右上角为加粗平滑实线圆弧，一目了然表达圆角语义。
+fn draw_corner_radius_icon(surface: &mut Surface<'_>, cx: f32, cy: f32, scale: f32, color: Rgba) {
+    let half = 6.5 * scale;
+    let x0 = cx - half;
+    let x1 = cx + half;
+    let y0 = cy - half;
+    let y1 = cy + half;
+    let arc_r = 5.4 * scale;
+    let stroke = (1.85 * scale).max(1.5);
+    let dot_r = (0.95 * scale).max(0.9);
+
+    // 1. 右上角实线平滑 1/4 圆弧及短切线
+    let acx = x1 - arc_r;
+    let acy = y0 + arc_r;
+    surface.draw_line_aa(acx - 2.4 * scale, y0, acx, y0, stroke, color);
+    surface.draw_line_aa(x1, acy, x1, acy + 2.4 * scale, stroke, color);
+    let segs = 10;
+    for i in 0..segs {
+        let a0 =
+            -std::f32::consts::FRAC_PI_2 + (i as f32 / segs as f32) * std::f32::consts::FRAC_PI_2;
+        let a1 = -std::f32::consts::FRAC_PI_2
+            + ((i + 1) as f32 / segs as f32) * std::f32::consts::FRAC_PI_2;
+        surface.draw_line_aa(
+            acx + arc_r * a0.cos(),
+            acy + arc_r * a0.sin(),
+            acx + arc_r * a1.cos(),
+            acy + arc_r * a1.sin(),
+            stroke,
+            color,
+        );
+    }
+
+    // 2. 其余三边均匀圆点，突出右上角圆弧变化
+    let step = (y1 - y0) / 4.0;
+    for i in 0..=4 {
+        surface.fill_circle(x0, y0 + step * i as f32, dot_r, color);
+    }
+    for i in 1..=4 {
+        surface.fill_circle(x0 + step * i as f32, y1, dot_r, color);
+    }
+    surface.fill_circle(x0 + 2.6 * scale, y0, dot_r, color);
+    surface.fill_circle(x1, y1 - 2.6 * scale, dot_r, color);
+}
+
+/// 在二级样式弹窗顶部或底部绘制指向触发按钮的细边框小三角箭头。
+fn draw_popover_caret(
+    surface: &mut Surface<'_>,
+    pop: PhysicalRect,
+    anchor_x: f32,
+    point_up: bool,
+    scale: f32,
+) {
+    let tip_h = (5.5 * scale).round().max(4.0) as i32;
+    let half_w = 5.5 * scale;
+    let cx = anchor_x.clamp(
+        pop.x as f32 + 14.0 * scale,
+        (pop.right() as f32 - 14.0 * scale).max(pop.x as f32 + 14.0 * scale),
+    );
+    let base_y = if point_up { pop.y } else { pop.bottom() - 1 };
+    let dir = if point_up { -1 } else { 1 };
+
+    // 逐行填充三角内部（并覆盖底边 1px 边框以消除接缝）
+    for step in 0..=tip_h {
+        let frac = 1.0 - (step as f32 / tip_h as f32);
+        let span = (half_w * frac).round() as i32;
+        let y = base_y + dir * step;
+        surface.fill_rect(
+            cx.round() as i32 - span,
+            y,
+            (span * 2 + 1).max(1),
+            1,
+            TOOLBAR_BG,
+        );
+    }
+    let tip_y = (base_y + dir * tip_h) as f32;
+    surface.draw_line_aa(cx - half_w, base_y as f32, cx, tip_y, 1.0, TOOLBAR_BORDER);
+    surface.draw_line_aa(cx + half_w, base_y as f32, cx, tip_y, 1.0, TOOLBAR_BORDER);
+}
+
+/// 绘制活动图形的 8 点蓝色方框缩放控点，以及矩形右上角内侧的画布圆角直接拖拽控点。
+fn draw_active_shape_handles(
+    surface: &mut Surface<'_>,
+    session: &CaptureSession,
+    mb: PhysicalRect,
+    scale: f32,
+    texts: &mut Vec<TextRun>,
+) {
+    let Some((kind, rect, corner_radius)) = session.canvas.active_shape() else {
+        return;
+    };
+    if rect.intersect(&mb).is_none() {
+        return;
+    }
+
+    let handle_sz = (7.2 * scale).round().max(6.0) as i32;
+    let half = handle_sz / 2;
+    let fill = Rgba::new(0xE8, 0xEC, 0xF3, 0xFF);
+    let stroke = (1.3 * scale).max(1.2);
+    for handle in ResizeHandle::ALL {
+        let hp = handle.position_on(rect);
+        let hr = PhysicalRect::new(
+            hp.x - mb.x - half,
+            hp.y - mb.y - half,
+            handle_sz as u32,
+            handle_sz as u32,
+        );
+        surface.fill_rect(hr.x, hr.y, handle_sz, handle_sz, fill);
+        surface.stroke_rounded_rect(hr, 1.0, stroke, ACCENT);
+    }
+
+    if kind == ShapeKind::Rect {
+        if let Some(cp) = session.active_shape_corner_handle() {
+            let lx = (cp.x - mb.x) as f32;
+            let ly = (cp.y - mb.y) as f32;
+            let dragging = session.drag == DragMode::AdjustingCornerRadius;
+            let hovering = dragging
+                || session.hit_active_shape(session.cursor) == Some(ShapeHit::CornerRadius);
+
+            if hovering {
+                let right_x = (rect.right() - mb.x) as f32;
+                surface.draw_line_aa(lx, ly, right_x, ly, (1.2 * scale).max(1.0), ACCENT_SOFT);
+                surface.fill_circle(lx, ly, 8.2 * scale, ACCENT_SOFT);
+            }
+
+            let knob_r = 4.8 * scale;
+            surface.fill_circle(lx, ly, knob_r, WHITE);
+            surface.stroke_circle(lx, ly, knob_r, (1.6 * scale).max(1.4), ACCENT);
+            surface.fill_circle(lx, ly, 1.7 * scale, ACCENT);
+
+            if dragging {
+                let max_r = (rect.width.min(rect.height) / 2).min(200);
+                let cur_r = corner_radius.round() as u32;
+                let badge = if cur_r >= max_r && max_r > 0 {
+                    format!("圆角 {cur_r}px · 最大")
+                } else {
+                    format!("圆角 {cur_r}px")
+                };
+                let bw = (estimate_ui_text_width(&badge, scale).ceil() as i32
+                    + (16.0 * scale).round() as i32)
+                    .max((72.0 * scale).round() as i32);
+                let bh = (24.0 * scale).round() as i32;
+                let bx = (lx.round() as i32 - bw / 2).clamp(8, (mb.width as i32 - bw - 8).max(8));
+                let by = (ly.round() as i32 - bh - (12.0 * scale).round() as i32).max(8);
+                let br = PhysicalRect::new(bx, by, bw as u32, bh as u32);
+                surface.draw_soft_shadow(br, 6.0 * scale, (2.0 * scale).round() as i32);
+                surface.fill_rounded_rect(br, 6.0 * scale, GLASS_BG);
+                surface.stroke_rounded_rect(br, 6.0 * scale, 1.0, GLASS_BORDER);
+                texts.push(TextRun {
+                    x: br.x,
+                    y: br.y,
+                    width: bw,
+                    height: bh,
+                    text: badge,
+                    style: TextStyle::UiCaption,
+                    align: TextAlign::Center,
+                    color: TEXT_PRIMARY,
+                });
+            }
         }
     }
 }
@@ -1717,23 +1947,213 @@ fn draw_region_frame(
     }
 }
 
-fn draw_magnifier(
+fn estimate_ui_text_width(text: &str, scale: f32) -> f32 {
+    let base: f32 = text
+        .chars()
+        .map(|ch| {
+            if ch == ' ' {
+                4.2
+            } else if ch.is_ascii() {
+                8.0
+            } else {
+                13.6
+            }
+        })
+        .sum();
+    base * scale
+}
+
+fn expand_rect(r: PhysicalRect, pad: i32) -> PhysicalRect {
+    PhysicalRect::new(
+        r.x - pad,
+        r.y - pad,
+        (r.width as i32 + pad * 2).max(0) as u32,
+        (r.height as i32 + pad * 2).max(0) as u32,
+    )
+}
+
+/// 计算全局快捷键提示卡的避让位置：默认贴左下角，光标或选区靠近时自动移至左上角（再到右侧）。
+fn compute_shortcut_guide_rect(
+    mon_w: i32,
+    mon_h: i32,
+    cursor_local: PhysicalPoint,
+    avoid_rects: &[PhysicalRect],
+    panel_w: i32,
+    panel_h: i32,
+    scale: f32,
+) -> Option<PhysicalRect> {
+    let margin = (18.0 * scale).round() as i32;
+    if panel_w + margin * 2 > mon_w || panel_h + margin * 2 > mon_h {
+        return None;
+    }
+
+    let cursor_pad = (28.0 * scale).round() as i32;
+    let rect_pad = (10.0 * scale).round() as i32;
+    let pw = panel_w as u32;
+    let ph = panel_h as u32;
+
+    let candidates = [
+        // 1. 默认左下角
+        PhysicalRect::new(margin, mon_h - margin - panel_h, pw, ph),
+        // 2. 光标/选区靠近左下角时自动上移至左上角
+        PhysicalRect::new(margin, margin, pw, ph),
+        // 3. 左侧均被遮挡时依次回退至右下角、右上角
+        PhysicalRect::new(mon_w - margin - panel_w, mon_h - margin - panel_h, pw, ph),
+        PhysicalRect::new(mon_w - margin - panel_w, margin, pw, ph),
+    ];
+
+    candidates.into_iter().find(|&cand| {
+        let cursor_zone = expand_rect(cand, cursor_pad);
+        if cursor_zone.contains(cursor_local) {
+            return false;
+        }
+        let rect_zone = expand_rect(cand, rect_pad);
+        avoid_rects.iter().all(|r| rect_zone.intersect(r).is_none())
+    })
+}
+
+fn draw_shortcut_guide(
     surface: &mut Surface<'_>,
     session: &CaptureSession,
     mb: PhysicalRect,
     scale: f32,
+    magnifier_rect: Option<PhysicalRect>,
     texts: &mut Vec<TextRun>,
 ) {
-    const GRID: i32 = 11;
-    const HALF_GRID: i32 = GRID / 2;
+    let tab_desc = if session.snap_window_only {
+        "切换检测窗口或元素（仅窗口）"
+    } else {
+        "切换检测窗口或元素"
+    };
+    let rows: [(&str, &str); 10] = [
+        ("W / A / S / D", "移动鼠标光标"),
+        ("鼠标滚轮", "选择上层或下层 UI 元素"),
+        ("Tab", tab_desc),
+        ("Shift / C", "切换色值格式 / 复制色值"),
+        ("方向键", "微调选区（Shift 调大小）"),
+        ("Ctrl+A", "全屏选中"),
+        ("L / G", "长截图 / 录制视频"),
+        ("T", "识别翻译区域文字"),
+        ("Ctrl+T", "贴图"),
+        ("Esc / 右键", "取消选区或退出"),
+    ];
 
+    let pad_x = (16.0 * scale).round() as i32;
+    let pad_y = (14.0 * scale).round() as i32;
+    let row_h = (25.0 * scale).round() as i32;
+    let row_gap = (8.0 * scale).round() as i32;
+    let pill_h = (23.0 * scale).round() as i32;
+    let pill_pad_x = (9.0 * scale).round() as i32;
+    let pill_min_w = (26.0 * scale).round() as i32;
+    let pill_radius = 6.0 * scale;
+    let col_gap = (12.0 * scale).round() as i32;
+
+    let mut pill_widths = [0i32; 10];
+    let mut key_col_w = 0i32;
+    let mut desc_col_w = 0i32;
+    for (i, &(key, desc)) in rows.iter().enumerate() {
+        let kw =
+            (estimate_ui_text_width(key, scale).ceil() as i32 + pill_pad_x * 2).max(pill_min_w);
+        let dw = estimate_ui_text_width(desc, scale).ceil() as i32 + (4.0 * scale).round() as i32;
+        pill_widths[i] = kw;
+        key_col_w = key_col_w.max(kw);
+        desc_col_w = desc_col_w.max(dw);
+    }
+
+    let panel_w = pad_x * 2 + key_col_w + col_gap + desc_col_w;
+    let panel_h = pad_y * 2 + rows.len() as i32 * row_h + (rows.len() as i32 - 1) * row_gap;
+
+    let mut avoid = Vec::with_capacity(3);
+    if let Some(sel) = session.selection.and_then(|s| s.intersect(&mb)) {
+        avoid.push(PhysicalRect::new(
+            sel.x - mb.x,
+            sel.y - mb.y,
+            sel.width,
+            sel.height,
+        ));
+    }
+    if let Some(bar) = session
+        .toolbar_layout()
+        .and_then(|l| l.bar_rect.intersect(&mb))
+    {
+        avoid.push(PhysicalRect::new(
+            bar.x - mb.x,
+            bar.y - mb.y,
+            bar.width,
+            bar.height,
+        ));
+    }
+    if let Some(mag) = magnifier_rect {
+        avoid.push(mag);
+    }
+
+    let cursor_local = PhysicalPoint::new(session.cursor.x - mb.x, session.cursor.y - mb.y);
+    let Some(panel_rect) = compute_shortcut_guide_rect(
+        mb.width as i32,
+        mb.height as i32,
+        cursor_local,
+        &avoid,
+        panel_w,
+        panel_h,
+        scale,
+    ) else {
+        return;
+    };
+
+    let radius = 12.0 * scale;
+    let card_bg = Rgba::new(0x0E, 0x10, 0x14, 0xE6);
+    let keycap_bg = Rgba::new(0xF6, 0xF7, 0xF9, 0xFF);
+
+    surface.draw_soft_shadow(panel_rect, radius, (4.0 * scale).round() as i32);
+    surface.fill_rounded_rect(panel_rect, radius, card_bg);
+    surface.stroke_rounded_rect(panel_rect, radius, 1.0, GLASS_BORDER);
+
+    let key_col_right = panel_rect.x + pad_x + key_col_w;
+    let desc_x = key_col_right + col_gap;
+    let mut y = panel_rect.y + pad_y;
+
+    for (i, &(key, desc)) in rows.iter().enumerate() {
+        let kw = pill_widths[i];
+        let pill_rect = PhysicalRect::new(
+            key_col_right - kw,
+            y + (row_h - pill_h) / 2,
+            kw as u32,
+            pill_h as u32,
+        );
+        surface.fill_rounded_rect(pill_rect, pill_radius, keycap_bg);
+
+        texts.push(TextRun {
+            x: pill_rect.x,
+            y: pill_rect.y,
+            width: kw,
+            height: pill_h,
+            text: key.into(),
+            style: TextStyle::UiSemibold,
+            align: TextAlign::Center,
+            color: TOOLBAR_ICON,
+        });
+        texts.push(TextRun {
+            x: desc_x,
+            y,
+            width: desc_col_w,
+            height: row_h,
+            text: desc.into(),
+            style: TextStyle::UiSemibold,
+            align: TextAlign::Left,
+            color: TEXT_PRIMARY,
+        });
+        y += row_h + row_gap;
+    }
+}
+
+fn magnifier_panel_rect(session: &CaptureSession, mb: PhysicalRect, scale: f32) -> PhysicalRect {
+    const GRID: i32 = 11;
     let pad = (10.0 * scale).round() as i32;
     let cell = (13.0 * scale).round() as i32;
     let loupe_size = GRID * cell;
     let panel_w = (loupe_size + pad * 2).max((196.0 * scale).round() as i32);
     let info_h = (76.0 * scale).round() as i32;
     let panel_h = pad + loupe_size + info_h;
-    let radius = 10.0 * scale;
 
     let cx = session.cursor.x - mb.x;
     let cy = session.cursor.y - mb.y;
@@ -1749,8 +2169,28 @@ fn draw_magnifier(
     } else {
         (cy - offset - panel_h).max(8)
     };
+    PhysicalRect::new(px, py, panel_w as u32, panel_h as u32)
+}
 
-    let panel_rect = PhysicalRect::new(px, py, panel_w as u32, panel_h as u32);
+fn draw_magnifier(
+    surface: &mut Surface<'_>,
+    session: &CaptureSession,
+    _mb: PhysicalRect,
+    panel_rect: PhysicalRect,
+    scale: f32,
+    texts: &mut Vec<TextRun>,
+) {
+    const GRID: i32 = 11;
+    const HALF_GRID: i32 = GRID / 2;
+
+    let pad = (10.0 * scale).round() as i32;
+    let cell = (13.0 * scale).round() as i32;
+    let loupe_size = GRID * cell;
+    let panel_w = panel_rect.width as i32;
+    let px = panel_rect.x;
+    let py = panel_rect.y;
+    let radius = 10.0 * scale;
+
     surface.draw_soft_shadow(panel_rect, radius, (4.0 * scale).round() as i32);
     surface.fill_rounded_rect(panel_rect, radius, GLASS_BG);
 
@@ -1862,4 +2302,43 @@ fn draw_magnifier(
         align: TextAlign::Center,
         color: TEXT_HINT,
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shortcut_guide_defaults_bottom_left_and_dodges_upward() {
+        let pw = 320;
+        let ph = 340;
+        // 鼠标在屏幕中央时默认位于左下角
+        let default_rc =
+            compute_shortcut_guide_rect(1920, 1080, PhysicalPoint::new(960, 540), &[], pw, ph, 1.0)
+                .unwrap();
+        assert_eq!(default_rc.x, 18);
+        assert_eq!(default_rc.y, 1080 - 18 - ph);
+
+        // 鼠标靠近/进入左下角区域时自动移至左上角
+        let dodged_up =
+            compute_shortcut_guide_rect(1920, 1080, PhysicalPoint::new(120, 900), &[], pw, ph, 1.0)
+                .unwrap();
+        assert_eq!(dodged_up.x, 18);
+        assert_eq!(dodged_up.y, 18);
+
+        // 左侧上下均被选区占据时自动避让至右下角
+        let left_half = PhysicalRect::new(0, 0, 500, 1080);
+        let dodged_right = compute_shortcut_guide_rect(
+            1920,
+            1080,
+            PhysicalPoint::new(400, 400),
+            &[left_half],
+            pw,
+            ph,
+            1.0,
+        )
+        .unwrap();
+        assert_eq!(dodged_right.x, 1920 - 18 - pw);
+        assert_eq!(dodged_right.y, 1080 - 18 - ph);
+    }
 }

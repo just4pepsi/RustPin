@@ -396,12 +396,65 @@ impl AnnotationCanvas {
     }
 
     pub fn set_corner_radius(&mut self, value: u32) {
-        let next = value.min(50);
+        let next = value.min(200);
         self.shape_corner_radius = next;
         if let Some(Annotation::Shape { corner_radius, .. }) =
             self.last_drawn_index.and_then(|i| self.items.get_mut(i))
         {
             *corner_radius = next as f32;
+        }
+    }
+
+    /// 将圆角调整为当前矩形的最大胶囊半径（无活动矩形时取 100）。
+    pub fn set_corner_radius_full(&mut self) {
+        let full = self
+            .active_shape()
+            .filter(|(kind, _, _)| *kind == ShapeKind::Rect)
+            .map(|(_, rect, _)| (rect.width.min(rect.height) / 2).clamp(1, 200))
+            .unwrap_or(100);
+        self.set_corner_radius(full);
+    }
+
+    /// 滚轮平滑调整圆角半径，并同步更新刚刚绘制的矩形。
+    pub fn adjust_corner_radius(&mut self, delta: i32) -> bool {
+        let cur = self.shape_corner_radius as i32;
+        let step = if cur < 16 {
+            2
+        } else if cur < 48 {
+            4
+        } else {
+            6
+        };
+        let next = (cur + delta * step).clamp(0, 100) as u32;
+        let changed = next != self.shape_corner_radius;
+        if changed {
+            self.set_corner_radius(next);
+        }
+        changed
+    }
+
+    /// 返回当前工具为图形且刚刚绘制的活动图形（用于叠加 8 点缩放控点与画布内圆角拖拽控点）。
+    pub fn active_shape(&self) -> Option<(ShapeKind, PhysicalRect, f32)> {
+        if self.active_tool != Some(ToolKind::Shape) || self.draft.is_some() {
+            return None;
+        }
+        match self.last_drawn_index.and_then(|i| self.items.get(i)) {
+            Some(Annotation::Shape {
+                kind,
+                rect,
+                corner_radius,
+                ..
+            }) => Some((*kind, *rect, *corner_radius)),
+            _ => None,
+        }
+    }
+
+    /// 更新当前活动图形的外接矩形（供画布拖拽移动或 8 点控点缩放）。
+    pub fn update_active_shape_rect(&mut self, next_rect: PhysicalRect) {
+        if let Some(Annotation::Shape { rect, .. }) =
+            self.last_drawn_index.and_then(|i| self.items.get_mut(i))
+        {
+            *rect = next_rect;
         }
     }
 
@@ -1177,6 +1230,18 @@ fn draw_shape_rect(
         return;
     }
 
+    if r > 0.5 {
+        // 虚线/点线圆角矩形：按圆角周界折线连续传递虚线相位，保证拐角过渡平滑。
+        let pts = rounded_rect_outline_points(rect, r);
+        let mut phase = 0.0;
+        for pair in pts.windows(2) {
+            phase = draw_styled_segment(
+                pair[0], pair[1], color, thickness, style, phase, bgra, width, height, origin, clip,
+            );
+        }
+        return;
+    }
+
     let tl = PhysicalPoint::new(rect.x, rect.y);
     let tr = PhysicalPoint::new(rect.right(), rect.y);
     let br = PhysicalPoint::new(rect.right(), rect.bottom());
@@ -1193,6 +1258,45 @@ fn draw_shape_rect(
     let _ = draw_styled_segment(
         bl, tl, color, thickness, style, p, bgra, width, height, origin, clip,
     );
+}
+
+fn rounded_rect_outline_points(rect: PhysicalRect, r: f32) -> Vec<PhysicalPoint> {
+    let x0 = rect.x as f32;
+    let y0 = rect.y as f32;
+    let x1 = rect.right() as f32;
+    let y1 = rect.bottom() as f32;
+    let steps = ((r * 0.5).ceil() as usize).clamp(6, 24);
+    let corners = [
+        (x1 - r, y0 + r, -std::f32::consts::FRAC_PI_2, 0.0),
+        (x1 - r, y1 - r, 0.0, std::f32::consts::FRAC_PI_2),
+        (
+            x0 + r,
+            y1 - r,
+            std::f32::consts::FRAC_PI_2,
+            std::f32::consts::PI,
+        ),
+        (
+            x0 + r,
+            y0 + r,
+            std::f32::consts::PI,
+            std::f32::consts::PI * 1.5,
+        ),
+    ];
+
+    let mut pts = Vec::with_capacity(steps * 4 + 5);
+    for (cx, cy, a0, a1) in corners {
+        for i in 0..=steps {
+            let a = a0 + (a1 - a0) * (i as f32 / steps as f32);
+            pts.push(PhysicalPoint::new(
+                (cx + r * a.cos()).round() as i32,
+                (cy + r * a.sin()).round() as i32,
+            ));
+        }
+    }
+    if let Some(&first) = pts.first() {
+        pts.push(first);
+    }
+    pts
 }
 
 #[allow(clippy::too_many_arguments)]

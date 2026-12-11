@@ -1,26 +1,32 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod canvas;
+mod config;
 mod floating_ui;
+mod history;
+mod history_ui;
 mod overlay;
 mod pin;
 mod record_ui;
 mod render;
 mod session;
+mod settings_ui;
 mod stitch_ui;
 mod text;
 mod theme;
 mod translate_ui;
 
 use std::cell::RefCell;
-use std::time::Instant;
+use std::path::PathBuf;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use rustpin_capture::capture_desktop;
+use rustpin_core::CapturedFrame;
 use rustpin_platform::{
     enable_per_monitor_v2, enumerate_monitors, enumerate_visible_windows, save_png_with_dialog,
     write_image_to_clipboard, write_text_to_clipboard, HotKeyRegistration, PlatformError,
-    SingleInstance, TrayIcon, CMD_CAPTURE, CMD_EXIT, CMD_PIN_CLIPBOARD, CMD_RESTORE_PIN,
-    CMD_UNTHRU_PINS, HOTKEY_CAPTURE_ID, HOTKEY_PIN_ID, WM_TRAY_ICON,
+    SingleInstance, TrayIcon, CMD_CAPTURE, CMD_EXIT, CMD_HISTORY, CMD_PIN_CLIPBOARD,
+    CMD_RESTORE_PIN, CMD_SETTINGS, CMD_UNTHRU_PINS, HOTKEY_CAPTURE_ID, HOTKEY_PIN_ID, WM_TRAY_ICON,
 };
 use tracing::{error, info, warn};
 use tracing_subscriber::EnvFilter;
@@ -34,6 +40,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WS_EX_TOOLWINDOW, WS_POPUP,
 };
 
+use crate::config::AppConfig;
+use crate::history::HistoryStore;
 use crate::overlay::{ActiveOverlay, WM_CAPTURE_DONE};
 use crate::session::CaptureOutcome;
 
@@ -42,9 +50,36 @@ struct AppController {
     hotkey_label: &'static str,
     pin_hotkey_label: Option<&'static str>,
     overlay: Option<ActiveOverlay>,
+    config: AppConfig,
+    history: HistoryStore,
 }
 
 impl AppController {
+    fn archive_capture(&mut self, frame: &CapturedFrame, kind: &str, auto_save: bool) {
+        if let Err(err) = self
+            .history
+            .record_frame(frame, kind, self.config.history_limit)
+        {
+            error!("failed to record capture history: {err}");
+        }
+        if auto_save && self.config.auto_save {
+            let dir = PathBuf::from(&self.config.save_dir);
+            if std::fs::create_dir_all(&dir).is_ok() {
+                let ts = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                let path = dir.join(format!("{}_{ts}.png", self.config.file_prefix));
+                if let Ok(bytes) = frame.encode_png() {
+                    if let Err(err) = std::fs::write(&path, bytes) {
+                        error!("auto-save PNG failed: {err}");
+                    } else {
+                        info!(path = %path.display(), "auto-saved screenshot");
+                    }
+                }
+            }
+        }
+    }
     fn start_capture(&mut self) {
         if self.overlay.is_some() {
             return;
@@ -73,7 +108,14 @@ impl AppController {
         };
         let snap_rects = enumerate_visible_windows(snapshot.bounds);
 
-        match ActiveOverlay::start(self.hwnd, monitors, snapshot, snap_rects) {
+        match ActiveOverlay::start(
+            self.hwnd,
+            monitors,
+            snapshot,
+            snap_rects,
+            self.config.show_shortcut_guide,
+            self.config.default_window_snap,
+        ) {
             Ok(overlay) => {
                 self.overlay = Some(overlay);
                 info!(
@@ -105,6 +147,7 @@ impl AppController {
                 let Some(cropped) = snapshot.crop_global(rect) else {
                     return;
                 };
+                self.archive_capture(&cropped, "复制", true);
                 match write_image_to_clipboard(&cropped) {
                     Ok(()) => info!(
                         width = cropped.width(),
@@ -118,6 +161,7 @@ impl AppController {
                 let Some(cropped) = snapshot.crop_global(rect) else {
                     return;
                 };
+                self.archive_capture(&cropped, "保存", false);
                 match save_png_with_dialog(self.hwnd, &cropped) {
                     Ok(Some(path)) => info!(path = %path.display(), "saved screenshot"),
                     Ok(None) => info!("save dialog dismissed"),
@@ -128,6 +172,7 @@ impl AppController {
                 let Some(cropped) = snapshot.crop_global(rect) else {
                     return;
                 };
+                self.archive_capture(&cropped, "贴图", true);
                 match pin::spawn_pin_window(cropped) {
                     Ok(()) => info!("pinned screenshot to desktop"),
                     Err(err) => error!("failed to spawn pin window: {err}"),
@@ -137,7 +182,8 @@ impl AppController {
                 let Some(cropped) = snapshot.crop_global(rect) else {
                     return;
                 };
-                match translate_ui::spawn_translate_window(cropped) {
+                let ocr_cfg = self.config.to_ocr_config();
+                match translate_ui::spawn_translate_window(cropped, ocr_cfg) {
                     Ok(()) => info!("opened screenshot translation window"),
                     Err(err) => error!("failed to open translation window: {err}"),
                 }
@@ -224,6 +270,8 @@ fn run_app() -> Result<(), PlatformError> {
         hotkey_label: hotkey.label(),
         pin_hotkey_label: pin_label,
         overlay: None,
+        config: AppConfig::load(),
+        history: HistoryStore::open_default(),
     }));
     let controller_ptr = Box::into_raw(controller);
     unsafe {
@@ -301,6 +349,21 @@ unsafe extern "system" fn controller_wnd_proc(
                     }
                 }
                 CMD_UNTHRU_PINS => crate::pin::disable_all_click_through(),
+                CMD_HISTORY => {
+                    if let Err(err) = history_ui::open_history_window() {
+                        error!("failed to open history window: {err}");
+                    }
+                }
+                CMD_SETTINGS => {
+                    let current = controller.borrow().config.clone();
+                    let ctrl_addr = ptr as usize;
+                    if let Err(err) = settings_ui::open_settings_window(&current, move |next| {
+                        let c = &*(ctrl_addr as *const RefCell<AppController>);
+                        c.borrow_mut().config = next;
+                    }) {
+                        error!("failed to open settings window: {err}");
+                    }
+                }
                 CMD_EXIT => PostQuitMessage(0),
                 _ => {}
             }
