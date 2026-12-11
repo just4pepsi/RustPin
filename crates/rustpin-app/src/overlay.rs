@@ -8,11 +8,11 @@ use std::sync::{Arc, Mutex, Once};
 use rustpin_core::{CapturedFrame, MonitorInfo, PhysicalPoint, PhysicalRect};
 use rustpin_platform::{collect_window_elements, SnapWindow};
 use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, EndPaint,
-    InvalidateRect, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP,
-    HDC, HGDIOBJ, PAINTSTRUCT, SRCCOPY,
+    GetUpdateRect, InvalidateRect, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
+    DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ, PAINTSTRUCT, SRCCOPY,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::Ime::{
@@ -35,7 +35,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use crate::canvas::ToolKind;
 
-use crate::render::{render_monitor, MonitorCache};
+use crate::render::{render_monitor_incremental, MonitorCache, MonitorRenderState};
 use crate::session::{
     CaptureOutcome, CaptureSession, HitTarget, ResizeHandle, ShapeHit, StyleAction, StylePopover,
 };
@@ -112,6 +112,9 @@ struct SharedState {
     controller: HWND,
     session: CaptureSession,
     windows: Vec<HWND>,
+    self_invalidated: Vec<bool>,
+    force_full_blit: Vec<bool>,
+    render_epoch: u64,
     outcome: Option<CaptureOutcome>,
     snap_cancel: Arc<AtomicBool>,
     pending_elements: Arc<Mutex<Option<Vec<Vec<PhysicalRect>>>>>,
@@ -127,11 +130,20 @@ impl SharedState {
         }
     }
 
-    fn invalidate_all(&self) {
-        // 仅标记脏区异步重绘，避免高频鼠标移动期间同步触发 WM_PAINT 造成 RefCell 重入与多余渲染。
-        for &hwnd in &self.windows {
-            unsafe {
-                let _ = InvalidateRect(hwnd, None, false);
+    fn invalidate_all(&mut self) {
+        // 仅标记脏区异步重绘，避免高频鼠标移动期间同步触发 WM_PAINT 造成 RefCell 重入与多余渲染；
+        // 同一帧合并多次事件时跳过重复 InvalidateRect，并在外部系统暴露脏区时回退全量 BitBlt。
+        self.render_epoch = self.render_epoch.wrapping_add(1);
+        for (i, &hwnd) in self.windows.iter().enumerate() {
+            if !self.self_invalidated[i] {
+                unsafe {
+                    let mut existing = RECT::default();
+                    if GetUpdateRect(hwnd, Some(&mut existing), false).as_bool() {
+                        self.force_full_blit[i] = true;
+                    }
+                    let _ = InvalidateRect(hwnd, None, false);
+                }
+                self.self_invalidated[i] = true;
             }
         }
     }
@@ -143,6 +155,9 @@ struct WindowCtx {
     backbuffer: BackBuffer,
     cache: MonitorCache,
     fonts: FontSet,
+    render_state: MonitorRenderState,
+    last_rendered_epoch: u64,
+    presented_once: bool,
 }
 
 struct OverlayInner {
@@ -222,6 +237,9 @@ impl ActiveOverlay {
             controller,
             session,
             windows: Vec::with_capacity(monitors.len()),
+            self_invalidated: vec![false; monitors.len()],
+            force_full_blit: vec![false; monitors.len()],
+            render_epoch: 0,
             outcome: None,
             snap_cancel: Arc::clone(&snap_cancel),
             pending_elements: Arc::clone(&pending_elements),
@@ -233,19 +251,24 @@ impl ActiveOverlay {
             let mut backbuffer = BackBuffer::new(b.width as i32, b.height as i32)?;
             let cache = MonitorCache::build(&shared.borrow().session.snapshot, monitor);
             let fonts = FontSet::new(monitor.scale_factor().clamp(1.0, 3.0));
-            let runs = render_monitor(
+            let mut render_state = MonitorRenderState::default();
+            let output = render_monitor_incremental(
                 &shared.borrow().session,
                 monitor,
                 &cache,
                 backbuffer.pixels_mut(),
+                &mut render_state,
             );
-            fonts.draw_runs(backbuffer.mem_dc, &runs);
+            fonts.draw_runs(backbuffer.mem_dc, &output.texts);
             ctx_vec.push(WindowCtx {
                 monitor_index: idx,
                 shared: Rc::clone(&shared),
                 backbuffer,
                 cache,
                 fonts,
+                render_state,
+                last_rendered_epoch: 0,
+                presented_once: false,
             });
         }
         let mut ctxs = ctx_vec.into_boxed_slice();
@@ -410,31 +433,72 @@ unsafe extern "system" fn overlay_wnd_proc(
             LRESULT(0)
         }
         WM_PAINT => {
-            {
-                let shared = ctx.shared.borrow();
-                let monitor = &shared.session.monitors[ctx.monitor_index];
-                let runs = render_monitor(
-                    &shared.session,
-                    monitor,
-                    &ctx.cache,
-                    ctx.backbuffer.pixels_mut(),
-                );
-                ctx.fonts.draw_runs(ctx.backbuffer.mem_dc, &runs);
-            }
+            let (was_self, force_full, dirty_rects, full_redraw) = {
+                let mut shared = ctx.shared.borrow_mut();
+                let idx = ctx.monitor_index;
+                let was_self = shared.self_invalidated.get(idx).copied().unwrap_or(false);
+                let force_full = shared.force_full_blit.get(idx).copied().unwrap_or(false);
+                if let Some(slot) = shared.self_invalidated.get_mut(idx) {
+                    *slot = false;
+                }
+                if let Some(slot) = shared.force_full_blit.get_mut(idx) {
+                    *slot = false;
+                }
+                let epoch = shared.render_epoch;
+                if ctx.last_rendered_epoch != epoch {
+                    let monitor = &shared.session.monitors[idx];
+                    let output = render_monitor_incremental(
+                        &shared.session,
+                        monitor,
+                        &ctx.cache,
+                        ctx.backbuffer.pixels_mut(),
+                        &mut ctx.render_state,
+                    );
+                    ctx.fonts.draw_runs(ctx.backbuffer.mem_dc, &output.texts);
+                    ctx.last_rendered_epoch = epoch;
+                    (was_self, force_full, output.dirty_rects, output.full_redraw)
+                } else {
+                    (was_self, force_full, Vec::new(), false)
+                }
+            };
+
             let mut ps = PAINTSTRUCT::default();
             let hdc = BeginPaint(hwnd, &mut ps);
-            let _ = BitBlt(
-                hdc,
-                0,
-                0,
-                ctx.backbuffer.width,
-                ctx.backbuffer.height,
-                ctx.backbuffer.mem_dc,
-                0,
-                0,
-                SRCCOPY,
-            );
+            if !ctx.presented_once || !was_self || force_full || full_redraw {
+                let x = ps.rcPaint.left.clamp(0, ctx.backbuffer.width);
+                let y = ps.rcPaint.top.clamp(0, ctx.backbuffer.height);
+                let r = ps.rcPaint.right.clamp(x, ctx.backbuffer.width);
+                let b = ps.rcPaint.bottom.clamp(y, ctx.backbuffer.height);
+                if r > x && b > y {
+                    let _ = BitBlt(
+                        hdc,
+                        x,
+                        y,
+                        r - x,
+                        b - y,
+                        ctx.backbuffer.mem_dc,
+                        x,
+                        y,
+                        SRCCOPY,
+                    );
+                }
+            } else {
+                for rect in &dirty_rects {
+                    let _ = BitBlt(
+                        hdc,
+                        rect.x,
+                        rect.y,
+                        rect.width as i32,
+                        rect.height as i32,
+                        ctx.backbuffer.mem_dc,
+                        rect.x,
+                        rect.y,
+                        SRCCOPY,
+                    );
+                }
+            }
             let _ = EndPaint(hwnd, &ps);
+            ctx.presented_once = true;
             LRESULT(0)
         }
         WM_SETCURSOR => {
@@ -497,6 +561,9 @@ unsafe extern "system" fn overlay_wnd_proc(
         WM_MOUSEMOVE => {
             let pt = lparam_to_global(ctx, lparam);
             let mut shared = ctx.shared.borrow_mut();
+            if pt == shared.session.cursor {
+                return LRESULT(0);
+            }
             shared.session.on_mouse_move(pt);
             shared.invalidate_all();
             LRESULT(0)

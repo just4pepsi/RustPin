@@ -8,7 +8,7 @@ use windows::Win32::Graphics::Gdi::{
     FW_SEMIBOLD, HDC, HFONT, OUT_DEFAULT_PRECIS, TRANSPARENT,
 };
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TextStyle {
     UiTitle,
     UiBody,
@@ -108,26 +108,40 @@ impl FontSet {
         }
         unsafe {
             let prev_bk = SetBkMode(hdc, TRANSPARENT);
+            let mut orig_font = None;
+            let mut current_style: Option<TextStyle> = None;
+            let mut current_color: Option<Rgba> = None;
+            let mut wide: Vec<u16> = Vec::with_capacity(64);
             for run in runs {
-                let font = match run.style {
-                    TextStyle::UiTitle => self.ui_title,
-                    TextStyle::UiBody => self.ui_body,
-                    TextStyle::UiBodySemibold => self.ui_body_semibold,
-                    TextStyle::UiSemibold => self.ui_semibold,
-                    TextStyle::UiValue => self.ui_value,
-                    TextStyle::UiCaption => self.ui_caption,
-                    TextStyle::MonoSemibold => self.mono_semibold,
-                    TextStyle::MonoRegular => self.mono_regular,
-                };
-                let prev_font = SelectObject(hdc, font);
-                let colorref = COLORREF(
-                    (run.color.r as u32)
-                        | ((run.color.g as u32) << 8)
-                        | ((run.color.b as u32) << 16),
-                );
-                SetTextColor(hdc, colorref);
+                if current_style != Some(run.style) {
+                    let font = match run.style {
+                        TextStyle::UiTitle => self.ui_title,
+                        TextStyle::UiBody => self.ui_body,
+                        TextStyle::UiBodySemibold => self.ui_body_semibold,
+                        TextStyle::UiSemibold => self.ui_semibold,
+                        TextStyle::UiValue => self.ui_value,
+                        TextStyle::UiCaption => self.ui_caption,
+                        TextStyle::MonoSemibold => self.mono_semibold,
+                        TextStyle::MonoRegular => self.mono_regular,
+                    };
+                    let prev = SelectObject(hdc, font);
+                    if orig_font.is_none() {
+                        orig_font = Some(prev);
+                    }
+                    current_style = Some(run.style);
+                }
+                if current_color != Some(run.color) {
+                    let colorref = COLORREF(
+                        (run.color.r as u32)
+                            | ((run.color.g as u32) << 8)
+                            | ((run.color.b as u32) << 16),
+                    );
+                    SetTextColor(hdc, colorref);
+                    current_color = Some(run.color);
+                }
 
-                let mut wide: Vec<u16> = run.text.encode_utf16().collect();
+                wide.clear();
+                wide.extend(run.text.encode_utf16());
                 let mut rect = RECT {
                     left: run.x,
                     top: run.y,
@@ -142,7 +156,9 @@ impl FontSet {
                     TextAlign::Center => DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP,
                 };
                 DrawTextW(hdc, &mut wide, &mut rect, flags);
-                SelectObject(hdc, prev_font);
+            }
+            if let Some(prev) = orig_font {
+                SelectObject(hdc, prev);
             }
             SetBkMode(hdc, BACKGROUND_MODE(prev_bk as u32));
         }

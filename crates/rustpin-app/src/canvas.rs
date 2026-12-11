@@ -1,3 +1,5 @@
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
 use std::mem::size_of;
 use std::ptr::null_mut;
 
@@ -933,6 +935,39 @@ impl AnnotationCanvas {
         }
     }
 
+    /// 当前画布是否存在任意需要渲染的已提交/草稿/编辑中标注。
+    pub fn has_renderables(&self) -> bool {
+        !self.items.is_empty()
+            || self.draft.is_some()
+            || self.editing_text.is_some()
+            || self.eraser_rect.is_some()
+    }
+
+    /// 计算当前可见标注内容的轻量指纹，供增量渲染器判断标注层是否发生变化。
+    pub fn render_fingerprint(&self) -> u64 {
+        let mut h = DefaultHasher::new();
+        self.items.len().hash(&mut h);
+        for item in &self.items {
+            hash_annotation(item, &mut h);
+        }
+        self.draft.is_some().hash(&mut h);
+        if let Some(d) = &self.draft {
+            hash_annotation(d, &mut h);
+        }
+        self.editing_text.is_some().hash(&mut h);
+        if let Some(e) = &self.editing_text {
+            (e.pos.x, e.pos.y, e.font_size, e.bold, e.italic, e.outline).hash(&mut h);
+            (e.color.r, e.color.g, e.color.b, e.color.a).hash(&mut h);
+            e.text.hash(&mut h);
+        }
+        if let Some(r) = self.eraser_rect {
+            (1u8, r.x, r.y, r.width, r.height).hash(&mut h);
+        } else {
+            0u8.hash(&mut h);
+        }
+        h.finish()
+    }
+
     /// 将全部已提交与正在绘制的标注渲染到目标 BGRA 像素缓冲区。
     pub fn render_onto(
         &self,
@@ -1033,6 +1068,99 @@ impl AnnotationCanvas {
         let w = frame.width() as usize;
         let h = frame.height() as usize;
         self.render_onto(&mut frame.bgra, w, h, origin, None);
+    }
+}
+
+fn hash_annotation(item: &Annotation, h: &mut DefaultHasher) {
+    match item {
+        Annotation::Shape {
+            kind,
+            rect,
+            color,
+            thickness,
+            line_style,
+            filled,
+            corner_radius,
+        } => {
+            0u8.hash(h);
+            (*kind as u8).hash(h);
+            (rect.x, rect.y, rect.width, rect.height).hash(h);
+            (color.r, color.g, color.b, color.a).hash(h);
+            thickness.to_bits().hash(h);
+            (*line_style as u8).hash(h);
+            filled.hash(h);
+            corner_radius.to_bits().hash(h);
+        }
+        Annotation::Arrow {
+            start,
+            end,
+            color,
+            thickness,
+            style,
+        } => {
+            1u8.hash(h);
+            (start.x, start.y, end.x, end.y).hash(h);
+            (color.r, color.g, color.b, color.a).hash(h);
+            thickness.to_bits().hash(h);
+            (*style as u8).hash(h);
+        }
+        Annotation::Pen {
+            points,
+            color,
+            thickness,
+            line_style,
+        } => {
+            2u8.hash(h);
+            points.len().hash(h);
+            for p in points {
+                (p.x, p.y).hash(h);
+            }
+            (color.r, color.g, color.b, color.a).hash(h);
+            thickness.to_bits().hash(h);
+            (*line_style as u8).hash(h);
+        }
+        Annotation::Text {
+            pos,
+            text,
+            color,
+            font_size,
+            bold,
+            italic,
+            outline,
+        } => {
+            3u8.hash(h);
+            (pos.x, pos.y, font_size, bold, italic, outline).hash(h);
+            (color.r, color.g, color.b, color.a).hash(h);
+            text.hash(h);
+        }
+        Annotation::Step {
+            center,
+            number,
+            format,
+            color,
+            size,
+        } => {
+            4u8.hash(h);
+            (center.x, center.y, number, *format as u8, size).hash(h);
+            (color.r, color.g, color.b, color.a).hash(h);
+        }
+        Annotation::Mosaic {
+            mode,
+            rect,
+            points,
+            brush_radius,
+            effect,
+            strength,
+        } => {
+            5u8.hash(h);
+            (*mode as u8, *effect as u8, strength).hash(h);
+            (rect.x, rect.y, rect.width, rect.height).hash(h);
+            brush_radius.to_bits().hash(h);
+            points.len().hash(h);
+            for p in points {
+                (p.x, p.y).hash(h);
+            }
+        }
     }
 }
 

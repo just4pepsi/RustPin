@@ -366,6 +366,25 @@ impl CaptureSession {
 
     /// 先按 Z 轴命中鼠标下最前方的顶层窗口，再按当前层级选取对应的 UI 元素或整窗区域。
     fn find_snap_rect(&self, pt: PhysicalPoint) -> Option<PhysicalRect> {
+        // 默认层级 0（鼠标移动高频路径）直接零分配扫描最小面积命中区域。
+        if self.snap_level == 0 {
+            let win = self.snap_windows.iter().find(|w| w.bounds.contains(pt))?;
+            if self.snap_window_only || win.elements.is_empty() {
+                return Some(win.bounds);
+            }
+            let mut best = win.bounds;
+            let mut best_area = (best.width as u64) * (best.height as u64);
+            for &r in &win.elements {
+                if r.contains(pt) {
+                    let area = (r.width as u64) * (r.height as u64);
+                    if area < best_area {
+                        best = r;
+                        best_area = area;
+                    }
+                }
+            }
+            return Some(best);
+        }
         let candidates = self.snap_candidates(pt);
         if candidates.is_empty() {
             return None;

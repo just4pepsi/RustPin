@@ -47,7 +47,7 @@ impl Vec2 {
 
     #[inline]
     fn len(self) -> f32 {
-        self.x.hypot(self.y)
+        (self.x * self.x + self.y * self.y).sqrt()
     }
 
     /// 变换到 45° 局部坐标系：`+u` 指向右上 `(+1,-1)/√2`，`+v` 指向右下 `(+1,+1)/√2`。
@@ -80,7 +80,9 @@ fn sd_rounded_box(p: Vec2, c: Vec2, hw: f32, hh: f32, r: f32) -> f32 {
     let r = r.min(hw).min(hh).max(0.0);
     let qx = (p.x - c.x).abs() - (hw - r);
     let qy = (p.y - c.y).abs() - (hh - r);
-    let outside = qx.max(0.0).hypot(qy.max(0.0));
+    let ox = qx.max(0.0);
+    let oy = qy.max(0.0);
+    let outside = (ox * ox + oy * oy).sqrt();
     let inside = qx.max(qy).min(0.0);
     outside + inside - r
 }
@@ -106,9 +108,11 @@ fn sd_arc(p: Vec2, c: Vec2, r: f32, start: f32, sweep: f32) -> f32 {
     let ly = (-d.x * sa + d.y * ca).abs();
     let (sh, ch) = half.sin_cos();
     if ly * ch <= lx * sh {
-        (lx.hypot(ly) - r).abs()
+        ((lx * lx + ly * ly).sqrt() - r).abs()
     } else {
-        (lx - r * ch).hypot(ly - r * sh)
+        let ex = lx - r * ch;
+        let ey = ly - r * sh;
+        (ex * ex + ey * ey).sqrt()
     }
 }
 
