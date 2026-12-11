@@ -37,15 +37,23 @@ jobs:
       - name: Build Release binary
         run: cargo build --release
 
-      - name: Package portable ZIP
+      - name: Package portable binary
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           Copy-Item target/release/rustpin.exe dist/rustpin.exe -Force
-          Compress-Archive -Path dist/rustpin.exe -DestinationPath dist/RustPin-windows-x64.zip -Force
 
       - name: Upload portable artifact
         uses: actions/upload-artifact@v4
         with:
-          name: RustPin-windows-x64
-          path: dist/RustPin-windows-x64.zip
+          name: rustpin.exe
+          path: dist/rustpin.exe
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        permissions:
+          contents: write
+        with:
+          generate_release_notes: true
+          files: dist/rustpin.exe
