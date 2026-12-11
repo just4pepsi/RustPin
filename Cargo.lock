@@ -232,6 +232,8 @@ name = "rustpin-recorder"
 version = "0.1.0"
 dependencies = [
  "rustpin-core",
+ "tracing",
+ "windows",
 ]
 
 [[package]]

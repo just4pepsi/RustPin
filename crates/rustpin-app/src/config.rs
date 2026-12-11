@@ -5,7 +5,8 @@ use std::process::Command;
 
 use rustpin_core::PhysicalRect;
 use rustpin_ocr::{
-    AiVisionOcrConfig, LocalOcrConfig, OcrConfig, OcrProviderKind, PpOcrConfig, WindowsOcrConfig,
+    AiApiProtocol, AiVisionOcrConfig, LocalOcrConfig, OcrConfig, OcrProviderKind, PpOcrConfig,
+    WindowsOcrConfig,
 };
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -25,6 +26,7 @@ pub struct AppConfig {
     pub local_ocr_dir: String,
     pub pp_ocr_worker: String,
     pub pp_ocr_models: String,
+    pub ai_ocr_protocol: String,
     pub ai_ocr_endpoint: String,
     pub ai_ocr_model: String,
     pub ai_ocr_api_key: String,
@@ -32,6 +34,10 @@ pub struct AppConfig {
     pub show_shortcut_guide: bool,
     pub default_window_snap: bool,
     pub history_limit: usize,
+    pub hotkey_capture: String,
+    pub hotkey_pin: String,
+    pub hotkey_toggle_pins: String,
+    pub recent_colors: Vec<String>,
     pub last_selection: Option<PhysicalRect>,
 }
 
@@ -48,13 +54,18 @@ impl Default for AppConfig {
             local_ocr_dir: String::new(),
             pp_ocr_worker: String::new(),
             pp_ocr_models: String::new(),
-            ai_ocr_endpoint: "https://api.openai.com/v1/chat/completions".into(),
-            ai_ocr_model: "gpt-4o-mini".into(),
+            ai_ocr_protocol: "openai".into(),
+            ai_ocr_endpoint: String::new(),
+            ai_ocr_model: String::new(),
             ai_ocr_api_key: String::new(),
             auto_start: false,
             show_shortcut_guide: true,
             default_window_snap: false,
             history_limit: 50,
+            hotkey_capture: String::new(),
+            hotkey_pin: String::new(),
+            hotkey_toggle_pins: String::new(),
+            recent_colors: Vec::new(),
             last_selection: None,
         }
     }
@@ -97,6 +108,18 @@ impl AppConfig {
         fs::write(path, self.to_toml_string())
     }
 
+    /// 记录最近取色值（去重并置顶，最多保留 10 条）。
+    pub fn push_recent_color(&mut self, color: &str) {
+        let trimmed = color.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        self.recent_colors
+            .retain(|c| !c.eq_ignore_ascii_case(trimmed));
+        self.recent_colors.insert(0, trimmed.to_string());
+        self.recent_colors.truncate(10);
+    }
+
     /// 将应用持久化配置转换为 `rustpin-ocr` 运行时配置。
     pub fn to_ocr_config(&self) -> OcrConfig {
         let provider = match self.ocr_engine.as_str() {
@@ -124,6 +147,7 @@ impl AppConfig {
                 ..PpOcrConfig::default()
             },
             ai_vision: AiVisionOcrConfig {
+                protocol: AiApiProtocol::from_key(&self.ai_ocr_protocol),
                 endpoint: self.ai_ocr_endpoint.trim().to_string(),
                 api_key: self.ai_ocr_api_key.trim().to_string(),
                 model: self.ai_ocr_model.trim().to_string(),
@@ -170,6 +194,10 @@ impl AppConfig {
             escape_toml(&self.pp_ocr_models)
         ));
         out.push_str(&format!(
+            "ai_ocr_protocol = \"{}\"\n",
+            escape_toml(&self.ai_ocr_protocol)
+        ));
+        out.push_str(&format!(
             "ai_ocr_endpoint = \"{}\"\n",
             escape_toml(&self.ai_ocr_endpoint)
         ));
@@ -191,6 +219,24 @@ impl AppConfig {
             self.default_window_snap
         ));
         out.push_str(&format!("history_limit = {}\n", self.history_limit));
+        out.push_str(&format!(
+            "hotkey_capture = \"{}\"\n",
+            escape_toml(&self.hotkey_capture)
+        ));
+        out.push_str(&format!(
+            "hotkey_pin = \"{}\"\n",
+            escape_toml(&self.hotkey_pin)
+        ));
+        out.push_str(&format!(
+            "hotkey_toggle_pins = \"{}\"\n",
+            escape_toml(&self.hotkey_toggle_pins)
+        ));
+        if !self.recent_colors.is_empty() {
+            out.push_str(&format!(
+                "recent_colors = \"{}\"\n",
+                escape_toml(&self.recent_colors.join("|"))
+            ));
+        }
         if let Some(r) = self.last_selection {
             out.push_str(&format!(
                 "last_selection = \"{},{},{},{}\"\n",
@@ -261,9 +307,28 @@ impl AppConfig {
                 "local_ocr_dir" => cfg.local_ocr_dir = unescape_toml(val),
                 "pp_ocr_worker" => cfg.pp_ocr_worker = unescape_toml(val),
                 "pp_ocr_models" => cfg.pp_ocr_models = unescape_toml(val),
+                "ai_ocr_protocol" => {
+                    let s = unescape_toml(val);
+                    if matches!(s.as_str(), "openai" | "ollama" | "anthropic") {
+                        cfg.ai_ocr_protocol = s;
+                    }
+                }
                 "ai_ocr_endpoint" => cfg.ai_ocr_endpoint = unescape_toml(val),
                 "ai_ocr_model" => cfg.ai_ocr_model = unescape_toml(val),
                 "ai_ocr_api_key" => cfg.ai_ocr_api_key = unescape_toml(val),
+                "hotkey_capture" => cfg.hotkey_capture = unescape_toml(val),
+                "hotkey_pin" => cfg.hotkey_pin = unescape_toml(val),
+                "hotkey_toggle_pins" => cfg.hotkey_toggle_pins = unescape_toml(val),
+                "recent_colors" => {
+                    let s = unescape_toml(val);
+                    cfg.recent_colors = s
+                        .split('|')
+                        .map(str::trim)
+                        .filter(|c| !c.is_empty())
+                        .take(10)
+                        .map(ToString::to_string)
+                        .collect();
+                }
                 "last_selection" => {
                     let s = unescape_toml(val);
                     let parts: Vec<&str> = s.split(',').collect();
@@ -356,6 +421,7 @@ mod tests {
             local_ocr_dir: r"C:\Tools\runtime".into(),
             pp_ocr_worker: r"C:\Tools\ppocr.exe".into(),
             pp_ocr_models: r"C:\Tools\models".into(),
+            ai_ocr_protocol: "ollama".into(),
             ai_ocr_endpoint: "https://api.example.com/v1/chat/completions".into(),
             ai_ocr_model: "gpt-4o-mini".into(),
             ai_ocr_api_key: "sk-test-123".into(),
@@ -363,10 +429,27 @@ mod tests {
             show_shortcut_guide: false,
             default_window_snap: true,
             history_limit: 80,
+            hotkey_capture: "Ctrl+Alt+A".into(),
+            hotkey_pin: "Ctrl+Alt+P".into(),
+            hotkey_toggle_pins: "Ctrl+Shift+H".into(),
+            recent_colors: vec!["#2589FF".into(), "rgb(255, 71, 87)".into()],
             last_selection: Some(PhysicalRect::new(100, 200, 640, 480)),
         };
         let toml = cfg.to_toml_string();
         let parsed = AppConfig::from_toml_str(&toml);
         assert_eq!(cfg, parsed);
+    }
+
+    #[test]
+    fn push_recent_color_deduplicates_and_caps_at_ten() {
+        let mut cfg = AppConfig::default();
+        for i in 0..12 {
+            cfg.push_recent_color(&format!("#0000{i:02X}"));
+        }
+        assert_eq!(cfg.recent_colors.len(), 10);
+        assert_eq!(cfg.recent_colors[0], "#00000B");
+        cfg.push_recent_color("#000005");
+        assert_eq!(cfg.recent_colors.len(), 10);
+        assert_eq!(cfg.recent_colors[0], "#000005");
     }
 }

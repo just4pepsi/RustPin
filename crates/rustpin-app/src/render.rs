@@ -392,6 +392,10 @@ pub fn render_monitor(
         draw_region_frame(&mut surface, snap, mb, scale, false, &mut texts);
     }
 
+    if session.show_ruler {
+        draw_pixel_ruler(&mut surface, session, mb, scale, &mut texts);
+    }
+
     let magnifier_rect = if session.show_magnifier() && mb.contains(session.cursor) {
         Some(magnifier_panel_rect(session, mb, scale))
     } else {
@@ -2025,16 +2029,19 @@ fn draw_shortcut_guide(
     } else {
         "切换检测窗口或元素"
     };
-    let rows: [(&str, &str); 10] = [
+    let rows: [(&str, &str); 13] = [
         ("W / A / S / D", "移动鼠标光标"),
         ("鼠标滚轮", "选择上层或下层 UI 元素"),
         ("Tab", tab_desc),
+        (", / .", "查看截图历史记录"),
+        ("R / Shift+R", "恢复 / 重复上次选区"),
+        ("M", "开关屏幕像素标尺"),
         ("Shift / C", "切换色值格式 / 复制色值"),
         ("方向键", "微调选区（Shift 调大小）"),
         ("Ctrl+A", "全屏选中"),
         ("L / G", "长截图 / 录制视频"),
         ("T", "识别翻译区域文字"),
-        ("Ctrl+T", "贴图"),
+        ("F2", "贴图"),
         ("Esc / 右键", "取消选区或退出"),
     ];
 
@@ -2048,7 +2055,7 @@ fn draw_shortcut_guide(
     let pill_radius = 6.0 * scale;
     let col_gap = (12.0 * scale).round() as i32;
 
-    let mut pill_widths = [0i32; 10];
+    let mut pill_widths = [0i32; 13];
     let mut key_col_w = 0i32;
     let mut desc_col_w = 0i32;
     for (i, &(key, desc)) in rows.iter().enumerate() {
@@ -2302,6 +2309,176 @@ fn draw_magnifier(
         align: TextAlign::Center,
         color: TEXT_HINT,
     });
+}
+
+/// 屏幕像素标尺：未框选时绘制全屏十字测距线与顶/左侧像素刻度条；框选后沿选区上/左边缘标出相对像素刻度。
+fn draw_pixel_ruler(
+    surface: &mut Surface<'_>,
+    session: &CaptureSession,
+    mb: PhysicalRect,
+    scale: f32,
+    texts: &mut Vec<TextRun>,
+) {
+    let mw = mb.width as i32;
+    let mh = mb.height as i32;
+    let strip = (20.0 * scale).round() as i32;
+    let bg = Rgba::new(15, 23, 42, 215);
+    let tick_minor = Rgba::new(203, 213, 225, 165);
+    let tick_major = Rgba::new(248, 250, 252, 240);
+    let guide_line = Rgba::new(56, 189, 248, 175);
+
+    if let Some(sel) = session.selection.and_then(|s| s.intersect(&mb)) {
+        let sx = sel.x - mb.x;
+        let sy = sel.y - mb.y;
+        let sw = sel.width as i32;
+        let sh = sel.height as i32;
+
+        // 顶部水平像素标尺条
+        let top_y = if sy >= strip + 4 {
+            sy - strip - 2
+        } else {
+            sy + 2
+        };
+        surface.fill_rect(sx, top_y, sw, strip, bg);
+        let mut x = 0;
+        while x <= sw {
+            let major = x % 100 == 0;
+            let mid = x % 50 == 0;
+            let len = if major {
+                (10.0 * scale).round() as i32
+            } else if mid {
+                (7.0 * scale).round() as i32
+            } else {
+                (4.0 * scale).round() as i32
+            };
+            surface.fill_rect(
+                sx + x,
+                top_y + strip - len,
+                1,
+                len,
+                if major { tick_major } else { tick_minor },
+            );
+            if major && x + 28 < sw {
+                texts.push(TextRun {
+                    x: sx + x + 3,
+                    y: top_y + 1,
+                    width: (36.0 * scale).round() as i32,
+                    height: (12.0 * scale).round() as i32,
+                    text: x.to_string(),
+                    style: TextStyle::MonoRegular,
+                    align: TextAlign::Left,
+                    color: TEXT_PRIMARY,
+                });
+            }
+            x += 10;
+        }
+
+        // 左侧垂直像素标尺条
+        let left_x = if sx >= strip + 4 {
+            sx - strip - 2
+        } else {
+            sx + 2
+        };
+        surface.fill_rect(left_x, sy, strip, sh, bg);
+        let mut y = 0;
+        while y <= sh {
+            let major = y % 100 == 0;
+            let mid = y % 50 == 0;
+            let len = if major {
+                (10.0 * scale).round() as i32
+            } else if mid {
+                (7.0 * scale).round() as i32
+            } else {
+                (4.0 * scale).round() as i32
+            };
+            surface.fill_rect(
+                left_x + strip - len,
+                sy + y,
+                len,
+                1,
+                if major { tick_major } else { tick_minor },
+            );
+            if major && y > 0 && y + 14 < sh {
+                texts.push(TextRun {
+                    x: left_x + 1,
+                    y: sy + y + 2,
+                    width: strip - 2,
+                    height: (12.0 * scale).round() as i32,
+                    text: y.to_string(),
+                    style: TextStyle::MonoRegular,
+                    align: TextAlign::Left,
+                    color: TEXT_PRIMARY,
+                });
+            }
+            y += 10;
+        }
+    } else if mb.contains(session.cursor) {
+        let cx = session.cursor.x - mb.x;
+        let cy = session.cursor.y - mb.y;
+
+        // 全屏十字准星测距参考线
+        surface.fill_rect(0, cy, mw, 1, guide_line);
+        surface.fill_rect(cx, 0, 1, mh, guide_line);
+
+        // 屏幕顶部与左侧全局像素标尺
+        surface.fill_rect(0, 0, mw, strip, bg);
+        surface.fill_rect(0, strip, strip, (mh - strip).max(0), bg);
+        let mut x = 0;
+        while x < mw {
+            let major = x % 100 == 0;
+            let mid = x % 50 == 0;
+            let len = if major {
+                (10.0 * scale).round() as i32
+            } else if mid {
+                (7.0 * scale).round() as i32
+            } else {
+                (4.0 * scale).round() as i32
+            };
+            surface.fill_rect(
+                x,
+                strip - len,
+                1,
+                len,
+                if major { tick_major } else { tick_minor },
+            );
+            if major && x > 0 && x + 36 < mw {
+                texts.push(TextRun {
+                    x: x + 3,
+                    y: 1,
+                    width: (36.0 * scale).round() as i32,
+                    height: (12.0 * scale).round() as i32,
+                    text: x.to_string(),
+                    style: TextStyle::MonoRegular,
+                    align: TextAlign::Left,
+                    color: TEXT_PRIMARY,
+                });
+            }
+            x += 10;
+        }
+        let mut y = 0;
+        while y < mh {
+            let major = y % 100 == 0;
+            let mid = y % 50 == 0;
+            let len = if major {
+                (10.0 * scale).round() as i32
+            } else if mid {
+                (7.0 * scale).round() as i32
+            } else {
+                (4.0 * scale).round() as i32
+            };
+            surface.fill_rect(
+                strip - len,
+                y,
+                len,
+                1,
+                if major { tick_major } else { tick_minor },
+            );
+            y += 10;
+        }
+        // 高亮当前光标在标尺上的投影刻度
+        surface.fill_rect(cx - 1, 0, 3, strip, ACCENT);
+        surface.fill_rect(0, cy - 1, strip, 3, ACCENT);
+    }
 }
 
 #[cfg(test)]

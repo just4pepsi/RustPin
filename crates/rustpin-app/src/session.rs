@@ -152,7 +152,7 @@ impl ToolbarAction {
             Self::LongScreenshot => ("长截图", &["L"]),
             Self::RecordScreen => ("录屏", &["G"]),
             Self::Translate => ("翻译", &["T"]),
-            Self::Pin => ("贴图", &["Ctrl", "T"]),
+            Self::Pin => ("贴图", &["F2"]),
             Self::Save => ("保存", &["Ctrl", "S"]),
             Self::Cancel => ("取消", &["Esc"]),
             Self::Copy => ("复制", &["Enter"]),
@@ -276,6 +276,7 @@ pub enum CaptureOutcome {
     LongScreenshot(PhysicalRect),
     RecordScreen(PhysicalRect),
     CopyColor(String),
+    OpenHistory,
     Cancelled,
 }
 
@@ -286,6 +287,8 @@ pub struct CaptureSession {
     pub snap_windows: Vec<SnapWindow>,
     pub snap_window_only: bool,
     pub show_guide_enabled: bool,
+    pub show_ruler: bool,
+    pub last_selection: Option<PhysicalRect>,
     pub snap_level: usize,
     pub hovered_snap: Option<PhysicalRect>,
     pub cursor: PhysicalPoint,
@@ -311,6 +314,8 @@ impl CaptureSession {
             snap_windows,
             snap_window_only: false,
             show_guide_enabled: true,
+            show_ruler: false,
+            last_selection: None,
             snap_level: 0,
             hovered_snap: None,
             cursor,
@@ -405,12 +410,42 @@ impl CaptureSession {
         true
     }
 
-    pub fn apply_preferences(&mut self, show_guide: bool, window_only: bool) {
+    /// 开关屏幕像素标尺与十字参考线。
+    pub fn toggle_ruler(&mut self) {
+        self.show_ruler = !self.show_ruler;
+    }
+
+    pub fn apply_preferences(
+        &mut self,
+        show_guide: bool,
+        window_only: bool,
+        last_selection: Option<PhysicalRect>,
+    ) {
         self.show_guide_enabled = show_guide;
         self.snap_window_only = window_only;
+        self.last_selection = last_selection;
         if self.selection.is_none() {
             self.hovered_snap = self.find_snap_rect(self.cursor);
         }
+    }
+
+    /// 恢复上一次成功截图的选区（自动裁剪至当前虚拟桌面边界内）。
+    pub fn restore_last_selection(&mut self) -> Option<PhysicalRect> {
+        let clamped = self.last_selection?.intersect(&self.desktop_bounds())?;
+        if clamped.width < MIN_SELECTION_PX || clamped.height < MIN_SELECTION_PX {
+            return None;
+        }
+        self.selection = Some(clamped);
+        self.hovered_snap = None;
+        self.drag = DragMode::Idle;
+        self.style_popover = StylePopover::None;
+        self.hovered_action = self.hit_toolbar(self.cursor);
+        Some(clamped)
+    }
+
+    /// 立即按上次选区执行一次快速复制截图。
+    pub fn repeat_last_selection(&mut self) -> Option<CaptureOutcome> {
+        self.restore_last_selection().map(CaptureOutcome::CopyImage)
     }
 
     pub fn show_shortcut_guide(&self) -> bool {
@@ -1768,5 +1803,23 @@ mod tests {
         s.hovered_style = Some(StyleWidget::CornerRadiusBtn);
         assert!(s.handle_wheel(1));
         assert!(s.canvas.shape_corner_radius > 60);
+    }
+
+    #[test]
+    fn restore_and_repeat_last_selection_clamps_to_desktop() {
+        let mut s = test_session();
+        assert_eq!(s.restore_last_selection(), None);
+
+        // 超出屏幕右边界的历史选区应自动裁剪到桌面范围内
+        s.apply_preferences(true, false, Some(PhysicalRect::new(1700, 100, 400, 300)));
+        let restored = s.restore_last_selection().unwrap();
+        assert_eq!(restored, PhysicalRect::new(1700, 100, 220, 300));
+        assert_eq!(s.selection, Some(restored));
+        assert_eq!(s.hovered_snap, None);
+
+        assert_eq!(
+            s.repeat_last_selection(),
+            Some(CaptureOutcome::CopyImage(restored))
+        );
     }
 }

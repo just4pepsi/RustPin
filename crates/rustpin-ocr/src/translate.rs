@@ -6,6 +6,10 @@ use windows::Win32::Networking::WinHttp::{
     WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_FLAG_SECURE,
 };
 
+use crate::ai_ocr::{
+    build_text_request_body, extract_error_message, is_local_endpoint, normalize_endpoint,
+    parse_ai_response_content, winhttp_post_json, AiApiProtocol,
+};
 use crate::{OcrError, OcrLine, OcrManager, OcrResult};
 use rustpin_core::CapturedFrame;
 
@@ -53,6 +57,7 @@ pub enum TranslatorKind {
 
 #[derive(Debug, Clone)]
 pub struct AiTranslatorConfig {
+    pub protocol: AiApiProtocol,
     pub endpoint: String,
     pub api_key: String,
     pub model: String,
@@ -61,9 +66,10 @@ pub struct AiTranslatorConfig {
 impl Default for AiTranslatorConfig {
     fn default() -> Self {
         Self {
-            endpoint: "https://api.openai.com/v1/chat/completions".into(),
+            protocol: AiApiProtocol::OpenAi,
+            endpoint: String::new(),
             api_key: String::new(),
-            model: "gpt-4o-mini".into(),
+            model: String::new(),
         }
     }
 }
@@ -100,9 +106,14 @@ impl Translator for AiTranslator {
     }
 
     fn is_available(&self) -> bool {
-        !self.config.endpoint.trim().is_empty()
-            && !self.config.api_key.trim().is_empty()
-            && !self.config.model.trim().is_empty()
+        let ep = self.config.endpoint.trim();
+        let model = self.config.model.trim();
+        if ep.is_empty() || model.is_empty() {
+            return false;
+        }
+        self.config.protocol == AiApiProtocol::Ollama
+            || is_local_endpoint(ep)
+            || !self.config.api_key.trim().is_empty()
     }
 
     fn translate(&self, req: &TranslateRequest) -> Result<String, TranslateError> {
@@ -114,9 +125,40 @@ impl Translator for AiTranslator {
         if req.text.trim().is_empty() {
             return Ok(String::new());
         }
-        Err(TranslateError::NotConfigured(
-            "AI 翻译 HTTP 客户端尚未接入".into(),
-        ))
+        let target = if req.target_lang.is_empty() || req.target_lang == "auto" {
+            auto_target_lang(&req.text)
+        } else {
+            req.target_lang.as_str()
+        };
+        let target_desc = match target {
+            "zh-CN" | "zh" => "简体中文",
+            "en" => "英文",
+            other => other,
+        };
+        let prompt = format!(
+            "将以下内容准确翻译为{target_desc}，严格保持原有行数与换行结构，仅输出译文，不要解释：\n\n{}",
+            req.text
+        );
+        let endpoint = normalize_endpoint(self.config.protocol, self.config.endpoint.trim());
+        let body = build_text_request_body(
+            self.config.protocol,
+            self.config.model.trim(),
+            &prompt,
+            None,
+        );
+        let (status, resp) = winhttp_post_json(
+            self.config.protocol,
+            &endpoint,
+            self.config.api_key.trim(),
+            body.as_bytes(),
+        )
+        .map_err(|e| TranslateError::Failed(e.to_string()))?;
+        if !(200..300).contains(&status) {
+            let detail = extract_error_message(&resp).unwrap_or_else(|| format!("HTTP {status}"));
+            return Err(TranslateError::Failed(format!("AI 翻译请求失败：{detail}")));
+        }
+        parse_ai_response_content(self.config.protocol, &resp)
+            .ok_or_else(|| TranslateError::Failed("未能从 AI 响应中解析出译文".into()))
     }
 }
 

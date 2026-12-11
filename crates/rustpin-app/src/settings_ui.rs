@@ -2,21 +2,29 @@ use std::cell::RefCell;
 use std::process::Command;
 
 use rustpin_core::{PhysicalPoint, PhysicalRect, Rgba};
-use rustpin_ocr::{create_engine, detect_local_ocr_paths};
-use rustpin_platform::{read_clipboard_content, ClipboardContent, PlatformError};
+use rustpin_ocr::{create_engine, detect_local_ocr_paths, AiVisionOcrEngine};
+use rustpin_platform::{format_hotkey, write_text_to_clipboard, PlatformError};
 use tracing::{error, info};
-use windows::core::w;
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
-use windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, InvalidateRect, HDC, PAINTSTRUCT};
+use windows::core::{w, HSTRING};
+use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::{
+    BeginPaint, CreateFontW, DeleteObject, EndPaint, GetStockObject, InvalidateRect, SetBkColor,
+    SetTextColor, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH,
+    FF_DONTCARE, FW_NORMAL, HDC, HFONT, OUT_DEFAULT_PRECIS, PAINTSTRUCT, WHITE_BRUSH,
+};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, VK_BACK, VK_CONTROL, VK_ESCAPE, VK_RETURN,
+    GetKeyState, SetFocus, VK_CONTROL, VK_ESCAPE, VK_MENU, VK_RETURN, VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, GetClientRect, GetSystemMetrics, RegisterClassW,
-    SetForegroundWindow, ShowWindow, CS_HREDRAW, CS_VREDRAW, MINMAXINFO, SM_CXSCREEN, SM_CYSCREEN,
-    SW_SHOW, WM_CHAR, WM_DESTROY, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KEYDOWN, WM_LBUTTONDOWN,
-    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_SETCURSOR, WM_SIZE, WNDCLASSW, WS_OVERLAPPEDWINDOW,
+    CallWindowProcW, CreateWindowExW, DefWindowProcW, GetClientRect, GetParent, GetSystemMetrics,
+    GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW, MoveWindow, PostMessageW,
+    RegisterClassW, SendMessageW, SetForegroundWindow, SetWindowLongPtrW, SetWindowTextW,
+    ShowWindow, CS_HREDRAW, CS_VREDRAW, EN_CHANGE, EN_KILLFOCUS, ES_AUTOHSCROLL, GWLP_USERDATA,
+    GWLP_WNDPROC, HTCLIENT, MINMAXINFO, SM_CXSCREEN, SM_CYSCREEN, SW_HIDE, SW_SHOW, WM_CHAR,
+    WM_COMMAND, WM_CTLCOLOREDIT, WM_DESTROY, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KEYDOWN,
+    WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_SETCURSOR, WM_SETFONT, WM_SIZE,
+    WM_SYSKEYDOWN, WM_USER, WNDCLASSW, WNDPROC, WS_CHILD, WS_CLIPCHILDREN, WS_OVERLAPPEDWINDOW,
     WS_VISIBLE,
 };
 
@@ -29,11 +37,21 @@ use crate::floating_ui::{
 use crate::render::Surface;
 use crate::text::{FontSet, TextAlign, TextRun, TextStyle};
 use crate::theme::{
-    PanelTheme, ACCENT, PANEL_CANVAS_BG, PANEL_DIVIDER, SUCCESS_SOFT, SUCCESS_TEXT, TEXT_HINT,
-    TOOLBAR_BORDER, TOOLBAR_HOVER, TOOLBAR_ICON, TOOLTIP_KEY_BG, WHITE,
+    PanelTheme, ACCENT, DANGER, PANEL_CANVAS_BG, PANEL_DIVIDER, SUCCESS_SOFT, SUCCESS_TEXT,
+    TEXT_HINT, TOOLBAR_BORDER, TOOLBAR_HOVER, TOOLBAR_ICON, TOOLTIP_KEY_BG, WHITE,
 };
+use crate::updater::{check_github_latest_release, UpdateCheckResult, CURRENT_VERSION};
 
 const SETTINGS_CLASS: windows::core::PCWSTR = w!("RustPin.SettingsWindow");
+const WM_AI_TEST_DONE: u32 = WM_USER + 61;
+const WM_UPDATE_CHECK_DONE: u32 = WM_USER + 62;
+const EM_SETSEL: u32 = 0x00B1;
+
+const AI_PROTOCOL_OPTIONS: [(&str, &str); 3] = [
+    ("openai", "OpenAI 兼容协议（/chat/completions）"),
+    ("ollama", "Ollama 原生协议（/api/chat）"),
+    ("anthropic", "Anthropic 协议（/v1/messages）"),
+];
 
 const HISTORY_LIMIT_OPTIONS: [(usize, &str); 4] = [
     (20, "保留 20 条"),
@@ -91,6 +109,7 @@ enum DropdownId {
     HistoryLimit,
     SnapMode,
     OcrEngine,
+    AiProtocol,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -107,6 +126,20 @@ enum InputId {
     AiOcrApiKey,
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct ActiveHotkeys {
+    pub capture: String,
+    pub pin: Option<String>,
+    pub toggle_pins: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HotkeyTarget {
+    Capture,
+    Pin,
+    TogglePins,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ControlId {
     Tab(SettingsTab),
@@ -118,9 +151,15 @@ enum ControlId {
     Dropdown(DropdownId),
     DropdownOption(DropdownId, usize),
     Input(InputId),
+    RecordHotkey(HotkeyTarget),
+    ResetHotkey(HotkeyTarget),
+    RecentColor(usize),
     OpenConfigDir,
     OpenSaveDir,
     AutoDetectLocalOcr,
+    TestAiOcr,
+    CheckUpdate,
+    OpenReleaseUrl,
 }
 
 fn input_field_mut(cfg: &mut AppConfig, id: InputId) -> &mut String {
@@ -146,12 +185,17 @@ struct HitItem {
 
 struct SettingsState {
     hwnd: HWND,
+    inline_edit: HWND,
+    inline_edit_font: HFONT,
+    syncing_edit: bool,
     scale: f32,
     width: i32,
     height: i32,
     fonts: FontSet,
     bgra: Vec<u8>,
     config: AppConfig,
+    active_hotkeys: ActiveHotkeys,
+    recording_hotkey: Option<HotkeyTarget>,
     tab: SettingsTab,
     scroll_y: i32,
     max_scroll: i32,
@@ -159,25 +203,41 @@ struct SettingsState {
     open_dropdown: Option<(DropdownId, PhysicalRect)>,
     focused_input: Option<InputId>,
     tracking: bool,
-    saved_notice: Option<&'static str>,
+    saved_notice: Option<String>,
+    ai_testing: bool,
+    ai_test_status: Option<(bool, String)>,
+    update_checking: bool,
+    update_status: Option<(bool, String, Option<String>)>,
     hits: Vec<HitItem>,
-    on_saved: Box<dyn Fn(AppConfig)>,
+    on_saved: Box<dyn Fn(AppConfig) -> (ActiveHotkeys, Option<String>)>,
 }
 
 thread_local! {
     static SETTINGS_WIN: RefCell<Option<SettingsState>> = const { RefCell::new(None) };
 }
 
+/// 当前设置中心是否正在录制全局快捷键。
+pub fn is_recording_hotkey() -> bool {
+    SETTINGS_WIN.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .is_some_and(|st| st.recording_hotkey.is_some())
+    })
+}
+
 /// 打开或前置统一主题自绘的现代化设置中心窗口。
 pub fn open_settings_window(
     current: &AppConfig,
-    on_saved: impl Fn(AppConfig) + 'static,
+    active_hotkeys: ActiveHotkeys,
+    on_saved: impl Fn(AppConfig) -> (ActiveHotkeys, Option<String>) + 'static,
 ) -> Result<(), PlatformError> {
     let existing = SETTINGS_WIN.with(|s| s.borrow().as_ref().map(|st| st.hwnd));
     if let Some(hwnd) = existing {
         SETTINGS_WIN.with(|s| {
             if let Some(st) = s.borrow_mut().as_mut() {
                 st.config = current.clone();
+                st.active_hotkeys = active_hotkeys;
+                st.recording_hotkey = None;
                 st.saved_notice = None;
             }
         });
@@ -214,7 +274,7 @@ pub fn open_settings_window(
             Default::default(),
             SETTINGS_CLASS,
             w!("RustPin 配置"),
-            WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+            WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN | WS_VISIBLE,
             x,
             y,
             win_w,
@@ -235,15 +295,66 @@ pub fn open_settings_window(
     let cw = (rc.right - rc.left).max(1);
     let ch = (rc.bottom - rc.top).max(1);
 
+    let inline_edit_font = unsafe {
+        CreateFontW(
+            -(14.5 * scale).round() as i32,
+            0,
+            0,
+            0,
+            FW_NORMAL.0 as i32,
+            0,
+            0,
+            0,
+            DEFAULT_CHARSET.0 as u32,
+            OUT_DEFAULT_PRECIS.0 as u32,
+            CLIP_DEFAULT_PRECIS.0 as u32,
+            CLEARTYPE_QUALITY.0 as u32,
+            (DEFAULT_PITCH.0 | FF_DONTCARE.0) as u32,
+            w!("Segoe UI"),
+        )
+    };
+    let inline_edit = unsafe {
+        let edit_style =
+            WS_CHILD | windows::Win32::UI::WindowsAndMessaging::WINDOW_STYLE(ES_AUTOHSCROLL as u32);
+        let ed = CreateWindowExW(
+            Default::default(),
+            w!("EDIT"),
+            w!(""),
+            edit_style,
+            0,
+            0,
+            100,
+            24,
+            hwnd,
+            None,
+            hinst,
+            None,
+        )?;
+        SendMessageW(
+            ed,
+            WM_SETFONT,
+            WPARAM(inline_edit_font.0 as usize),
+            LPARAM(1),
+        );
+        let orig_proc = SetWindowLongPtrW(ed, GWLP_WNDPROC, inline_edit_proc as *const () as isize);
+        SetWindowLongPtrW(ed, GWLP_USERDATA, orig_proc);
+        ed
+    };
+
     SETTINGS_WIN.with(|slot| {
         *slot.borrow_mut() = Some(SettingsState {
             hwnd,
+            inline_edit,
+            inline_edit_font,
+            syncing_edit: false,
             scale,
             width: cw,
             height: ch,
             fonts: FontSet::new(scale),
             bgra: vec![0u8; (cw as usize) * (ch as usize) * 4],
             config: current.clone(),
+            active_hotkeys,
+            recording_hotkey: None,
             tab: SettingsTab::System,
             scroll_y: 0,
             max_scroll: 0,
@@ -252,6 +363,10 @@ pub fn open_settings_window(
             focused_input: None,
             tracking: false,
             saved_notice: None,
+            ai_testing: false,
+            ai_test_status: None,
+            update_checking: false,
+            update_status: None,
             hits: Vec::with_capacity(32),
             on_saved: Box::new(on_saved),
         });
@@ -263,7 +378,7 @@ pub fn open_settings_window(
     Ok(())
 }
 
-fn persist_config(st: &mut SettingsState, notice: &'static str, sync_autostart: bool) {
+fn persist_config(st: &mut SettingsState, notice: &str, sync_autostart: bool) {
     if let Err(err) = st.config.save() {
         error!("failed to save config: {err}");
         return;
@@ -273,8 +388,9 @@ fn persist_config(st: &mut SettingsState, notice: &'static str, sync_autostart: 
             error!("failed to sync auto-start registry: {err}");
         }
     }
-    (st.on_saved)(st.config.clone());
-    st.saved_notice = Some(notice);
+    let (active, warning) = (st.on_saved)(st.config.clone());
+    st.active_hotkeys = active;
+    st.saved_notice = Some(warning.unwrap_or_else(|| notice.to_string()));
     info!(notice, "settings persisted");
 }
 
@@ -472,8 +588,8 @@ fn render_settings(st: &mut SettingsState, hdc: HDC) {
             align: TextAlign::Left,
             color: TOOLBAR_ICON,
         });
-        if let Some(notice) = st.saved_notice {
-            let nw = (146.0 * s).round() as i32;
+        if let Some(notice) = st.saved_notice.as_deref() {
+            let nw = (220.0 * s).round() as i32;
             let nh = (26.0 * s).round() as i32;
             let nr = PhysicalRect::new(
                 content_x + content_w - nw,
@@ -483,9 +599,9 @@ fn render_settings(st: &mut SettingsState, hdc: HDC) {
             );
             surface.fill_rounded_rect(nr, nh as f32 * 0.5, SUCCESS_SOFT);
             texts.push(TextRun {
-                x: nr.x,
+                x: nr.x + (8.0 * s).round() as i32,
                 y: nr.y,
-                width: nw,
+                width: (nw - (16.0 * s).round() as i32).max(40),
                 height: nh,
                 text: format!("✓ {notice}"),
                 style: TextStyle::UiCaption,
@@ -853,10 +969,101 @@ fn render_settings(st: &mut SettingsState, hdc: HDC) {
                     ry2,
                     content_w,
                     "滚轮与透明度",
-                    "滚轮缩放 20%–500% · Ctrl+滚轮调节透明度",
+                    "滚轮缩放 20%–500% · Ctrl+滚轮调节透明度 · 右键可二次标注与 OCR",
                     false,
                 );
-                cy += card2_h;
+                cy += card2_h + (24.0 * s).round() as i32;
+
+                // 颜色历史板（最近 10 个取色记录）
+                texts.push(TextRun {
+                    x: content_x,
+                    y: cy,
+                    width: content_w,
+                    height: (30.0 * s).round() as i32,
+                    text: "取色历史板（点击色卡一键复制）".into(),
+                    style: TextStyle::UiTitle,
+                    align: TextAlign::Left,
+                    color: TOOLBAR_ICON,
+                });
+                cy += (42.0 * s).round() as i32;
+
+                if st.config.recent_colors.is_empty() {
+                    let card3_h = pt.card_pad_y * 2 + pt.row_h;
+                    draw_panel_card(
+                        &mut surface,
+                        PhysicalRect::new(content_x, cy, content_w as u32, card3_h as u32),
+                        pt,
+                    );
+                    push_info_row(
+                        &mut surface,
+                        &mut texts,
+                        content_x,
+                        cy + pt.card_pad_y,
+                        content_w,
+                        "暂无取色记录",
+                        "截图时按 C 键复制颜色后会自动记录最近 10 个色值",
+                        false,
+                    );
+                    cy += card3_h;
+                } else {
+                    let cols = 2i32;
+                    let count = st.config.recent_colors.len().min(10) as i32;
+                    let rows = (count + cols - 1) / cols;
+                    let chip_h = (36.0 * s).round() as i32;
+                    let chip_gap = (10.0 * s).round() as i32;
+                    let inner_w = content_w - pt.card_pad_x * 2;
+                    let chip_w = ((inner_w - chip_gap * (cols - 1)) / cols).max(120);
+                    let card3_h = pt.card_pad_y * 2 + rows * chip_h + (rows - 1).max(0) * chip_gap;
+                    draw_panel_card(
+                        &mut surface,
+                        PhysicalRect::new(content_x, cy, content_w as u32, card3_h as u32),
+                        pt,
+                    );
+                    for (idx, color_str) in st.config.recent_colors.iter().take(10).enumerate() {
+                        let r = idx as i32 / cols;
+                        let c = idx as i32 % cols;
+                        let cx = content_x + pt.card_pad_x + c * (chip_w + chip_gap);
+                        let chip_y = cy + pt.card_pad_y + r * (chip_h + chip_gap);
+                        let chip_rc = PhysicalRect::new(cx, chip_y, chip_w as u32, chip_h as u32);
+                        let is_hov = st.hovered == Some(ControlId::RecentColor(idx));
+                        surface.fill_rounded_rect(
+                            chip_rc,
+                            8.0 * s,
+                            if is_hov {
+                                TOOLBAR_HOVER
+                            } else {
+                                PANEL_CANVAS_BG
+                            },
+                        );
+                        surface.stroke_rounded_rect(
+                            chip_rc,
+                            8.0 * s,
+                            1.0,
+                            if is_hov { ACCENT } else { TOOLBAR_BORDER },
+                        );
+                        let sw = parse_swatch_color(color_str).unwrap_or(ACCENT);
+                        let dot_r = 8.0 * s;
+                        let dot_cx = cx as f32 + (18.0 * s);
+                        let dot_cy = chip_y as f32 + chip_h as f32 * 0.5;
+                        surface.fill_circle(dot_cx, dot_cy, dot_r, sw);
+                        surface.stroke_circle(dot_cx, dot_cy, dot_r, 1.0, TOOLBAR_BORDER);
+                        texts.push(TextRun {
+                            x: cx + (34.0 * s).round() as i32,
+                            y: chip_y,
+                            width: (chip_w - (44.0 * s).round() as i32).max(60),
+                            height: chip_h,
+                            text: color_str.clone(),
+                            style: TextStyle::MonoSemibold,
+                            align: TextAlign::LeftEllipsis,
+                            color: TOOLBAR_ICON,
+                        });
+                        st.hits.push(HitItem {
+                            id: ControlId::RecentColor(idx),
+                            rect: chip_rc,
+                        });
+                    }
+                    cy += card3_h;
+                }
             }
             SettingsTab::Save => {
                 let card1_h = pt.card_pad_y * 2 + pt.row_h * 3 + (16.0 * s).round() as i32;
@@ -1314,13 +1521,55 @@ fn render_settings(st: &mut SettingsState, hdc: HDC) {
                         cy += c2_h;
                     }
                     "ai" => {
-                        let c2_h = pt.card_pad_y * 2 + pt.row_h * 3;
+                        let c2_h = pt.card_pad_y * 2 + pt.row_h * 5;
                         draw_panel_card(
                             &mut surface,
                             PhysicalRect::new(content_x, cy, content_w as u32, c2_h as u32),
                             pt,
                         );
                         let mut r2 = cy + pt.card_pad_y;
+
+                        // 第一行：标准接口协议下拉选择（OpenAI / Ollama / Anthropic）
+                        let proto_label = AI_PROTOCOL_OPTIONS
+                            .iter()
+                            .find(|(k, _)| *k == st.config.ai_ocr_protocol)
+                            .map(|(_, l)| *l)
+                            .unwrap_or("OpenAI 兼容协议（/chat/completions）");
+                        push_dropdown_row(
+                            &mut surface,
+                            &mut texts,
+                            &mut st.hits,
+                            content_x,
+                            r2,
+                            content_w,
+                            "接口协议",
+                            proto_label,
+                            DropdownId::AiProtocol,
+                            st.open_dropdown,
+                            st.hovered,
+                            true,
+                        );
+                        r2 += pt.row_h;
+
+                        let (ep_hint, model_hint, key_hint) =
+                            match st.config.ai_ocr_protocol.as_str() {
+                                "ollama" => (
+                                    "例如 http://127.0.0.1:11434（支持填基础地址或 /api/chat）",
+                                    "填写本机视觉模型名称（如 qwen2.5vl / llava）",
+                                    "本地 Ollama 通常可留空",
+                                ),
+                                "anthropic" => (
+                                    "填写兼容 Anthropic Messages 协议的地址（如 .../v1/messages）",
+                                    "填写支持视觉输入的模型名称",
+                                    "点击输入或粘贴 API Key（失焦自动隐藏）",
+                                ),
+                                _ => (
+                                    "填写 OpenAI 兼容地址（支持填 /v1 或 /v1/chat/completions）",
+                                    "填写支持视觉输入的模型名称",
+                                    "点击输入或粘贴 API Key（本地接口可留空，失焦隐藏）",
+                                ),
+                            };
+
                         push_input_row(
                             &mut surface,
                             &mut texts,
@@ -1328,7 +1577,7 @@ fn render_settings(st: &mut SettingsState, hdc: HDC) {
                             r2,
                             "API Endpoint",
                             &st.config.ai_ocr_endpoint,
-                            "https://api.openai.com/v1/chat/completions",
+                            ep_hint,
                             false,
                             InputId::AiOcrEndpoint,
                             st.focused_input,
@@ -1343,7 +1592,7 @@ fn render_settings(st: &mut SettingsState, hdc: HDC) {
                             r2,
                             "视觉模型名称",
                             &st.config.ai_ocr_model,
-                            "如 gpt-4o-mini / qwen-vl-max / gemini-2.5-flash",
+                            model_hint,
                             false,
                             InputId::AiOcrModel,
                             st.focused_input,
@@ -1358,13 +1607,68 @@ fn render_settings(st: &mut SettingsState, hdc: HDC) {
                             r2,
                             "API Key",
                             &st.config.ai_ocr_api_key,
-                            "点击后按 Ctrl+V 粘贴 API Key（失焦自动隐藏）",
+                            key_hint,
                             true,
                             InputId::AiOcrApiKey,
                             st.focused_input,
                             st.hovered,
-                            false,
+                            true,
                         );
+                        r2 += pt.row_h;
+
+                        // 最后一行：测试 AI 连通性按钮与结果提示
+                        let test_w = (128.0 * s).round() as i32;
+                        let test_rc = PhysicalRect::new(
+                            ix,
+                            r2 + (pt.row_h - pt.btn_h) / 2,
+                            test_w as u32,
+                            pt.btn_h as u32,
+                        );
+                        let test_label = if st.ai_testing {
+                            "正在测试..."
+                        } else {
+                            "测试 AI 连接"
+                        };
+                        draw_modern_button(
+                            &mut surface,
+                            test_rc,
+                            test_label,
+                            ButtonStyle {
+                                variant: ButtonVariant::Primary,
+                                hovered: st.hovered == Some(ControlId::TestAiOcr),
+                                disabled: st.ai_testing || !engine_ready,
+                            },
+                            pt,
+                            &mut texts,
+                        );
+                        st.hits.push(HitItem {
+                            id: ControlId::TestAiOcr,
+                            rect: test_rc,
+                        });
+                        let (hint_text, hint_color) = if st.ai_testing {
+                            ("正在向 AI 接口发送握手测试...".to_string(), TEXT_HINT)
+                        } else if let Some((ok, msg)) = &st.ai_test_status {
+                            (msg.clone(), if *ok { SUCCESS_TEXT } else { DANGER })
+                        } else {
+                            (
+                                "支持手动填写任意兼容地址，同时用于截图识别与翻译".to_string(),
+                                TEXT_HINT,
+                            )
+                        };
+                        texts.push(TextRun {
+                            x: test_rc.right() + (14.0 * s).round() as i32,
+                            y: r2,
+                            width: (content_x + content_w
+                                - pt.card_pad_x
+                                - test_rc.right()
+                                - (16.0 * s).round() as i32)
+                                .max(100),
+                            height: pt.row_h,
+                            text: hint_text,
+                            style: TextStyle::UiCaption,
+                            align: TextAlign::LeftEllipsis,
+                            color: hint_color,
+                        });
                         cy += c2_h;
                     }
                     _ => {
@@ -1389,27 +1693,193 @@ fn render_settings(st: &mut SettingsState, hdc: HDC) {
                 }
             }
             SettingsTab::Shortcuts => {
-                let items: [(&str, &str); 10] = [
-                    ("F1 / Ctrl+1", "全局唤起截图（冲突自动回退 Alt+A）"),
+                // 1. 全局快捷键自定义录制卡片（即时生效）
+                texts.push(TextRun {
+                    x: content_x,
+                    y: cy,
+                    width: content_w,
+                    height: (28.0 * s).round() as i32,
+                    text: "全局快捷键（点击按键框录制，支持 F1~F12 或 Ctrl / Alt / Shift 组合）"
+                        .into(),
+                    style: TextStyle::UiBodySemibold,
+                    align: TextAlign::Left,
+                    color: TOOLBAR_ICON,
+                });
+                cy += (34.0 * s).round() as i32;
+
+                let hk_rows: [(HotkeyTarget, &str, String, bool); 3] = [
+                    (
+                        HotkeyTarget::Capture,
+                        "全局唤起截图",
+                        if st.config.hotkey_capture.is_empty() {
+                            format!("默认 ({})", st.active_hotkeys.capture)
+                        } else {
+                            st.active_hotkeys.capture.clone()
+                        },
+                        !st.config.hotkey_capture.is_empty(),
+                    ),
+                    (
+                        HotkeyTarget::Pin,
+                        "剪贴板一键贴图",
+                        if st.config.hotkey_pin.is_empty() {
+                            format!(
+                                "默认 ({})",
+                                st.active_hotkeys.pin.as_deref().unwrap_or("未绑定")
+                            )
+                        } else {
+                            st.active_hotkeys
+                                .pin
+                                .clone()
+                                .unwrap_or_else(|| st.config.hotkey_pin.clone())
+                        },
+                        !st.config.hotkey_pin.is_empty(),
+                    ),
+                    (
+                        HotkeyTarget::TogglePins,
+                        "隐藏 / 显示全部贴图",
+                        if st.config.hotkey_toggle_pins.is_empty() {
+                            format!(
+                                "默认 ({})",
+                                st.active_hotkeys.toggle_pins.as_deref().unwrap_or("未绑定")
+                            )
+                        } else {
+                            st.active_hotkeys
+                                .toggle_pins
+                                .clone()
+                                .unwrap_or_else(|| st.config.hotkey_toggle_pins.clone())
+                        },
+                        !st.config.hotkey_toggle_pins.is_empty(),
+                    ),
+                ];
+
+                let hk_card_h = pt.card_pad_y * 2 + pt.row_h * hk_rows.len() as i32;
+                let hk_card = PhysicalRect::new(content_x, cy, content_w as u32, hk_card_h as u32);
+                draw_panel_card(&mut surface, hk_card, pt);
+                let mut hky = cy + pt.card_pad_y;
+                let ix = content_x + pt.card_pad_x;
+                let reset_w = (68.0 * s).round() as i32;
+                let rec_w = (210.0 * s).round() as i32;
+                let gap = (10.0 * s).round() as i32;
+
+                for (idx, (target, label, display, has_custom)) in hk_rows.iter().enumerate() {
+                    let reset_rc = PhysicalRect::new(
+                        content_x + content_w - pt.card_pad_x - reset_w,
+                        hky + (pt.row_h - pt.btn_h) / 2,
+                        reset_w as u32,
+                        pt.btn_h as u32,
+                    );
+                    let rec_rc = PhysicalRect::new(
+                        reset_rc.x - gap - rec_w,
+                        hky + (pt.row_h - pt.btn_h) / 2,
+                        rec_w as u32,
+                        pt.btn_h as u32,
+                    );
+                    texts.push(TextRun {
+                        x: ix,
+                        y: hky,
+                        width: (rec_rc.x - ix - gap).max(100),
+                        height: pt.row_h,
+                        text: (*label).into(),
+                        style: TextStyle::UiBody,
+                        align: TextAlign::Left,
+                        color: TOOLBAR_ICON,
+                    });
+
+                    let is_recording = st.recording_hotkey == Some(*target);
+                    let rec_text = if is_recording {
+                        "请按下新快捷键 (Esc 取消)"
+                    } else {
+                        display.as_str()
+                    };
+                    draw_modern_button(
+                        &mut surface,
+                        rec_rc,
+                        rec_text,
+                        ButtonStyle {
+                            variant: if is_recording {
+                                ButtonVariant::Primary
+                            } else {
+                                ButtonVariant::Secondary
+                            },
+                            hovered: st.hovered == Some(ControlId::RecordHotkey(*target)),
+                            disabled: false,
+                        },
+                        pt,
+                        &mut texts,
+                    );
+                    st.hits.push(HitItem {
+                        id: ControlId::RecordHotkey(*target),
+                        rect: rec_rc,
+                    });
+
+                    draw_modern_button(
+                        &mut surface,
+                        reset_rc,
+                        "默认",
+                        ButtonStyle {
+                            variant: ButtonVariant::Secondary,
+                            hovered: st.hovered == Some(ControlId::ResetHotkey(*target)),
+                            disabled: !*has_custom,
+                        },
+                        pt,
+                        &mut texts,
+                    );
+                    st.hits.push(HitItem {
+                        id: ControlId::ResetHotkey(*target),
+                        rect: reset_rc,
+                    });
+
+                    if idx + 1 < hk_rows.len() {
+                        surface.fill_rect(
+                            ix,
+                            hky + pt.row_h - 1,
+                            content_w - pt.card_pad_x * 2,
+                            1,
+                            PANEL_DIVIDER,
+                        );
+                    }
+                    hky += pt.row_h;
+                }
+                cy += hk_card_h + (22.0 * s).round() as i32;
+
+                // 2. 截图蒙层内置快捷键参考表
+                texts.push(TextRun {
+                    x: content_x,
+                    y: cy,
+                    width: content_w,
+                    height: (28.0 * s).round() as i32,
+                    text: "截图蒙层与贴图内置快捷键".into(),
+                    style: TextStyle::UiBodySemibold,
+                    align: TextAlign::Left,
+                    color: TOOLBAR_ICON,
+                });
+                cy += (34.0 * s).round() as i32;
+
+                let items: [(&str, &str); 12] = [
                     ("W / A / S / D", "逐像素（1px）微调鼠标光标位置"),
                     ("鼠标滚轮", "未框选时切换父/子 UI 吸附；标注时调粗细/圆角"),
                     ("Tab", "切换「窗口内 UI 元素」与「仅顶层窗口」吸附"),
                     ("方向键", "1px 移动选区（Shift 调大小 / Ctrl 10px 步进）"),
-                    ("Shift / C", "切换 HEX / RGB 色值格式 / 复制当前像素色值"),
-                    ("L / G", "对选区或悬停区域启动长截图 / 区域 GIF 录屏"),
-                    ("T", "对当前选区执行 OCR 识别与翻译"),
-                    ("Ctrl+T / F3", "将当前选区贴图到桌面置顶显示"),
+                    ("M", "开关屏幕像素标尺与全屏十字测距线"),
+                    ("R / Shift+R", "恢复上次截图选区 / 立即重复复制上次选区"),
+                    (", / .", "打开截图历史中心查看并复用历史截图"),
+                    (
+                        "Shift / C",
+                        "切换 HEX / RGB 色值格式 / 复制色值（记录最近 10 个）",
+                    ),
+                    ("L / G", "对选区或悬停区域启动长截图 / 区域 MP4·GIF 录屏"),
+                    ("T / E", "对选区或贴图执行 OCR 识别 / 贴图进入二次标注"),
+                    ("F2", "将当前选区贴图到桌面置顶显示"),
                     (
                         "Ctrl+S / Enter",
                         "保存为 PNG / 复制到剪贴板（Esc 或右键退出）",
                     ),
                 ];
-                let row_h = (44.0 * s).round() as i32;
+                let row_h = (42.0 * s).round() as i32;
                 let card_h = pt.card_pad_y * 2 + row_h * items.len() as i32;
                 let card = PhysicalRect::new(content_x, cy, content_w as u32, card_h as u32);
                 draw_panel_card(&mut surface, card, pt);
                 let mut ry = cy + pt.card_pad_y;
-                let ix = content_x + pt.card_pad_x;
                 let key_w = (146.0 * s).round() as i32;
                 let pill_h = (28.0 * s).round() as i32;
                 for (idx, &(k, d)) in items.iter().enumerate() {
@@ -1455,10 +1925,12 @@ fn render_settings(st: &mut SettingsState, hdc: HDC) {
                 cy += card_h;
             }
             SettingsTab::About => {
-                let card_h = pt.card_pad_y * 2 + pt.row_h * 4;
+                let card_h = pt.card_pad_y * 2 + pt.row_h * 5;
                 let card = PhysicalRect::new(content_x, cy, content_w as u32, card_h as u32);
                 draw_panel_card(&mut surface, card, pt);
                 let mut ry = cy + pt.card_pad_y;
+                let ver_text =
+                    format!("RustPin v{CURRENT_VERSION}（单文件绿色便携版 · MIT 开源协议）");
                 push_info_row(
                     &mut surface,
                     &mut texts,
@@ -1466,7 +1938,7 @@ fn render_settings(st: &mut SettingsState, hdc: HDC) {
                     ry,
                     content_w,
                     "软件版本",
-                    "RustPin v0.1.0（单文件绿色便携版 · MIT 开源协议）",
+                    &ver_text,
                     true,
                 );
                 ry += pt.row_h;
@@ -1477,7 +1949,7 @@ fn render_settings(st: &mut SettingsState, hdc: HDC) {
                     ry,
                     content_w,
                     "核心特性",
-                    "多屏混合 DPI · 矢量标注 · 贴图 · 多引擎 OCR · 长截图 · GIF 录屏",
+                    "多屏混合 DPI · 矢量标注 · 贴图 · 多引擎 OCR · 长截图 · MP4/GIF 录屏",
                     true,
                 );
                 ry += pt.row_h;
@@ -1492,7 +1964,98 @@ fn render_settings(st: &mut SettingsState, hdc: HDC) {
                     true,
                 );
                 ry += pt.row_h;
+
+                // 检查更新行
                 let ix = content_x + pt.card_pad_x;
+                let upd_w = (128.0 * s).round() as i32;
+                let upd_rc = PhysicalRect::new(
+                    ix,
+                    ry + (pt.row_h - pt.btn_h) / 2,
+                    upd_w as u32,
+                    pt.btn_h as u32,
+                );
+                let upd_label = if st.update_checking {
+                    "正在检查..."
+                } else {
+                    "检查更新"
+                };
+                draw_modern_button(
+                    &mut surface,
+                    upd_rc,
+                    upd_label,
+                    ButtonStyle {
+                        variant: ButtonVariant::Primary,
+                        hovered: st.hovered == Some(ControlId::CheckUpdate),
+                        disabled: st.update_checking,
+                    },
+                    pt,
+                    &mut texts,
+                );
+                st.hits.push(HitItem {
+                    id: ControlId::CheckUpdate,
+                    rect: upd_rc,
+                });
+
+                let mut status_left = upd_rc.right() + (12.0 * s).round() as i32;
+                if let Some((_, _, Some(_))) = &st.update_status {
+                    let dl_w = (96.0 * s).round() as i32;
+                    let dl_rc = PhysicalRect::new(
+                        status_left,
+                        ry + (pt.row_h - pt.btn_h) / 2,
+                        dl_w as u32,
+                        pt.btn_h as u32,
+                    );
+                    draw_modern_button(
+                        &mut surface,
+                        dl_rc,
+                        "前往下载",
+                        ButtonStyle {
+                            variant: ButtonVariant::Secondary,
+                            hovered: st.hovered == Some(ControlId::OpenReleaseUrl),
+                            disabled: false,
+                        },
+                        pt,
+                        &mut texts,
+                    );
+                    st.hits.push(HitItem {
+                        id: ControlId::OpenReleaseUrl,
+                        rect: dl_rc,
+                    });
+                    status_left = dl_rc.right() + (12.0 * s).round() as i32;
+                }
+
+                let (upd_msg, upd_color) = if st.update_checking {
+                    (
+                        "正在查询 GitHub Releases 最新版本...".to_string(),
+                        TEXT_HINT,
+                    )
+                } else if let Some((ok, msg, _)) = &st.update_status {
+                    (msg.clone(), if *ok { SUCCESS_TEXT } else { DANGER })
+                } else {
+                    (
+                        "通过 GitHub Releases 检查便携版新版本".to_string(),
+                        TEXT_HINT,
+                    )
+                };
+                texts.push(TextRun {
+                    x: status_left,
+                    y: ry,
+                    width: (content_x + content_w - pt.card_pad_x - status_left).max(80),
+                    height: pt.row_h,
+                    text: upd_msg,
+                    style: TextStyle::UiCaption,
+                    align: TextAlign::LeftEllipsis,
+                    color: upd_color,
+                });
+                surface.fill_rect(
+                    ix,
+                    ry + pt.row_h - 1,
+                    content_w - pt.card_pad_x * 2,
+                    1,
+                    PANEL_DIVIDER,
+                );
+                ry += pt.row_h;
+
                 let btn_w = (144.0 * s).round() as i32;
                 let btn_rect = PhysicalRect::new(
                     ix,
@@ -1505,7 +2068,7 @@ fn render_settings(st: &mut SettingsState, hdc: HDC) {
                     btn_rect,
                     "打开数据目录",
                     ButtonStyle {
-                        variant: ButtonVariant::Primary,
+                        variant: ButtonVariant::Secondary,
                         hovered: st.hovered == Some(ControlId::OpenConfigDir),
                         disabled: false,
                     },
@@ -1533,6 +2096,7 @@ fn render_settings(st: &mut SettingsState, hdc: HDC) {
     let history_limit = st.config.history_limit;
     let default_window_snap = st.config.default_window_snap;
     let ocr_engine = st.config.ocr_engine.clone();
+    let ai_protocol = st.config.ai_ocr_protocol.clone();
     let mut overlay_hits: Vec<HitItem> = Vec::new();
 
     blit_surface_with_overlay(
@@ -1563,6 +2127,13 @@ fn render_settings(st: &mut SettingsState, hdc: HDC) {
                     OCR_OPTIONS
                         .iter()
                         .position(|(k, _)| *k == ocr_engine)
+                        .unwrap_or(0),
+                ),
+                DropdownId::AiProtocol => (
+                    AI_PROTOCOL_OPTIONS.iter().map(|(_, l)| *l).collect(),
+                    AI_PROTOCOL_OPTIONS
+                        .iter()
+                        .position(|(k, _)| *k == ai_protocol)
                         .unwrap_or(0),
                 ),
             };
@@ -1632,6 +2203,42 @@ unsafe extern "system" fn settings_wnd_proc(
 ) -> LRESULT {
     match msg {
         WM_ERASEBKGND => LRESULT(1),
+        WM_CTLCOLOREDIT => {
+            let hdc = HDC(wparam.0 as *mut _);
+            SetBkColor(hdc, COLORREF(0x00FF_FFFF));
+            SetTextColor(hdc, COLORREF(0x0029_231F));
+            LRESULT(GetStockObject(WHITE_BRUSH).0 as isize)
+        }
+        WM_COMMAND => {
+            let code = ((wparam.0 >> 16) & 0xFFFF) as u32;
+            let ctrl = HWND(lparam.0 as *mut _);
+            let mut hide_edit: Option<HWND> = None;
+            SETTINGS_WIN.with(|slot| {
+                let Ok(mut guard) = slot.try_borrow_mut() else {
+                    return;
+                };
+                if let Some(st) = guard.as_mut() {
+                    if ctrl == st.inline_edit {
+                        if code == EN_CHANGE && !st.syncing_edit {
+                            if let Some(inp) = st.focused_input {
+                                apply_edit_text(st, inp);
+                                let _ = InvalidateRect(hwnd, None, false);
+                            }
+                        } else if code == EN_KILLFOCUS && !st.syncing_edit {
+                            if let Some(inp) = st.focused_input.take() {
+                                apply_edit_text(st, inp);
+                                hide_edit = Some(st.inline_edit);
+                                let _ = InvalidateRect(hwnd, None, false);
+                            }
+                        }
+                    }
+                }
+            });
+            if let Some(ed) = hide_edit {
+                let _ = ShowWindow(ed, SW_HIDE);
+            }
+            LRESULT(0)
+        }
         WM_GETMINMAXINFO => {
             let mmi = &mut *(lparam.0 as *mut MINMAXINFO);
             let s = SETTINGS_WIN
@@ -1644,16 +2251,24 @@ unsafe extern "system" fn settings_wnd_proc(
         WM_SIZE => {
             let nw = (lparam.0 & 0xFFFF) as i16 as i32;
             let nh = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+            let mut hide_edit: Option<HWND> = None;
             SETTINGS_WIN.with(|slot| {
                 if let Some(st) = slot.borrow_mut().as_mut() {
                     if nw > 0 && nh > 0 {
                         st.width = nw;
                         st.height = nh;
                         st.open_dropdown = None;
+                        if let Some(inp) = st.focused_input.take() {
+                            apply_edit_text(st, inp);
+                            hide_edit = Some(st.inline_edit);
+                        }
                         let _ = InvalidateRect(hwnd, None, false);
                     }
                 }
             });
+            if let Some(ed) = hide_edit {
+                let _ = ShowWindow(ed, SW_HIDE);
+            }
             LRESULT(0)
         }
         WM_PAINT => {
@@ -1695,23 +2310,78 @@ unsafe extern "system" fn settings_wnd_proc(
             });
             LRESULT(0)
         }
+        WM_AI_TEST_DONE => {
+            if lparam.0 != 0 {
+                let res = Box::from_raw(lparam.0 as *mut Result<String, String>);
+                SETTINGS_WIN.with(|slot| {
+                    if let Some(st) = slot.borrow_mut().as_mut() {
+                        st.ai_testing = false;
+                        st.ai_test_status = Some(match *res {
+                            Ok(reply) => {
+                                let preview: String = reply.chars().take(24).collect();
+                                (true, format!("✓ 连接成功（模型响应：{preview}）"))
+                            }
+                            Err(err) => (false, format!("✗ {err}")),
+                        });
+                        let _ = InvalidateRect(hwnd, None, false);
+                    }
+                });
+            }
+            LRESULT(0)
+        }
+        WM_UPDATE_CHECK_DONE => {
+            if lparam.0 != 0 {
+                let res = Box::from_raw(lparam.0 as *mut UpdateCheckResult);
+                SETTINGS_WIN.with(|slot| {
+                    if let Some(st) = slot.borrow_mut().as_mut() {
+                        st.update_checking = false;
+                        st.update_status = Some(match *res {
+                            UpdateCheckResult::UpToDate { current } => {
+                                (true, format!("✓ 当前已是最新版本 (v{current})"), None)
+                            }
+                            UpdateCheckResult::UpdateAvailable {
+                                current,
+                                latest,
+                                url,
+                            } => (
+                                true,
+                                format!("发现新版本 {latest}（当前 v{current}）"),
+                                Some(url),
+                            ),
+                            UpdateCheckResult::NoReleasePublished { current } => (
+                                true,
+                                format!("暂未发布线上 Release（当前 v{current}）"),
+                                None,
+                            ),
+                            UpdateCheckResult::Failed(err) => (false, format!("✗ {err}"), None),
+                        });
+                        let _ = InvalidateRect(hwnd, None, false);
+                    }
+                });
+            }
+            LRESULT(0)
+        }
         WM_SETCURSOR => {
-            let kind = SETTINGS_WIN.with(|slot| {
-                slot.borrow().as_ref().map(|st| match st.hovered {
-                    Some(ControlId::Input(_)) => CursorKind::IBeam,
-                    Some(_) => CursorKind::Hand,
-                    None => CursorKind::Arrow,
-                })
-            });
-            if let Some(k) = kind {
-                if apply_cursor(k) {
-                    return LRESULT(1);
+            let hit_test = (lparam.0 & 0xFFFF) as u32;
+            if wparam.0 == hwnd.0 as usize && hit_test == HTCLIENT {
+                let kind = SETTINGS_WIN.with(|slot| {
+                    slot.borrow().as_ref().map(|st| match st.hovered {
+                        Some(ControlId::Input(_)) => CursorKind::IBeam,
+                        Some(_) => CursorKind::Hand,
+                        None => CursorKind::Arrow,
+                    })
+                });
+                if let Some(k) = kind {
+                    if apply_cursor(k) {
+                        return LRESULT(1);
+                    }
                 }
             }
             DefWindowProcW(hwnd, msg, wparam, lparam)
         }
         WM_MOUSEWHEEL => {
             let delta = ((wparam.0 >> 16) as i16) as i32;
+            let mut hide_edit: Option<HWND> = None;
             SETTINGS_WIN.with(|slot| {
                 if let Some(st) = slot.borrow_mut().as_mut() {
                     if st.open_dropdown.is_some() {
@@ -1720,20 +2390,34 @@ unsafe extern "system" fn settings_wnd_proc(
                     let step = (44.0 * st.scale).round() as i32;
                     let next = (st.scroll_y - delta.signum() * step).clamp(0, st.max_scroll);
                     if next != st.scroll_y {
+                        if let Some(inp) = st.focused_input.take() {
+                            apply_edit_text(st, inp);
+                            hide_edit = Some(st.inline_edit);
+                        }
                         st.scroll_y = next;
                         let _ = InvalidateRect(hwnd, None, false);
                     }
                 }
             });
+            if let Some(ed) = hide_edit {
+                let _ = ShowWindow(ed, SW_HIDE);
+            }
             LRESULT(0)
         }
         WM_LBUTTONDOWN => {
             let pt = mouse_point(lparam);
+            let mut open_edit: Option<(HWND, String, PhysicalRect, f32)> = None;
+            let mut hide_edit: Option<HWND> = None;
             SETTINGS_WIN.with(|slot| {
                 if let Some(st) = slot.borrow_mut().as_mut() {
                     let hit = st.hits.iter().rev().find(|h| h.rect.contains(pt)).copied();
-                    let was_input = st.focused_input;
-                    st.focused_input = None;
+                    if let Some(prev_inp) = st.focused_input.take() {
+                        apply_edit_text(st, prev_inp);
+                        hide_edit = Some(st.inline_edit);
+                    }
+                    if !matches!(hit.map(|h| h.id), Some(ControlId::RecordHotkey(_))) {
+                        st.recording_hotkey = None;
+                    }
 
                     match hit.map(|h| (h.id, h.rect)) {
                         Some((ControlId::DropdownOption(dd_id, idx), _)) => {
@@ -1755,6 +2439,13 @@ unsafe extern "system" fn settings_wnd_proc(
                                     if let Some(&(k, _)) = OCR_OPTIONS.get(idx) {
                                         st.config.ocr_engine = k.to_string();
                                         persist_config(st, "OCR 引擎已保存", false);
+                                    }
+                                }
+                                DropdownId::AiProtocol => {
+                                    if let Some(&(k, _)) = AI_PROTOCOL_OPTIONS.get(idx) {
+                                        st.config.ai_ocr_protocol = k.to_string();
+                                        st.ai_test_status = None;
+                                        persist_config(st, "接口协议已保存", false);
                                     }
                                 }
                             }
@@ -1793,9 +2484,73 @@ unsafe extern "system" fn settings_wnd_proc(
                             st.config.ocr_fallback_windows = !st.config.ocr_fallback_windows;
                             persist_config(st, "设置已自动保存", false);
                         }
-                        Some((ControlId::Input(inp), _)) => {
+                        Some((ControlId::Input(inp), rect)) => {
                             st.open_dropdown = None;
                             st.focused_input = Some(inp);
+                            st.syncing_edit = true;
+                            hide_edit = None;
+                            let val = input_field_mut(&mut st.config, inp).clone();
+                            open_edit = Some((st.inline_edit, val, rect, st.scale));
+                        }
+                        Some((ControlId::RecordHotkey(target), _)) => {
+                            st.open_dropdown = None;
+                            if st.recording_hotkey == Some(target) {
+                                st.recording_hotkey = None;
+                            } else {
+                                st.recording_hotkey = Some(target);
+                                st.saved_notice = Some("请按下新的全局快捷键".into());
+                            }
+                        }
+                        Some((ControlId::ResetHotkey(target), _)) => {
+                            st.open_dropdown = None;
+                            st.recording_hotkey = None;
+                            let slot = match target {
+                                HotkeyTarget::Capture => &mut st.config.hotkey_capture,
+                                HotkeyTarget::Pin => &mut st.config.hotkey_pin,
+                                HotkeyTarget::TogglePins => &mut st.config.hotkey_toggle_pins,
+                            };
+                            if !slot.is_empty() {
+                                slot.clear();
+                                persist_config(st, "已恢复默认快捷键", false);
+                            }
+                        }
+                        Some((ControlId::RecentColor(idx), _)) => {
+                            st.open_dropdown = None;
+                            if let Some(color) = st.config.recent_colors.get(idx) {
+                                if write_text_to_clipboard(color).is_ok() {
+                                    st.saved_notice = Some(format!("已复制 {color}"));
+                                }
+                            }
+                        }
+                        Some((ControlId::CheckUpdate, _)) => {
+                            st.open_dropdown = None;
+                            if !st.update_checking {
+                                st.update_checking = true;
+                                st.update_status = None;
+                                let hwnd_raw = hwnd.0 as isize;
+                                std::thread::spawn(move || {
+                                    let res = check_github_latest_release();
+                                    let payload = Box::into_raw(Box::new(res));
+                                    unsafe {
+                                        let _ = PostMessageW(
+                                            HWND(hwnd_raw as *mut _),
+                                            WM_UPDATE_CHECK_DONE,
+                                            WPARAM(0),
+                                            LPARAM(payload as isize),
+                                        );
+                                    }
+                                });
+                            }
+                        }
+                        Some((ControlId::OpenReleaseUrl, _)) => {
+                            st.open_dropdown = None;
+                            if let Some((_, _, Some(url))) = &st.update_status {
+                                use std::os::windows::process::CommandExt;
+                                let _ = Command::new("cmd")
+                                    .args(["/C", "start", "", url])
+                                    .creation_flags(0x0800_0000)
+                                    .spawn();
+                            }
                         }
                         Some((ControlId::OpenConfigDir, _)) => {
                             st.open_dropdown = None;
@@ -1828,91 +2583,213 @@ unsafe extern "system" fn settings_wnd_proc(
                             if found_any {
                                 persist_config(st, "已自动填充检测路径", false);
                             } else {
-                                st.saved_notice = Some("未检测到本地组件");
+                                st.saved_notice = Some("未检测到本地组件".into());
+                            }
+                        }
+                        Some((ControlId::TestAiOcr, _)) => {
+                            st.open_dropdown = None;
+                            let ocr_cfg = st.config.to_ocr_config();
+                            let engine = AiVisionOcrEngine::new(ocr_cfg.ai_vision);
+                            if !st.ai_testing && rustpin_ocr::OcrEngine::is_available(&engine) {
+                                st.ai_testing = true;
+                                st.ai_test_status = None;
+                                let hwnd_raw = hwnd.0 as isize;
+                                std::thread::spawn(move || {
+                                    let res = engine.test_connection().map_err(|e| e.to_string());
+                                    let payload = Box::into_raw(Box::new(res));
+                                    unsafe {
+                                        let _ = PostMessageW(
+                                            HWND(hwnd_raw as *mut _),
+                                            WM_AI_TEST_DONE,
+                                            WPARAM(0),
+                                            LPARAM(payload as isize),
+                                        );
+                                    }
+                                });
                             }
                         }
                         Some((ControlId::ResetDefaults, _)) => {
                             st.open_dropdown = None;
                             st.config = AppConfig::default();
+                            st.ai_test_status = None;
                             persist_config(st, "已恢复默认设置", true);
                         }
                         None => {
                             st.open_dropdown = None;
-                            if was_input.is_some() {
-                                persist_config(st, "设置已自动保存", false);
-                            }
                         }
                     }
                     let _ = InvalidateRect(hwnd, None, false);
                 }
             });
-            LRESULT(0)
-        }
-        WM_KEYDOWN => {
-            let vk = wparam.0 as u16;
-            let ctrl_down = GetKeyState(VK_CONTROL.0 as i32) < 0;
-            SETTINGS_WIN.with(|slot| {
-                if let Some(st) = slot.borrow_mut().as_mut() {
-                    if vk == VK_ESCAPE.0 {
-                        st.open_dropdown = None;
-                        if st.focused_input.take().is_some() {
-                            persist_config(st, "设置已自动保存", false);
-                        }
-                        let _ = InvalidateRect(hwnd, None, false);
-                    } else if vk == VK_RETURN.0 && st.focused_input.take().is_some() {
-                        persist_config(st, "设置已自动保存", false);
-                        let _ = InvalidateRect(hwnd, None, false);
-                    } else if vk == b'V' as u16 && ctrl_down {
-                        if let Some(inp) = st.focused_input {
-                            if let Ok(Some(ClipboardContent::Text(clip))) = read_clipboard_content()
-                            {
-                                let clean = clip.trim().trim_matches('"');
-                                if !clean.is_empty() {
-                                    input_field_mut(&mut st.config, inp).push_str(clean);
-                                    persist_config(st, "已粘贴并保存", false);
-                                    let _ = InvalidateRect(hwnd, None, false);
-                                }
-                            }
-                        }
-                    } else if vk == VK_BACK.0 {
-                        if let Some(inp) = st.focused_input {
-                            input_field_mut(&mut st.config, inp).pop();
-                            let _ = InvalidateRect(hwnd, None, false);
-                        }
+            if let Some(ed) = hide_edit {
+                let _ = ShowWindow(ed, SW_HIDE);
+            }
+            if let Some((ed, val, rect, scale)) = open_edit {
+                let pad_x = (10.0 * scale).round() as i32;
+                let edit_h = (20.0 * scale).round() as i32;
+                let edit_y = rect.y + ((rect.height as i32 - edit_h) / 2).max(2);
+                let _ = SetWindowTextW(ed, &HSTRING::from(val));
+                let _ = MoveWindow(
+                    ed,
+                    rect.x + pad_x,
+                    edit_y,
+                    (rect.width as i32 - pad_x * 2).max(20),
+                    edit_h,
+                    true,
+                );
+                let _ = ShowWindow(ed, SW_SHOW);
+                let _ = SetFocus(ed);
+                SendMessageW(ed, EM_SETSEL, WPARAM(0), LPARAM(-1));
+                SETTINGS_WIN.with(|slot| {
+                    if let Some(st) = slot.borrow_mut().as_mut() {
+                        st.syncing_edit = false;
                     }
-                }
-            });
-            LRESULT(0)
-        }
-        WM_CHAR => {
-            if let Some(ch) = char::from_u32(wparam.0 as u32) {
-                if !ch.is_control() {
-                    SETTINGS_WIN.with(|slot| {
-                        if let Some(st) = slot.borrow_mut().as_mut() {
-                            if let Some(inp) = st.focused_input {
-                                if inp == InputId::FilePrefix
-                                    && matches!(
-                                        ch,
-                                        '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|'
-                                    )
-                                {
-                                    return;
-                                }
-                                input_field_mut(&mut st.config, inp).push(ch);
-                                let _ = InvalidateRect(hwnd, None, false);
-                            }
-                        }
-                    });
-                }
+                });
             }
             LRESULT(0)
         }
-        WM_DESTROY => {
+        WM_KEYDOWN | WM_SYSKEYDOWN => {
+            let vk = wparam.0 as u16;
+            let ctrl = GetKeyState(VK_CONTROL.0 as i32) < 0;
+            let alt = GetKeyState(VK_MENU.0 as i32) < 0;
+            let shift = GetKeyState(VK_SHIFT.0 as i32) < 0;
+            let mut handled = false;
             SETTINGS_WIN.with(|slot| {
-                slot.borrow_mut().take();
+                if let Some(st) = slot.borrow_mut().as_mut() {
+                    if let Some(target) = st.recording_hotkey {
+                        handled = true;
+                        if vk == VK_ESCAPE.0 {
+                            st.recording_hotkey = None;
+                            st.saved_notice = None;
+                        } else if let Some(formatted) = format_hotkey(ctrl, alt, shift, vk) {
+                            match target {
+                                HotkeyTarget::Capture => st.config.hotkey_capture = formatted,
+                                HotkeyTarget::Pin => st.config.hotkey_pin = formatted,
+                                HotkeyTarget::TogglePins => {
+                                    st.config.hotkey_toggle_pins = formatted
+                                }
+                            }
+                            st.recording_hotkey = None;
+                            persist_config(st, "全局快捷键已生效", false);
+                        }
+                        let _ = InvalidateRect(hwnd, None, false);
+                    } else if vk == VK_ESCAPE.0 {
+                        handled = true;
+                        st.open_dropdown = None;
+                        let _ = InvalidateRect(hwnd, None, false);
+                    }
+                }
             });
+            if handled {
+                LRESULT(0)
+            } else {
+                DefWindowProcW(hwnd, msg, wparam, lparam)
+            }
+        }
+        WM_DESTROY => {
+            let font =
+                SETTINGS_WIN.with(|slot| slot.borrow_mut().take().map(|st| st.inline_edit_font));
+            if let Some(f) = font {
+                let _ = DeleteObject(f);
+            }
             LRESULT(0)
         }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
     }
+}
+
+fn parse_swatch_color(s: &str) -> Option<Rgba> {
+    let t = s.trim();
+    if let Some(hex) = t.strip_prefix('#') {
+        return match hex.len() {
+            6 => Some(Rgba::new(
+                u8::from_str_radix(&hex[0..2], 16).ok()?,
+                u8::from_str_radix(&hex[2..4], 16).ok()?,
+                u8::from_str_radix(&hex[4..6], 16).ok()?,
+                255,
+            )),
+            3 => Some(Rgba::new(
+                u8::from_str_radix(&hex[0..1], 16).ok()? * 17,
+                u8::from_str_radix(&hex[1..2], 16).ok()? * 17,
+                u8::from_str_radix(&hex[2..3], 16).ok()? * 17,
+                255,
+            )),
+            _ => None,
+        };
+    }
+    let inner = t
+        .strip_prefix("rgb(")
+        .or_else(|| t.strip_prefix("RGB("))?
+        .strip_suffix(')')?;
+    let mut parts = inner.split(',').map(|p| p.trim().parse::<u8>().ok());
+    Some(Rgba::new(
+        parts.next()??,
+        parts.next()??,
+        parts.next()??,
+        255,
+    ))
+}
+
+fn read_edit_text(hwnd: HWND) -> String {
+    unsafe {
+        let len = GetWindowTextLengthW(hwnd);
+        if len <= 0 {
+            return String::new();
+        }
+        let mut buf = vec![0u16; len as usize + 1];
+        let written = GetWindowTextW(hwnd, &mut buf);
+        String::from_utf16_lossy(&buf[..written as usize])
+    }
+}
+
+fn apply_edit_text(st: &mut SettingsState, inp: InputId) {
+    let mut text = read_edit_text(st.inline_edit);
+    if inp == InputId::FilePrefix {
+        text.retain(|ch| !matches!(ch, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|'));
+    }
+    let trimmed = text.trim_matches('"').to_string();
+    let slot = input_field_mut(&mut st.config, inp);
+    if *slot != trimmed {
+        *slot = trimmed;
+        if matches!(
+            inp,
+            InputId::AiOcrEndpoint | InputId::AiOcrModel | InputId::AiOcrApiKey
+        ) {
+            st.ai_test_status = None;
+        }
+        persist_config(st, "设置已自动保存", false);
+    }
+}
+
+/// 单行原生 EDIT 子类过程：补齐 Ctrl+A 全选，并拦截 Enter/Esc 结束编辑且消除系统提示音。
+unsafe extern "system" fn inline_edit_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_KEYDOWN => {
+            let vk = wparam.0 as u16;
+            if vk == b'A' as u16 && GetKeyState(VK_CONTROL.0 as i32) < 0 {
+                SendMessageW(hwnd, EM_SETSEL, WPARAM(0), LPARAM(-1));
+                return LRESULT(0);
+            }
+            if vk == VK_RETURN.0 || vk == VK_ESCAPE.0 {
+                if let Ok(parent) = GetParent(hwnd) {
+                    let _ = SetFocus(parent);
+                }
+                return LRESULT(0);
+            }
+        }
+        WM_CHAR => {
+            if matches!(wparam.0, 0x01 | 0x0D | 0x1B) {
+                return LRESULT(0);
+            }
+        }
+        _ => {}
+    }
+    let orig_ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+    let orig_proc: WNDPROC = std::mem::transmute::<isize, WNDPROC>(orig_ptr);
+    CallWindowProcW(orig_proc, hwnd, msg, wparam, lparam)
 }

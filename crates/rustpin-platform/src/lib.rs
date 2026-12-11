@@ -13,12 +13,15 @@ pub use clipboard::{
 };
 pub use dpi::enable_per_monitor_v2;
 pub use error::PlatformError;
-pub use hotkey::{HotKeyRegistration, HOTKEY_CAPTURE_ID, HOTKEY_PIN_ID};
+pub use hotkey::{
+    format_hotkey, parse_hotkey, HotKeyRegistration, ParsedHotKey, HOTKEY_CAPTURE_ID,
+    HOTKEY_PIN_ID, HOTKEY_TOGGLE_PINS_ID,
+};
 pub use instance::SingleInstance;
 pub use monitor::enumerate_monitors;
 pub use save::save_png_with_dialog;
 pub use tray::{
-    TrayIcon, CMD_CAPTURE, CMD_EXIT, CMD_HISTORY, CMD_PIN_CLIPBOARD, CMD_RESTORE_PIN, CMD_SETTINGS,
-    CMD_UNTHRU_PINS, WM_TRAY_ICON,
+    TrayIcon, CMD_CAPTURE, CMD_EXIT, CMD_HISTORY, CMD_PIN_CLIPBOARD, CMD_RECENT_COLOR_BASE,
+    CMD_RESTORE_PIN, CMD_SETTINGS, CMD_TOGGLE_PINS, CMD_UNTHRU_PINS, WM_TRAY_ICON,
 };
 pub use window::{collect_window_elements, enumerate_visible_windows, SnapWindow};

@@ -15,18 +15,20 @@ mod stitch_ui;
 mod text;
 mod theme;
 mod translate_ui;
+mod updater;
 
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use rustpin_capture::capture_desktop;
-use rustpin_core::CapturedFrame;
+use rustpin_core::{CapturedFrame, PhysicalRect};
 use rustpin_platform::{
     enable_per_monitor_v2, enumerate_monitors, enumerate_visible_windows, save_png_with_dialog,
     write_image_to_clipboard, write_text_to_clipboard, HotKeyRegistration, PlatformError,
     SingleInstance, TrayIcon, CMD_CAPTURE, CMD_EXIT, CMD_HISTORY, CMD_PIN_CLIPBOARD,
-    CMD_RESTORE_PIN, CMD_SETTINGS, CMD_UNTHRU_PINS, HOTKEY_CAPTURE_ID, HOTKEY_PIN_ID, WM_TRAY_ICON,
+    CMD_RECENT_COLOR_BASE, CMD_RESTORE_PIN, CMD_SETTINGS, CMD_TOGGLE_PINS, CMD_UNTHRU_PINS,
+    HOTKEY_CAPTURE_ID, HOTKEY_PIN_ID, HOTKEY_TOGGLE_PINS_ID, WM_TRAY_ICON,
 };
 use tracing::{error, info, warn};
 use tracing_subscriber::EnvFilter;
@@ -42,19 +44,107 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use crate::config::AppConfig;
 use crate::history::HistoryStore;
-use crate::overlay::{ActiveOverlay, WM_CAPTURE_DONE};
+use crate::overlay::{ActiveOverlay, OverlayOptions, WM_CAPTURE_DONE};
 use crate::session::CaptureOutcome;
+use crate::settings_ui::ActiveHotkeys;
 
 struct AppController {
     hwnd: HWND,
-    hotkey_label: &'static str,
-    pin_hotkey_label: Option<&'static str>,
+    tray: TrayIcon,
+    capture_hotkey: Option<HotKeyRegistration>,
+    pin_hotkey: Option<HotKeyRegistration>,
+    toggle_pins_hotkey: Option<HotKeyRegistration>,
     overlay: Option<ActiveOverlay>,
+    editing_pin: Option<HWND>,
     config: AppConfig,
     history: HistoryStore,
 }
 
 impl AppController {
+    fn active_hotkeys(&self) -> ActiveHotkeys {
+        ActiveHotkeys {
+            capture: self
+                .capture_hotkey
+                .as_ref()
+                .map(|h| h.label().to_string())
+                .unwrap_or_else(|| "未绑定".into()),
+            pin: self.pin_hotkey.as_ref().map(|h| h.label().to_string()),
+            toggle_pins: self
+                .toggle_pins_hotkey
+                .as_ref()
+                .map(|h| h.label().to_string()),
+        }
+    }
+
+    fn build_tray_tooltip(&self) -> String {
+        let cap = self
+            .capture_hotkey
+            .as_ref()
+            .map(|h| h.label())
+            .unwrap_or("未绑定");
+        match self.pin_hotkey.as_ref().map(|h| h.label()) {
+            Some(p) => format!("RustPin ({cap} / {p})"),
+            None => format!("RustPin ({cap})"),
+        }
+    }
+
+    /// 释放旧热键并按当前配置重新注册全局热键，返回冲突提示（如有）。
+    fn rebind_hotkeys(&mut self) -> Option<String> {
+        self.capture_hotkey = None;
+        self.pin_hotkey = None;
+        self.toggle_pins_hotkey = None;
+
+        let mut any_conflict = false;
+        match HotKeyRegistration::register_capture(self.hwnd, &self.config.hotkey_capture) {
+            Ok(reg) => self.capture_hotkey = Some(reg),
+            Err(err) => {
+                warn!("failed to bind capture hotkey: {err}");
+                any_conflict = true;
+            }
+        }
+        match HotKeyRegistration::register_pin(self.hwnd, &self.config.hotkey_pin) {
+            Ok(reg) => self.pin_hotkey = Some(reg),
+            Err(err) => {
+                warn!("failed to bind pin hotkey: {err}");
+                any_conflict = true;
+            }
+        }
+        match HotKeyRegistration::register_toggle_pins(self.hwnd, &self.config.hotkey_toggle_pins) {
+            Ok(reg) => self.toggle_pins_hotkey = Some(reg),
+            Err(err) => {
+                warn!("failed to bind toggle-pins hotkey: {err}");
+                any_conflict = true;
+            }
+        }
+
+        let tooltip = self.build_tray_tooltip();
+        self.tray.update_tooltip(&tooltip);
+
+        any_conflict.then(|| "部分快捷键被占用，请在设置中更换".to_string())
+    }
+
+    fn apply_config(&mut self, next: AppConfig) -> (ActiveHotkeys, Option<String>) {
+        let hotkeys_changed = self.config.hotkey_capture != next.hotkey_capture
+            || self.config.hotkey_pin != next.hotkey_pin
+            || self.config.hotkey_toggle_pins != next.hotkey_toggle_pins;
+        self.config = next;
+        let warning = if hotkeys_changed {
+            self.rebind_hotkeys()
+        } else {
+            None
+        };
+        (self.active_hotkeys(), warning)
+    }
+
+    fn remember_selection(&mut self, rect: PhysicalRect) {
+        if self.config.last_selection != Some(rect) {
+            self.config.last_selection = Some(rect);
+            if let Err(err) = self.config.save() {
+                warn!("failed to persist last selection: {err}");
+            }
+        }
+    }
+
     fn archive_capture(&mut self, frame: &CapturedFrame, kind: &str, auto_save: bool) {
         if let Err(err) = self
             .history
@@ -113,10 +203,15 @@ impl AppController {
             monitors,
             snapshot,
             snap_rects,
-            self.config.show_shortcut_guide,
-            self.config.default_window_snap,
+            OverlayOptions {
+                show_shortcut_guide: self.config.show_shortcut_guide,
+                default_window_snap: self.config.default_window_snap,
+                last_selection: self.config.last_selection,
+                initial_selection: None,
+            },
         ) {
             Ok(overlay) => {
+                self.editing_pin = None;
                 self.overlay = Some(overlay);
                 info!(
                     elapsed_ms = started.elapsed().as_millis(),
@@ -127,10 +222,50 @@ impl AppController {
         }
     }
 
+    /// 打开贴图二次标注：将原分辨率贴图合成到桌面画布并预选中该区域，复用完整矢量标注工具栏。
+    fn start_pin_annotate(&mut self, pin_hwnd: HWND, pin_frame: CapturedFrame) {
+        if self.overlay.is_some() {
+            return;
+        }
+        let monitors = match enumerate_monitors() {
+            Ok(m) if !m.is_empty() => m,
+            _ => return,
+        };
+        let mut snapshot = match capture_desktop(&monitors) {
+            Ok(frame) => frame,
+            Err(err) => {
+                error!("desktop capture failed for pin annotate: {err}");
+                return;
+            }
+        };
+
+        let placed = place_frame_onto_snapshot(&mut snapshot, &pin_frame);
+        match ActiveOverlay::start(
+            self.hwnd,
+            monitors,
+            snapshot,
+            Vec::new(),
+            OverlayOptions {
+                show_shortcut_guide: false,
+                default_window_snap: true,
+                last_selection: self.config.last_selection,
+                initial_selection: Some(placed),
+            },
+        ) {
+            Ok(overlay) => {
+                self.editing_pin = Some(pin_hwnd);
+                self.overlay = Some(overlay);
+                info!("opened vector annotation editor for pinned image");
+            }
+            Err(err) => error!("failed to open pin annotation overlay: {err}"),
+        }
+    }
+
     fn complete_capture(&mut self) {
         let Some(overlay) = self.overlay.take() else {
             return;
         };
+        let editing_pin = self.editing_pin.take();
 
         // 先销毁所有全屏置顶 Overlay，再执行剪贴板写入或弹出系统保存对话框。
         let (snapshot, Some(outcome)) = overlay.take_result() else {
@@ -139,11 +274,21 @@ impl AppController {
 
         match outcome {
             CaptureOutcome::Cancelled => info!("capture cancelled"),
+            CaptureOutcome::OpenHistory => {
+                if let Err(err) = history_ui::open_history_window() {
+                    error!("failed to open history window from overlay: {err}");
+                }
+            }
             CaptureOutcome::CopyColor(color) => match write_text_to_clipboard(&color) {
-                Ok(()) => info!(%color, "copied color to clipboard"),
+                Ok(()) => {
+                    self.config.push_recent_color(&color);
+                    let _ = self.config.save();
+                    info!(%color, "copied color to clipboard");
+                }
                 Err(err) => error!("failed to copy color: {err}"),
             },
             CaptureOutcome::CopyImage(rect) => {
+                self.remember_selection(rect);
                 let Some(cropped) = snapshot.crop_global(rect) else {
                     return;
                 };
@@ -158,6 +303,7 @@ impl AppController {
                 }
             }
             CaptureOutcome::SaveImage(rect) => {
+                self.remember_selection(rect);
                 let Some(cropped) = snapshot.crop_global(rect) else {
                     return;
                 };
@@ -169,16 +315,24 @@ impl AppController {
                 }
             }
             CaptureOutcome::PinImage(rect) => {
+                self.remember_selection(rect);
                 let Some(cropped) = snapshot.crop_global(rect) else {
                     return;
                 };
                 self.archive_capture(&cropped, "贴图", true);
+                if let Some(pin_hwnd) = editing_pin {
+                    if pin::replace_pin_frame(pin_hwnd, cropped.clone()) {
+                        info!("updated pinned image with annotations");
+                        return;
+                    }
+                }
                 match pin::spawn_pin_window(cropped) {
                     Ok(()) => info!("pinned screenshot to desktop"),
                     Err(err) => error!("failed to spawn pin window: {err}"),
                 }
             }
             CaptureOutcome::TranslateImage(rect) => {
+                self.remember_selection(rect);
                 let Some(cropped) = snapshot.crop_global(rect) else {
                     return;
                 };
@@ -188,14 +342,20 @@ impl AppController {
                     Err(err) => error!("failed to open translation window: {err}"),
                 }
             }
-            CaptureOutcome::LongScreenshot(rect) => match stitch_ui::spawn_stitch_session(rect) {
-                Ok(()) => info!("started long screenshot session"),
-                Err(err) => error!("failed to start long screenshot: {err}"),
-            },
-            CaptureOutcome::RecordScreen(rect) => match record_ui::spawn_record_session(rect) {
-                Ok(()) => info!("started screen recording session"),
-                Err(err) => error!("failed to start screen recording: {err}"),
-            },
+            CaptureOutcome::LongScreenshot(rect) => {
+                self.remember_selection(rect);
+                match stitch_ui::spawn_stitch_session(rect) {
+                    Ok(()) => info!("started long screenshot session"),
+                    Err(err) => error!("failed to start long screenshot: {err}"),
+                }
+            }
+            CaptureOutcome::RecordScreen(rect) => {
+                self.remember_selection(rect);
+                match record_ui::spawn_record_session(rect) {
+                    Ok(()) => info!("started screen recording session"),
+                    Err(err) => error!("failed to start screen recording: {err}"),
+                }
+            }
         }
     }
 }
@@ -256,29 +416,40 @@ fn run_app() -> Result<(), PlatformError> {
         )?
     };
 
-    let hotkey = HotKeyRegistration::register_default(hwnd)?;
-    let pin_hotkey = HotKeyRegistration::register_pin(hwnd).ok();
-    let pin_label = pin_hotkey.as_ref().map(|h| h.label());
-    let tooltip = match pin_label {
-        Some(p) => format!("RustPin ({} / {})", hotkey.label(), p),
-        None => format!("RustPin ({})", hotkey.label()),
+    let config = AppConfig::load();
+    let capture_hotkey = HotKeyRegistration::register_capture(hwnd, &config.hotkey_capture).ok();
+    let pin_hotkey = HotKeyRegistration::register_pin(hwnd, &config.hotkey_pin).ok();
+    let toggle_pins_hotkey =
+        HotKeyRegistration::register_toggle_pins(hwnd, &config.hotkey_toggle_pins).ok();
+
+    let capture_label = capture_hotkey
+        .as_ref()
+        .map(|h| h.label())
+        .unwrap_or("未绑定");
+    let tooltip = match pin_hotkey.as_ref().map(|h| h.label()) {
+        Some(p) => format!("RustPin ({capture_label} / {p})"),
+        None => format!("RustPin ({capture_label})"),
     };
-    let _tray = TrayIcon::create(hwnd, &tooltip)?;
+    let tray = TrayIcon::create(hwnd, &tooltip)?;
+
+    info!(hotkey = %capture_label, "RustPin ready in system tray");
 
     let controller = Box::new(RefCell::new(AppController {
         hwnd,
-        hotkey_label: hotkey.label(),
-        pin_hotkey_label: pin_label,
+        tray,
+        capture_hotkey,
+        pin_hotkey,
+        toggle_pins_hotkey,
         overlay: None,
-        config: AppConfig::load(),
+        editing_pin: None,
+        config,
         history: HistoryStore::open_default(),
     }));
+    pin::set_controller_hwnd(hwnd);
     let controller_ptr = Box::into_raw(controller);
     unsafe {
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, controller_ptr as isize);
     }
-
-    info!(hotkey = hotkey.label(), "RustPin ready in system tray");
 
     let mut msg = MSG::default();
     unsafe {
@@ -309,12 +480,18 @@ unsafe extern "system" fn controller_wnd_proc(
 
     match msg {
         WM_HOTKEY => {
+            if settings_ui::is_recording_hotkey() {
+                return LRESULT(0);
+            }
             match wparam.0 as i32 {
                 HOTKEY_CAPTURE_ID => controller.borrow_mut().start_capture(),
                 HOTKEY_PIN_ID => {
                     if let Err(err) = crate::pin::pin_from_clipboard() {
                         error!("failed to pin clipboard: {err}");
                     }
+                }
+                HOTKEY_TOGGLE_PINS_ID => {
+                    let _ = crate::pin::toggle_all_pins_visibility();
                 }
                 _ => {}
             }
@@ -324,24 +501,46 @@ unsafe extern "system" fn controller_wnd_proc(
             controller.borrow_mut().complete_capture();
             LRESULT(0)
         }
+        pin::WM_PIN_ANNOTATE => {
+            if lparam.0 != 0 {
+                let payload = Box::from_raw(lparam.0 as *mut (HWND, CapturedFrame));
+                let (pin_hwnd, frame) = *payload;
+                controller.borrow_mut().start_pin_annotate(pin_hwnd, frame);
+            }
+            LRESULT(0)
+        }
         WM_TRAY_ICON => {
             match lparam.0 as u32 {
                 WM_LBUTTONDBLCLK => controller.borrow_mut().start_capture(),
                 WM_RBUTTONUP => {
-                    let ctrl = controller.borrow();
-                    TrayIcon::show_context_menu(hwnd, ctrl.hotkey_label, ctrl.pin_hotkey_label);
+                    let (active, colors) = {
+                        let c = controller.borrow();
+                        (c.active_hotkeys(), c.config.recent_colors.clone())
+                    };
+                    TrayIcon::show_context_menu(
+                        hwnd,
+                        &active.capture,
+                        active.pin.as_deref(),
+                        active.toggle_pins.as_deref(),
+                        crate::pin::are_pins_hidden(),
+                        &colors,
+                    );
                 }
                 _ => {}
             }
             LRESULT(0)
         }
         WM_COMMAND => {
-            match wparam.0 & 0xFFFF {
+            let cmd = wparam.0 & 0xFFFF;
+            match cmd {
                 CMD_CAPTURE => controller.borrow_mut().start_capture(),
                 CMD_PIN_CLIPBOARD => {
                     if let Err(err) = crate::pin::pin_from_clipboard() {
                         error!("failed to pin clipboard: {err}");
                     }
+                }
+                CMD_TOGGLE_PINS => {
+                    let _ = crate::pin::toggle_all_pins_visibility();
                 }
                 CMD_RESTORE_PIN => {
                     if let Err(err) = crate::pin::restore_last_pin() {
@@ -349,18 +548,32 @@ unsafe extern "system" fn controller_wnd_proc(
                     }
                 }
                 CMD_UNTHRU_PINS => crate::pin::disable_all_click_through(),
+                c if (CMD_RECENT_COLOR_BASE..CMD_RECENT_COLOR_BASE + 10).contains(&c) => {
+                    let idx = c - CMD_RECENT_COLOR_BASE;
+                    if let Some(color) = controller.borrow().config.recent_colors.get(idx).cloned()
+                    {
+                        if let Err(err) = write_text_to_clipboard(&color) {
+                            error!("failed to copy recent color: {err}");
+                        }
+                    }
+                }
                 CMD_HISTORY => {
                     if let Err(err) = history_ui::open_history_window() {
                         error!("failed to open history window: {err}");
                     }
                 }
                 CMD_SETTINGS => {
-                    let current = controller.borrow().config.clone();
+                    let (current, active) = {
+                        let c = controller.borrow();
+                        (c.config.clone(), c.active_hotkeys())
+                    };
                     let ctrl_addr = ptr as usize;
-                    if let Err(err) = settings_ui::open_settings_window(&current, move |next| {
-                        let c = &*(ctrl_addr as *const RefCell<AppController>);
-                        c.borrow_mut().config = next;
-                    }) {
+                    if let Err(err) =
+                        settings_ui::open_settings_window(&current, active, move |next| {
+                            let c = &*(ctrl_addr as *const RefCell<AppController>);
+                            c.borrow_mut().apply_config(next)
+                        })
+                    {
                         error!("failed to open settings window: {err}");
                     }
                 }
@@ -371,4 +584,29 @@ unsafe extern "system" fn controller_wnd_proc(
         }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
     }
+}
+
+/// 将贴图原分辨率画面贴合到桌面快照中（尽量保持原位置并限制在虚拟桌面内），返回预选区域。
+fn place_frame_onto_snapshot(snapshot: &mut CapturedFrame, pin: &CapturedFrame) -> PhysicalRect {
+    let sb = snapshot.bounds;
+    let w = pin.width().min(sb.width);
+    let h = pin.height().min(sb.height);
+    let max_x = sb.right() - w as i32;
+    let max_y = sb.bottom() - h as i32;
+    let gx = pin.bounds.x.clamp(sb.x, max_x);
+    let gy = pin.bounds.y.clamp(sb.y, max_y);
+
+    let dst_x0 = (gx - sb.x) as usize;
+    let dst_y0 = (gy - sb.y) as usize;
+    let dst_w = sb.width as usize;
+    let src_w = pin.width() as usize;
+    let copy_bytes = w as usize * 4;
+
+    for y in 0..h as usize {
+        let src_off = y * src_w * 4;
+        let dst_off = ((dst_y0 + y) * dst_w + dst_x0) * 4;
+        snapshot.bgra[dst_off..dst_off + copy_bytes]
+            .copy_from_slice(&pin.bgra[src_off..src_off + copy_bytes]);
+    }
+    PhysicalRect::new(gx, gy, w, h)
 }

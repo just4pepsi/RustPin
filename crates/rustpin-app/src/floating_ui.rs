@@ -477,21 +477,18 @@ pub(crate) fn draw_modern_input(
         border,
     );
     let pad = (12.0 * pt.scale).round() as i32;
-    let display = if focused {
-        format!("{value}|")
-    } else {
-        value.to_string()
-    };
-    texts.push(TextRun {
-        x: rect.x + pad,
-        y: rect.y,
-        width: (rect.width as i32 - pad * 2).max(20),
-        height: rect.height as i32,
-        text: display,
-        style: TextStyle::UiBody,
-        align: TextAlign::LeftEllipsis,
-        color: TOOLBAR_ICON,
-    });
+    if !focused {
+        texts.push(TextRun {
+            x: rect.x + pad,
+            y: rect.y,
+            width: (rect.width as i32 - pad * 2).max(20),
+            height: rect.height as i32,
+            text: value.to_string(),
+            style: TextStyle::UiBody,
+            align: TextAlign::LeftEllipsis,
+            color: TOOLBAR_ICON,
+        });
+    }
 }
 
 /// 将自绘 BGRA 像素缓冲与 ClearType 文本合成为双缓冲并一次性贴到目标 DC（无闪烁）。

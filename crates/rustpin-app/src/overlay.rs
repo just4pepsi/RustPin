@@ -20,8 +20,8 @@ use windows::Win32::UI::Input::Ime::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, RegisterHotKey, ReleaseCapture, SetCapture, SetFocus, UnregisterHotKey,
-    HOT_KEY_MODIFIERS, VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_F3, VK_LEFT, VK_RETURN, VK_RIGHT,
-    VK_SHIFT, VK_TAB, VK_UP,
+    HOT_KEY_MODIFIERS, VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_F2, VK_LEFT, VK_OEM_COMMA, VK_OEM_PERIOD,
+    VK_RETURN, VK_RIGHT, VK_SHIFT, VK_TAB, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetCursorPos, GetWindowLongPtrW, LoadCursorW,
@@ -168,6 +168,15 @@ impl OverlayInner {
     }
 }
 
+/// 截图蒙层启动偏好与初始状态配置。
+#[derive(Debug, Clone, Copy, Default)]
+pub struct OverlayOptions {
+    pub show_shortcut_guide: bool,
+    pub default_window_snap: bool,
+    pub last_selection: Option<PhysicalRect>,
+    pub initial_selection: Option<PhysicalRect>,
+}
+
 /// 为每块显示器独立创建物理像素 1:1 贴合的全屏无边框 Overlay，规避混合 DPI 跨屏模糊与错位。
 pub struct ActiveOverlay {
     inner: Option<OverlayInner>,
@@ -179,8 +188,7 @@ impl ActiveOverlay {
         monitors: Vec<MonitorInfo>,
         snapshot: CapturedFrame,
         snap_windows: Vec<SnapWindow>,
-        show_shortcut_guide: bool,
-        default_window_snap: bool,
+        options: OverlayOptions,
     ) -> Result<Self, windows::core::Error> {
         register_overlay_class();
 
@@ -200,7 +208,15 @@ impl ActiveOverlay {
             snap_windows,
             PhysicalPoint::new(cursor.x, cursor.y),
         );
-        session.apply_preferences(show_shortcut_guide, default_window_snap);
+        session.apply_preferences(
+            options.show_shortcut_guide,
+            options.default_window_snap,
+            options.last_selection,
+        );
+        if let Some(sel) = options.initial_selection {
+            session.selection = Some(sel);
+            session.hovered_snap = None;
+        }
 
         let shared = Rc::new(RefCell::new(SharedState {
             controller,
@@ -583,7 +599,7 @@ fn handle_key_down(ctx: &WindowCtx, vk: u16) {
                 shared.finish(outcome);
             }
         }
-        x if x == VK_F3.0 || (x == b'T' as u16 && ctrl_down) => {
+        x if x == VK_F2.0 => {
             if let Some(outcome) = shared.session.confirm_pin() {
                 shared.finish(outcome);
             }
@@ -638,6 +654,22 @@ fn handle_key_down(ctx: &WindowCtx, vk: u16) {
         }
         x if x == b'A' as u16 && ctrl_down => {
             shared.session.select_all();
+            shared.invalidate_all();
+        }
+        x if x == b'R' as u16 && !ctrl_down => {
+            if shift_down {
+                if let Some(outcome) = shared.session.repeat_last_selection() {
+                    shared.finish(outcome);
+                }
+            } else if shared.session.restore_last_selection().is_some() {
+                shared.invalidate_all();
+            }
+        }
+        x if (x == VK_OEM_COMMA.0 || x == VK_OEM_PERIOD.0) && !ctrl_down => {
+            shared.finish(CaptureOutcome::OpenHistory);
+        }
+        x if x == b'M' as u16 && !ctrl_down => {
+            shared.session.toggle_ruler();
             shared.invalidate_all();
         }
         // WASD 逐像素微调光标位置，便于精准取色与对齐。

@@ -1,6 +1,7 @@
 use std::cell::RefCell;
 use std::mem::size_of;
 use std::ptr::null_mut;
+use std::sync::atomic::{AtomicIsize, Ordering};
 use std::sync::Once;
 
 use rustpin_core::{CapturedFrame, PhysicalRect, Rgba};
@@ -20,19 +21,23 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, ReleaseCapture, VK_CONTROL, VK_ESCAPE,
+    GetKeyState, ReleaseCapture, VK_CONTROL, VK_ESCAPE, VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
-    GetCursorPos, GetWindowLongPtrW, GetWindowLongW, GetWindowRect, LoadCursorW, RegisterClassW,
-    SendMessageW, SetForegroundWindow, SetLayeredWindowAttributes, SetWindowLongPtrW,
-    SetWindowLongW, SetWindowPos, ShowWindow, TrackPopupMenu, CS_DBLCLKS, GWLP_USERDATA,
-    GWL_EXSTYLE, HTCAPTION, IDC_SIZEALL, LWA_ALPHA, MF_SEPARATOR, MF_STRING, SWP_NOACTIVATE,
-    SWP_NOZORDER, SW_SHOW, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_NONOTIFY, TPM_RETURNCMD,
-    WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_MOUSEWHEEL, WM_NCDESTROY,
-    WM_NCLBUTTONDOWN, WM_PAINT, WM_RBUTTONUP, WNDCLASSW, WS_EX_LAYERED, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    GetCursorPos, GetWindowLongPtrW, GetWindowLongW, GetWindowRect, IsWindow, IsWindowVisible,
+    LoadCursorW, PostMessageW, RegisterClassW, SendMessageW, SetForegroundWindow,
+    SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowLongW, SetWindowPos, ShowWindow,
+    TrackPopupMenu, CS_DBLCLKS, GWLP_USERDATA, GWL_EXSTYLE, HTCAPTION, HWND_NOTOPMOST,
+    HWND_TOPMOST, IDC_SIZEALL, LWA_ALPHA, MF_CHECKED, MF_SEPARATOR, MF_STRING, MF_UNCHECKED,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOW, SW_SHOWNA,
+    TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_NONOTIFY, TPM_RETURNCMD, WM_ERASEBKGND, WM_KEYDOWN,
+    WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_MOUSEWHEEL, WM_NCDESTROY, WM_NCLBUTTONDOWN, WM_PAINT,
+    WM_RBUTTONUP, WM_USER, WNDCLASSW, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_EX_TRANSPARENT, WS_POPUP,
 };
+
+pub const WM_PIN_ANNOTATE: u32 = WM_USER + 205;
 
 const PIN_CLASS: PCWSTR = w!("RustPin.PinWindow");
 const MAX_HISTORY: usize = 16;
@@ -40,17 +45,52 @@ const THUMBNAIL_MAX_PX: i32 = 84;
 
 const CMD_PIN_COPY: u32 = 2001;
 const CMD_PIN_SAVE: u32 = 2002;
-const CMD_PIN_ROTATE: u32 = 2003;
-const CMD_PIN_FLIP_H: u32 = 2004;
-const CMD_PIN_FLIP_V: u32 = 2005;
-const CMD_PIN_COLLAPSE: u32 = 2006;
-const CMD_PIN_CLICK_THROUGH: u32 = 2007;
-const CMD_PIN_RESTORE_LAST: u32 = 2008;
-const CMD_PIN_CLOSE: u32 = 2009;
+const CMD_PIN_OCR: u32 = 2003;
+const CMD_PIN_ANNOTATE: u32 = 2015;
+const CMD_PIN_ROTATE_CW: u32 = 2004;
+const CMD_PIN_ROTATE_CCW: u32 = 2005;
+const CMD_PIN_FLIP_H: u32 = 2006;
+const CMD_PIN_FLIP_V: u32 = 2007;
+const CMD_PIN_RESET_VIEW: u32 = 2008;
+const CMD_PIN_TOPMOST: u32 = 2009;
+const CMD_PIN_COLLAPSE: u32 = 2010;
+const CMD_PIN_CLICK_THROUGH: u32 = 2011;
+const CMD_PIN_RESTORE_LAST: u32 = 2012;
+const CMD_PIN_HIDE_ALL: u32 = 2013;
+const CMD_PIN_CLOSE: u32 = 2014;
 
 static REGISTER_PIN_CLASS: Once = Once::new();
+static CONTROLLER_HWND: AtomicIsize = AtomicIsize::new(0);
+
+/// 绑定主控制器窗口句柄，供贴图发起「二次标注」消息通知。
+pub fn set_controller_hwnd(hwnd: HWND) {
+    CONTROLLER_HWND.store(hwnd.0 as isize, Ordering::Relaxed);
+}
+
+/// 用二次标注后的新图像原位更新指定贴图窗口；若窗口已关闭则返回 `false`。
+pub fn replace_pin_frame(hwnd: HWND, new_frame: CapturedFrame) -> bool {
+    unsafe {
+        if !IsWindow(hwnd).as_bool() {
+            return false;
+        }
+        let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut PinState;
+        if ptr.is_null() {
+            return false;
+        }
+        let state = &mut *ptr;
+        state.frame = new_frame;
+        if !state.collapsed {
+            resize_centered(hwnd, state);
+        } else {
+            let _ = InvalidateRect(hwnd, None, false);
+        }
+        let _ = ShowWindow(hwnd, SW_SHOWNA);
+        true
+    }
+}
 
 thread_local! {
+    static ACTIVE_PINS: RefCell<Vec<HWND>> = const { RefCell::new(Vec::new()) };
     static CLOSED_HISTORY: RefCell<Vec<CapturedFrame>> = const { RefCell::new(Vec::new()) };
     static CLICK_THROUGH_HWNDS: RefCell<Vec<HWND>> = const { RefCell::new(Vec::new()) };
 }
@@ -60,6 +100,7 @@ struct PinState {
     scale: f32,
     opacity: u8,
     collapsed: bool,
+    topmost: bool,
 }
 
 /// 创建独立置顶贴图窗口。
@@ -73,6 +114,7 @@ pub fn spawn_pin_window(frame: CapturedFrame) -> Result<(), windows::core::Error
         scale: 1.0,
         opacity: 255,
         collapsed: false,
+        topmost: true,
     });
     let state_ptr = Box::into_raw(state);
 
@@ -104,6 +146,7 @@ pub fn spawn_pin_window(frame: CapturedFrame) -> Result<(), windows::core::Error
         let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA);
         let _ = ShowWindow(hwnd, SW_SHOW);
     }
+    ACTIVE_PINS.with(|v| v.borrow_mut().push(hwnd));
 
     Ok(())
 }
@@ -164,6 +207,35 @@ pub fn disable_all_click_through() {
             }
         }
     }
+}
+
+/// 当前所有活动贴图是否均处于隐藏状态。
+pub fn are_pins_hidden() -> bool {
+    ACTIVE_PINS.with(|v| {
+        let pins = v.borrow();
+        !pins.is_empty()
+            && pins
+                .iter()
+                .all(|&h| unsafe { !IsWindowVisible(h).as_bool() })
+    })
+}
+
+/// 一键隐藏或恢复当前所有桌面贴图窗口（任意贴图可见时全部隐藏，否则全部恢复）。
+pub fn toggle_all_pins_visibility() -> bool {
+    let hwnds: Vec<HWND> = ACTIVE_PINS.with(|v| v.borrow().clone());
+    if hwnds.is_empty() {
+        return false;
+    }
+    let any_visible = hwnds
+        .iter()
+        .any(|&h| unsafe { IsWindowVisible(h).as_bool() });
+    let cmd = if any_visible { SW_HIDE } else { SW_SHOWNA };
+    for hwnd in hwnds {
+        unsafe {
+            let _ = ShowWindow(hwnd, cmd);
+        }
+    }
+    any_visible
 }
 
 fn register_pin_class() {
@@ -237,15 +309,20 @@ unsafe extern "system" fn pin_wnd_proc(
         WM_KEYDOWN => {
             let vk = wparam.0 as u16;
             let ctrl = GetKeyState(VK_CONTROL.0 as i32) < 0;
+            let shift = GetKeyState(VK_SHIFT.0 as i32) < 0;
             match vk {
                 x if x == VK_ESCAPE.0 => {
                     let _ = DestroyWindow(hwnd);
                 }
                 x if x == b'C' as u16 && ctrl => copy_pin(state),
                 x if x == b'S' as u16 && ctrl => save_pin(hwnd, state),
+                x if x == b'T' as u16 && !ctrl => ocr_pin(state),
+                x if x == b'E' as u16 && !ctrl => request_annotate_pin(hwnd, state),
+                x if x == b'R' as u16 && shift => rotate_pin_ccw(hwnd, state),
                 x if x == b'R' as u16 => rotate_pin_cw(hwnd, state),
                 x if x == b'H' as u16 => flip_pin_horizontal(hwnd, state),
                 x if x == b'V' as u16 => flip_pin_vertical(hwnd, state),
+                x if x == b'0' as u16 => reset_pin_view(hwnd, state),
                 _ => {}
             }
             LRESULT(0)
@@ -264,6 +341,7 @@ unsafe extern "system" fn pin_wnd_proc(
                 }
                 hist.push(archived);
             });
+            ACTIVE_PINS.with(|v| v.borrow_mut().retain(|&h| h != hwnd));
             CLICK_THROUGH_HWNDS.with(|v| v.borrow_mut().retain(|&h| h != hwnd));
 
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
@@ -284,6 +362,11 @@ unsafe fn show_pin_context_menu(hwnd: HWND, state: &mut PinState) {
     } else {
         w!("折叠为缩略图")
     };
+    let topmost_flag = if state.topmost {
+        MF_STRING | MF_CHECKED
+    } else {
+        MF_STRING | MF_UNCHECKED
+    };
 
     let _ = AppendMenuW(
         menu,
@@ -297,15 +380,41 @@ unsafe fn show_pin_context_menu(hwnd: HWND, state: &mut PinState) {
         CMD_PIN_SAVE as usize,
         w!("保存为 PNG (Ctrl+S)"),
     );
+    let _ = AppendMenuW(
+        menu,
+        MF_STRING,
+        CMD_PIN_OCR as usize,
+        w!("识别文字 / 翻译 (T)"),
+    );
+    let _ = AppendMenuW(
+        menu,
+        MF_STRING,
+        CMD_PIN_ANNOTATE as usize,
+        w!("编辑标注 (E)"),
+    );
     let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
     let _ = AppendMenuW(
         menu,
         MF_STRING,
-        CMD_PIN_ROTATE as usize,
+        CMD_PIN_ROTATE_CW as usize,
         w!("顺时针旋转 90° (R)"),
+    );
+    let _ = AppendMenuW(
+        menu,
+        MF_STRING,
+        CMD_PIN_ROTATE_CCW as usize,
+        w!("逆时针旋转 90° (Shift+R)"),
     );
     let _ = AppendMenuW(menu, MF_STRING, CMD_PIN_FLIP_H as usize, w!("水平镜像 (H)"));
     let _ = AppendMenuW(menu, MF_STRING, CMD_PIN_FLIP_V as usize, w!("垂直镜像 (V)"));
+    let _ = AppendMenuW(
+        menu,
+        MF_STRING,
+        CMD_PIN_RESET_VIEW as usize,
+        w!("还原 100% 与不透明 (0)"),
+    );
+    let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+    let _ = AppendMenuW(menu, topmost_flag, CMD_PIN_TOPMOST as usize, w!("窗口置顶"));
     let _ = AppendMenuW(menu, MF_STRING, CMD_PIN_COLLAPSE as usize, collapse_label);
     let _ = AppendMenuW(
         menu,
@@ -323,6 +432,12 @@ unsafe fn show_pin_context_menu(hwnd: HWND, state: &mut PinState) {
             w!("恢复上次关闭的贴图"),
         );
     }
+    let _ = AppendMenuW(
+        menu,
+        MF_STRING,
+        CMD_PIN_HIDE_ALL as usize,
+        w!("隐藏全部贴图"),
+    );
     let _ = AppendMenuW(
         menu,
         MF_STRING,
@@ -348,19 +463,82 @@ unsafe fn show_pin_context_menu(hwnd: HWND, state: &mut PinState) {
     match cmd {
         CMD_PIN_COPY => copy_pin(state),
         CMD_PIN_SAVE => save_pin(hwnd, state),
-        CMD_PIN_ROTATE => rotate_pin_cw(hwnd, state),
+        CMD_PIN_OCR => ocr_pin(state),
+        CMD_PIN_ANNOTATE => request_annotate_pin(hwnd, state),
+        CMD_PIN_ROTATE_CW => rotate_pin_cw(hwnd, state),
+        CMD_PIN_ROTATE_CCW => rotate_pin_ccw(hwnd, state),
         CMD_PIN_FLIP_H => flip_pin_horizontal(hwnd, state),
         CMD_PIN_FLIP_V => flip_pin_vertical(hwnd, state),
+        CMD_PIN_RESET_VIEW => reset_pin_view(hwnd, state),
+        CMD_PIN_TOPMOST => toggle_pin_topmost(hwnd, state),
         CMD_PIN_COLLAPSE => toggle_collapse(hwnd, state),
         CMD_PIN_CLICK_THROUGH => enable_click_through(hwnd, state),
         CMD_PIN_RESTORE_LAST => {
             let _ = restore_last_pin();
+        }
+        CMD_PIN_HIDE_ALL => {
+            let _ = toggle_all_pins_visibility();
         }
         CMD_PIN_CLOSE => {
             let _ = DestroyWindow(hwnd);
         }
         _ => {}
     }
+}
+
+fn ocr_pin(state: &PinState) {
+    let ocr_cfg = crate::config::AppConfig::load().to_ocr_config();
+    match crate::translate_ui::spawn_translate_window(state.frame.clone(), ocr_cfg) {
+        Ok(()) => info!("opened OCR window from pinned image"),
+        Err(err) => error!("failed to open OCR window for pin: {err}"),
+    }
+}
+
+unsafe fn request_annotate_pin(hwnd: HWND, state: &PinState) {
+    let ctrl_raw = CONTROLLER_HWND.load(Ordering::Relaxed);
+    if ctrl_raw == 0 {
+        return;
+    }
+    let mut frame = state.frame.clone();
+    let mut rc = RECT::default();
+    if GetWindowRect(hwnd, &mut rc).is_ok() {
+        frame.bounds.x = rc.left + 1;
+        frame.bounds.y = rc.top + 1;
+    }
+    let payload = Box::into_raw(Box::new((hwnd, frame)));
+    let _ = PostMessageW(
+        HWND(ctrl_raw as *mut _),
+        WM_PIN_ANNOTATE,
+        WPARAM(0),
+        LPARAM(payload as isize),
+    );
+}
+
+unsafe fn reset_pin_view(hwnd: HWND, state: &mut PinState) {
+    state.scale = 1.0;
+    state.opacity = 255;
+    state.collapsed = false;
+    let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), state.opacity, LWA_ALPHA);
+    resize_centered(hwnd, state);
+}
+
+unsafe fn toggle_pin_topmost(hwnd: HWND, state: &mut PinState) {
+    state.topmost = !state.topmost;
+    let insert_after = if state.topmost {
+        HWND_TOPMOST
+    } else {
+        HWND_NOTOPMOST
+    };
+    let _ = SetWindowPos(
+        hwnd,
+        insert_after,
+        0,
+        0,
+        0,
+        0,
+        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+    );
+    let _ = InvalidateRect(hwnd, None, false);
 }
 
 fn copy_pin(state: &PinState) {
@@ -420,9 +598,9 @@ unsafe fn toggle_collapse(hwnd: HWND, state: &mut PinState) {
     let _ = InvalidateRect(hwnd, None, false);
 }
 
-unsafe fn rotate_pin_cw(hwnd: HWND, state: &mut PinState) {
-    let w = state.frame.width() as usize;
-    let h = state.frame.height() as usize;
+fn rotate_frame_cw(frame: &CapturedFrame) -> Option<CapturedFrame> {
+    let w = frame.width() as usize;
+    let h = frame.height() as usize;
     let mut rotated = vec![0u8; w * h * 4];
     for y in 0..h {
         for x in 0..w {
@@ -430,16 +608,64 @@ unsafe fn rotate_pin_cw(hwnd: HWND, state: &mut PinState) {
             let dst_x = h - 1 - y;
             let dst_y = x;
             let dst = (dst_y * h + dst_x) * 4;
-            rotated[dst..dst + 4].copy_from_slice(&state.frame.bgra[src..src + 4]);
+            rotated[dst..dst + 4].copy_from_slice(&frame.bgra[src..src + 4]);
         }
     }
-    let bounds = PhysicalRect::new(
-        state.frame.bounds.x,
-        state.frame.bounds.y,
-        h as u32,
-        w as u32,
-    );
-    if let Ok(new_frame) = CapturedFrame::new(bounds, rotated) {
+    let bounds = PhysicalRect::new(frame.bounds.x, frame.bounds.y, h as u32, w as u32);
+    CapturedFrame::new(bounds, rotated).ok()
+}
+
+fn rotate_frame_ccw(frame: &CapturedFrame) -> Option<CapturedFrame> {
+    let w = frame.width() as usize;
+    let h = frame.height() as usize;
+    let mut rotated = vec![0u8; w * h * 4];
+    for y in 0..h {
+        for x in 0..w {
+            let src = (y * w + x) * 4;
+            let dst_x = y;
+            let dst_y = w - 1 - x;
+            let dst = (dst_y * h + dst_x) * 4;
+            rotated[dst..dst + 4].copy_from_slice(&frame.bgra[src..src + 4]);
+        }
+    }
+    let bounds = PhysicalRect::new(frame.bounds.x, frame.bounds.y, h as u32, w as u32);
+    CapturedFrame::new(bounds, rotated).ok()
+}
+
+fn flip_frame_horizontal(frame: &mut CapturedFrame) {
+    let w = frame.width() as usize;
+    let h = frame.height() as usize;
+    for y in 0..h {
+        let row = &mut frame.bgra[y * w * 4..(y + 1) * w * 4];
+        let pixels = row.as_chunks_mut::<4>().0;
+        pixels.reverse();
+    }
+}
+
+fn flip_frame_vertical(frame: &mut CapturedFrame) {
+    let stride = frame.width() as usize * 4;
+    let h = frame.height() as usize;
+    for y in 0..(h / 2) {
+        let top = y * stride;
+        let bot = (h - 1 - y) * stride;
+        let (head, tail) = frame.bgra.split_at_mut(bot);
+        head[top..top + stride].swap_with_slice(&mut tail[..stride]);
+    }
+}
+
+unsafe fn rotate_pin_cw(hwnd: HWND, state: &mut PinState) {
+    if let Some(new_frame) = rotate_frame_cw(&state.frame) {
+        state.frame = new_frame;
+        if !state.collapsed {
+            resize_centered(hwnd, state);
+        } else {
+            let _ = InvalidateRect(hwnd, None, false);
+        }
+    }
+}
+
+unsafe fn rotate_pin_ccw(hwnd: HWND, state: &mut PinState) {
+    if let Some(new_frame) = rotate_frame_ccw(&state.frame) {
         state.frame = new_frame;
         if !state.collapsed {
             resize_centered(hwnd, state);
@@ -450,25 +676,12 @@ unsafe fn rotate_pin_cw(hwnd: HWND, state: &mut PinState) {
 }
 
 unsafe fn flip_pin_horizontal(hwnd: HWND, state: &mut PinState) {
-    let w = state.frame.width() as usize;
-    let h = state.frame.height() as usize;
-    for y in 0..h {
-        let row = &mut state.frame.bgra[y * w * 4..(y + 1) * w * 4];
-        let pixels = row.as_chunks_mut::<4>().0;
-        pixels.reverse();
-    }
+    flip_frame_horizontal(&mut state.frame);
     let _ = InvalidateRect(hwnd, None, false);
 }
 
 unsafe fn flip_pin_vertical(hwnd: HWND, state: &mut PinState) {
-    let stride = state.frame.width() as usize * 4;
-    let h = state.frame.height() as usize;
-    for y in 0..(h / 2) {
-        let top = y * stride;
-        let bot = (h - 1 - y) * stride;
-        let (head, tail) = state.frame.bgra.split_at_mut(bot);
-        head[top..top + stride].swap_with_slice(&mut tail[..stride]);
-    }
+    flip_frame_vertical(&mut state.frame);
     let _ = InvalidateRect(hwnd, None, false);
 }
 
@@ -512,7 +725,12 @@ unsafe fn paint_pin(hwnd: HWND, state: &PinState) {
         SRCCOPY,
     );
 
-    let border_brush = CreateSolidBrush(COLORREF(0x00FF_8925));
+    let border_color = if state.topmost {
+        COLORREF(0x00FF_8925)
+    } else {
+        COLORREF(0x00B8_A394)
+    };
+    let border_brush = CreateSolidBrush(border_color);
     let frame_rc = RECT {
         left: 0,
         top: 0,
@@ -715,4 +933,45 @@ unsafe fn create_card_font(height: i32, weight: i32) -> windows::Win32::Graphics
         (DEFAULT_PITCH.0 | FF_SWISS.0) as u32,
         w!("Segoe UI"),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_2x3_frame() -> CapturedFrame {
+        // 2x3 图像，每个像素 B 通道写入 1..=6 便于验证变换坐标。
+        let bgra = vec![
+            1, 0, 0, 255, 2, 0, 0, 255, // y=0: [1, 2]
+            3, 0, 0, 255, 4, 0, 0, 255, // y=1: [3, 4]
+            5, 0, 0, 255, 6, 0, 0, 255, // y=2: [5, 6]
+        ];
+        CapturedFrame::new(PhysicalRect::new(10, 20, 2, 3), bgra).unwrap()
+    }
+
+    fn blue_grid(frame: &CapturedFrame) -> Vec<u8> {
+        frame.bgra.as_chunks::<4>().0.iter().map(|p| p[0]).collect()
+    }
+
+    #[test]
+    fn rotate_cw_and_ccw_are_inverses() {
+        let f = sample_2x3_frame();
+        let cw = rotate_frame_cw(&f).unwrap();
+        assert_eq!((cw.width(), cw.height()), (3, 2));
+        // 顺时针 90° 后：行 0 = [5, 3, 1]，行 1 = [6, 4, 2]
+        assert_eq!(blue_grid(&cw), vec![5, 3, 1, 6, 4, 2]);
+
+        let back = rotate_frame_ccw(&cw).unwrap();
+        assert_eq!((back.width(), back.height()), (2, 3));
+        assert_eq!(blue_grid(&back), vec![1, 2, 3, 4, 5, 6]);
+    }
+
+    #[test]
+    fn flip_horizontal_and_vertical() {
+        let mut f = sample_2x3_frame();
+        flip_frame_horizontal(&mut f);
+        assert_eq!(blue_grid(&f), vec![2, 1, 4, 3, 6, 5]);
+        flip_frame_vertical(&mut f);
+        assert_eq!(blue_grid(&f), vec![6, 5, 4, 3, 2, 1]);
+    }
 }

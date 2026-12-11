@@ -9,13 +9,14 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Shell::{
-    Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW,
+    Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY,
+    NOTIFYICONDATAW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreateIconIndirect, CreatePopupMenu, DestroyIcon, DestroyMenu, GetCursorPos,
     GetSystemMetrics, LoadImageW, PostMessageW, SetForegroundWindow, TrackPopupMenu, HICON,
-    ICONINFO, IMAGE_ICON, LR_DEFAULTCOLOR, MF_SEPARATOR, MF_STRING, SM_CXSMICON, SM_CYSMICON,
-    TPM_BOTTOMALIGN, TPM_LEFTALIGN, WM_NULL, WM_USER,
+    ICONINFO, IMAGE_ICON, LR_DEFAULTCOLOR, MF_POPUP, MF_SEPARATOR, MF_STRING, SM_CXSMICON,
+    SM_CYSMICON, TPM_BOTTOMALIGN, TPM_LEFTALIGN, WM_NULL, WM_USER,
 };
 
 use crate::error::PlatformError;
@@ -28,6 +29,8 @@ pub const CMD_RESTORE_PIN: usize = 1004;
 pub const CMD_UNTHRU_PINS: usize = 1005;
 pub const CMD_HISTORY: usize = 1006;
 pub const CMD_SETTINGS: usize = 1007;
+pub const CMD_TOGGLE_PINS: usize = 1008;
+pub const CMD_RECENT_COLOR_BASE: usize = 1100;
 
 pub struct TrayIcon {
     hwnd: HWND,
@@ -63,7 +66,30 @@ impl TrayIcon {
         Ok(Self { hwnd, id: 1, icon })
     }
 
-    pub fn show_context_menu(hwnd: HWND, capture_hotkey: &str, pin_hotkey: Option<&str>) {
+    pub fn update_tooltip(&self, tooltip: &str) {
+        let mut nid = NOTIFYICONDATAW {
+            cbSize: size_of::<NOTIFYICONDATAW>() as u32,
+            hWnd: self.hwnd,
+            uID: self.id,
+            uFlags: NIF_TIP,
+            ..Default::default()
+        };
+        for (dst, src) in nid.szTip.iter_mut().zip(tooltip.encode_utf16()) {
+            *dst = src;
+        }
+        unsafe {
+            let _ = Shell_NotifyIconW(NIM_MODIFY, &nid);
+        }
+    }
+
+    pub fn show_context_menu(
+        hwnd: HWND,
+        capture_hotkey: &str,
+        pin_hotkey: Option<&str>,
+        toggle_pins_hotkey: Option<&str>,
+        pins_hidden: bool,
+        recent_colors: &[String],
+    ) {
         unsafe {
             let Ok(menu) = CreatePopupMenu() else {
                 return;
@@ -75,6 +101,17 @@ impl TrayIcon {
             let pin_label: Vec<u16> = match pin_hotkey {
                 Some(k) => format!("剪贴板贴图 ({k})\0"),
                 None => "剪贴板贴图\0".into(),
+            }
+            .encode_utf16()
+            .collect();
+            let toggle_title = if pins_hidden {
+                "显示全部贴图"
+            } else {
+                "隐藏全部贴图"
+            };
+            let toggle_label: Vec<u16> = match toggle_pins_hotkey {
+                Some(k) => format!("{toggle_title} ({k})\0"),
+                None => format!("{toggle_title}\0"),
             }
             .encode_utf16()
             .collect();
@@ -94,6 +131,12 @@ impl TrayIcon {
             let _ = AppendMenuW(
                 menu,
                 MF_STRING,
+                CMD_TOGGLE_PINS,
+                PCWSTR(toggle_label.as_ptr()),
+            );
+            let _ = AppendMenuW(
+                menu,
+                MF_STRING,
                 CMD_RESTORE_PIN,
                 PCWSTR(restore_label.as_ptr()),
             );
@@ -104,6 +147,26 @@ impl TrayIcon {
                 PCWSTR(unthru_label.as_ptr()),
             );
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+            if !recent_colors.is_empty() {
+                if let Ok(color_menu) = CreatePopupMenu() {
+                    for (idx, color) in recent_colors.iter().take(10).enumerate() {
+                        let item: Vec<u16> = format!("{color}\0").encode_utf16().collect();
+                        let _ = AppendMenuW(
+                            color_menu,
+                            MF_STRING,
+                            CMD_RECENT_COLOR_BASE + idx,
+                            PCWSTR(item.as_ptr()),
+                        );
+                    }
+                    let sub_label: Vec<u16> = "最近取色 (点击复制)\0".encode_utf16().collect();
+                    let _ = AppendMenuW(
+                        menu,
+                        MF_POPUP,
+                        color_menu.0 as usize,
+                        PCWSTR(sub_label.as_ptr()),
+                    );
+                }
+            }
             let _ = AppendMenuW(menu, MF_STRING, CMD_HISTORY, PCWSTR(history_label.as_ptr()));
             let _ = AppendMenuW(
                 menu,

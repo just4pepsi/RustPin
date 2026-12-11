@@ -1,9 +1,46 @@
+pub mod audio;
+pub mod mp4;
+
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{self, BufWriter, Write};
 use std::path::Path;
 
+pub use audio::AudioSource;
+pub use mp4::Mp4Recorder;
 use rustpin_core::CapturedFrame;
+
+/// 录屏导出格式
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecordFormat {
+    Mp4,
+    Gif,
+}
+
+impl RecordFormat {
+    pub const ALL: [Self; 2] = [Self::Mp4, Self::Gif];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Mp4 => "MP4",
+            Self::Gif => "GIF",
+        }
+    }
+
+    pub const fn menu_label(self) -> &'static str {
+        match self {
+            Self::Mp4 => "MP4 (H.264)",
+            Self::Gif => "GIF 动图",
+        }
+    }
+
+    pub const fn extension(self) -> &'static str {
+        match self {
+            Self::Mp4 => "mp4",
+            Self::Gif => "gif",
+        }
+    }
+}
 
 /// 录屏配置
 #[derive(Debug, Clone, Copy)]

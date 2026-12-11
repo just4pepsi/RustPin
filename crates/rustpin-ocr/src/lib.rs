@@ -8,7 +8,7 @@ pub mod windows_native;
 use rustpin_core::{CapturedFrame, PhysicalRect};
 use thiserror::Error;
 
-pub use ai_ocr::{AiVisionOcrConfig, AiVisionOcrEngine};
+pub use ai_ocr::{AiApiProtocol, AiVisionOcrConfig, AiVisionOcrEngine};
 pub use local_ocr::{detect_local_ocr_paths, DetectedLocalOcr, LocalOcrConfig, LocalOcrEngine};
 pub use pp_ocr::{PpOcrConfig, PpOcrEngine};
 pub use translate::{

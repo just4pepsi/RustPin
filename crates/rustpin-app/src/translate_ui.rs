@@ -2,8 +2,8 @@ use std::sync::Once;
 
 use rustpin_core::{CapturedFrame, PhysicalPoint, PhysicalRect, Rgba};
 use rustpin_ocr::{
-    auto_target_lang, FreeWebTranslator, OcrConfig, OcrLine, OcrManager, OcrResult,
-    TranslateRequest, Translator,
+    auto_target_lang, AiTranslator, AiTranslatorConfig, FreeWebTranslator, OcrConfig, OcrLine,
+    OcrManager, OcrProviderKind, OcrResult, TranslateRequest, Translator,
 };
 use rustpin_platform::{write_text_to_clipboard, PlatformError};
 use windows::core::{w, HSTRING};
@@ -21,11 +21,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetSystemMetrics,
     GetWindowLongPtrW, MoveWindow, PostMessageW, RegisterClassW, SendMessageW, SetWindowLongPtrW,
     SetWindowTextW, ShowWindow, CS_DBLCLKS, CS_HREDRAW, CS_VREDRAW, ES_AUTOVSCROLL, ES_MULTILINE,
-    ES_READONLY, GWLP_USERDATA, MINMAXINFO, SM_CXSCREEN, SM_CYSCREEN, SW_HIDE, SW_SHOW,
+    ES_READONLY, GWLP_USERDATA, HTCLIENT, MINMAXINFO, SM_CXSCREEN, SM_CYSCREEN, SW_HIDE, SW_SHOW,
     WM_CTLCOLORSTATIC, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KEYDOWN, WM_LBUTTONDBLCLK,
     WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCDESTROY, WM_PAINT, WM_SETCURSOR, WM_SETFONT,
-    WM_SIZE, WM_USER, WNDCLASSW, WS_CHILD, WS_EX_TOPMOST, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
-    WS_VSCROLL,
+    WM_SIZE, WM_USER, WNDCLASSW, WS_CHILD, WS_CLIPCHILDREN, WS_EX_TOPMOST, WS_OVERLAPPEDWINDOW,
+    WS_VISIBLE, WS_VSCROLL,
 };
 
 use crate::floating_ui::{
@@ -48,7 +48,7 @@ static REGISTER_CLASS: Once = Once::new();
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BtnId {
     CopySelection,
-    CopyTranslated,
+    ToggleTranslate,
     ToggleOverlay,
     ToggleCompare,
     CardCopySource,
@@ -87,9 +87,11 @@ struct TranslateWinState {
     trans_edit: HWND,
     bgra: Vec<u8>,
     frame: CapturedFrame,
+    ocr_config: OcrConfig,
     img_rect: PhysicalRect,
     provider: String,
     ocr_loading: bool,
+    trans_loading: bool,
     ocr_error: Option<String>,
     lines: Vec<OcrLine>,
     words: Vec<SelectableWord>,
@@ -100,6 +102,7 @@ struct TranslateWinState {
     hovered_btn: Option<BtnId>,
     tracking: bool,
     show_compare_pane: bool,
+    show_translation_pane: bool,
     show_translation_overlay: bool,
     source_full_text: String,
     full_translated: String,
@@ -200,13 +203,9 @@ impl TranslateWinState {
         self.selected_words.fill(true);
     }
 
-    /// 计算右侧可折叠「原文 / 译文对照栏」几何区域并同步两个无边框编辑框位置。
-    fn layout_compare_edits(&self) -> Option<(i32, PhysicalRect, PhysicalRect)> {
+    /// 纯几何计算右侧「原文 / 译文对照栏」布局（译文默认隐藏，开启时再一分为二）。
+    fn compute_compare_layout(&self) -> Option<(i32, PhysicalRect, Option<PhysicalRect>)> {
         if !self.show_compare_pane {
-            unsafe {
-                let _ = ShowWindow(self.source_edit, SW_HIDE);
-                let _ = ShowWindow(self.trans_edit, SW_HIDE);
-            }
             return None;
         }
         let s = self.scale;
@@ -217,9 +216,15 @@ impl TranslateWinState {
         let pad = (14.0 * s).round() as i32;
         let gap = (12.0 * s).round() as i32;
         let card_w = (pane_w - pad * 2).max(120);
-        let avail_h = (self.height - footer_h - pad * 2 - gap).max(160);
-        let card_h = avail_h / 2;
+        let full_h = (self.height - footer_h - pad * 2).max(160);
 
+        if !self.show_translation_pane {
+            let card1 = PhysicalRect::new(pane_x + pad, pad, card_w as u32, full_h as u32);
+            return Some((pane_x, card1, None));
+        }
+
+        let avail_h = (full_h - gap).max(160);
+        let card_h = avail_h / 2;
         let card1 = PhysicalRect::new(pane_x + pad, pad, card_w as u32, card_h as u32);
         let card2 = PhysicalRect::new(
             pane_x + pad,
@@ -227,7 +232,19 @@ impl TranslateWinState {
             card_w as u32,
             (avail_h - card_h) as u32,
         );
+        Some((pane_x, card1, Some(card2)))
+    }
 
+    /// 仅在窗口初始化、尺寸变化或切换对照/译文开关时同步无边框编辑框位置。
+    fn sync_compare_edits(&self) {
+        let Some((_, card1, card2_opt)) = self.compute_compare_layout() else {
+            unsafe {
+                let _ = ShowWindow(self.source_edit, SW_HIDE);
+                let _ = ShowWindow(self.trans_edit, SW_HIDE);
+            }
+            return;
+        };
+        let s = self.scale;
         let hdr_h = (36.0 * s).round() as i32;
         let inner_pad = (12.0 * s).round() as i32;
         unsafe {
@@ -239,18 +256,21 @@ impl TranslateWinState {
                 (card1.height as i32 - hdr_h - inner_pad).max(30),
                 true,
             );
-            let _ = MoveWindow(
-                self.trans_edit,
-                card2.x + inner_pad,
-                card2.y + hdr_h,
-                (card2.width as i32 - inner_pad * 2).max(40),
-                (card2.height as i32 - hdr_h - inner_pad).max(30),
-                true,
-            );
             let _ = ShowWindow(self.source_edit, SW_SHOW);
-            let _ = ShowWindow(self.trans_edit, SW_SHOW);
+            if let Some(card2) = card2_opt {
+                let _ = MoveWindow(
+                    self.trans_edit,
+                    card2.x + inner_pad,
+                    card2.y + hdr_h,
+                    (card2.width as i32 - inner_pad * 2).max(40),
+                    (card2.height as i32 - hdr_h - inner_pad).max(30),
+                    true,
+                );
+                let _ = ShowWindow(self.trans_edit, SW_SHOW);
+            } else {
+                let _ = ShowWindow(self.trans_edit, SW_HIDE);
+            }
         }
-        Some((pane_x, card1, card2))
     }
 }
 
@@ -294,7 +314,7 @@ pub fn spawn_translate_window(
             WS_EX_TOPMOST,
             class_name,
             w!("RustPin 文字识别与翻译 · 识别中..."),
-            WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+            WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN | WS_VISIBLE,
             x,
             y,
             want_w,
@@ -375,6 +395,7 @@ pub fn spawn_translate_window(
     };
 
     let frame_for_ocr = frame.clone();
+    let ocr_config_for_thread = ocr_config.clone();
     let state = Box::new(TranslateWinState {
         scale,
         width: cw,
@@ -385,9 +406,11 @@ pub fn spawn_translate_window(
         trans_edit,
         bgra: vec![0u8; (cw as usize) * (ch as usize) * 4],
         frame,
+        ocr_config,
         img_rect: PhysicalRect::default(),
         provider: String::new(),
         ocr_loading: true,
+        trans_loading: false,
         ocr_error: None,
         lines: Vec::new(),
         words: Vec::new(),
@@ -398,6 +421,7 @@ pub fn spawn_translate_window(
         hovered_btn: None,
         tracking: false,
         show_compare_pane: true,
+        show_translation_pane: false,
         show_translation_overlay: false,
         source_full_text: String::new(),
         full_translated: String::new(),
@@ -405,7 +429,7 @@ pub fn spawn_translate_window(
         toast: None,
         btns: Vec::with_capacity(8),
     });
-    let _ = state.layout_compare_edits();
+    state.sync_compare_edits();
 
     unsafe {
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, Box::into_raw(state) as isize);
@@ -415,12 +439,10 @@ pub fn spawn_translate_window(
 
     let hwnd_raw = hwnd.0 as isize;
     std::thread::spawn(move || {
-        let ocr = OcrManager::new(ocr_config);
+        let ocr = OcrManager::new(ocr_config_for_thread);
         let configured_name = ocr.active_engine().name().to_string();
         match ocr.recognize_with_provider(&frame_for_ocr) {
             Ok((res, used_provider)) => {
-                let full_text = res.full_text();
-                let line_texts: Vec<String> = res.lines.iter().map(|l| l.text.clone()).collect();
                 let payload = Box::into_raw(Box::new(OcrPayload {
                     provider: used_provider,
                     result: Ok(res),
@@ -432,48 +454,6 @@ pub fn spawn_translate_window(
                         WPARAM(0),
                         LPARAM(payload as isize),
                     );
-                }
-
-                if !full_text.trim().is_empty() {
-                    let target = auto_target_lang(&full_text);
-                    let translator = FreeWebTranslator;
-                    let full_translated = translator
-                        .translate(&TranslateRequest {
-                            text: full_text,
-                            source_lang: "auto".into(),
-                            target_lang: target.into(),
-                        })
-                        .unwrap_or_else(|e| format!("翻译失败：{e}"));
-
-                    let mut line_translations: Vec<String> =
-                        full_translated.lines().map(ToOwned::to_owned).collect();
-                    if line_translations.len() != line_texts.len() && line_texts.len() <= 16 {
-                        line_translations = line_texts
-                            .iter()
-                            .map(|lt| {
-                                translator
-                                    .translate(&TranslateRequest {
-                                        text: lt.clone(),
-                                        source_lang: "auto".into(),
-                                        target_lang: target.into(),
-                                    })
-                                    .unwrap_or_else(|_| lt.clone())
-                            })
-                            .collect();
-                    }
-
-                    let tp = Box::into_raw(Box::new(TransPayload {
-                        full_translated,
-                        line_translations,
-                    }));
-                    unsafe {
-                        let _ = PostMessageW(
-                            HWND(hwnd_raw as *mut _),
-                            WM_TRANS_READY,
-                            WPARAM(0),
-                            LPARAM(tp as isize),
-                        );
-                    }
                 }
             }
             Err(e) => {
@@ -494,6 +474,87 @@ pub fn spawn_translate_window(
     });
 
     Ok(())
+}
+
+/// 按需启动后台翻译（仅当用户主动点击「显示译文」或「译文覆盖」时触发）。
+fn trigger_translation_if_needed(hwnd: HWND, st: &mut TranslateWinState) {
+    if st.trans_loading || !st.full_translated.is_empty() || st.source_full_text.trim().is_empty() {
+        return;
+    }
+    st.trans_loading = true;
+    unsafe {
+        let _ = SetWindowTextW(st.trans_edit, w!("正在翻译..."));
+    }
+
+    let hwnd_raw = hwnd.0 as isize;
+    let ocr_config = st.ocr_config.clone();
+    let full_text = st.source_full_text.clone();
+    let line_texts: Vec<String> = st.lines.iter().map(|l| l.text.clone()).collect();
+
+    std::thread::spawn(move || {
+        let prefer_ai_trans = ocr_config.provider == OcrProviderKind::AiVision;
+        let ai_translator = AiTranslator::new(AiTranslatorConfig {
+            protocol: ocr_config.ai_vision.protocol,
+            endpoint: ocr_config.ai_vision.endpoint.clone(),
+            api_key: ocr_config.ai_vision.api_key.clone(),
+            model: ocr_config.ai_vision.model.clone(),
+        });
+        let target = auto_target_lang(&full_text);
+        let req = TranslateRequest {
+            text: full_text,
+            source_lang: "auto".into(),
+            target_lang: target.into(),
+        };
+        let web_translator = FreeWebTranslator;
+        let used_ai = prefer_ai_trans && ai_translator.is_available();
+        let full_translated = if used_ai {
+            ai_translator
+                .translate(&req)
+                .or_else(|_| web_translator.translate(&req))
+                .unwrap_or_else(|e| format!("翻译失败：{e}"))
+        } else {
+            web_translator
+                .translate(&req)
+                .or_else(|e| {
+                    if ai_translator.is_available() {
+                        ai_translator.translate(&req)
+                    } else {
+                        Err(e)
+                    }
+                })
+                .unwrap_or_else(|e| format!("翻译失败：{e}"))
+        };
+
+        let mut line_translations: Vec<String> =
+            full_translated.lines().map(ToOwned::to_owned).collect();
+        if !used_ai && line_translations.len() != line_texts.len() && line_texts.len() <= 16 {
+            line_translations = line_texts
+                .iter()
+                .map(|lt| {
+                    web_translator
+                        .translate(&TranslateRequest {
+                            text: lt.clone(),
+                            source_lang: "auto".into(),
+                            target_lang: target.into(),
+                        })
+                        .unwrap_or_else(|_| lt.clone())
+                })
+                .collect();
+        }
+
+        let tp = Box::into_raw(Box::new(TransPayload {
+            full_translated,
+            line_translations,
+        }));
+        unsafe {
+            let _ = PostMessageW(
+                HWND(hwnd_raw as *mut _),
+                WM_TRANS_READY,
+                WPARAM(0),
+                LPARAM(tp as isize),
+            );
+        }
+    });
 }
 
 fn blit_scaled_frame(
@@ -549,7 +610,7 @@ fn render_translate_win(st: &mut TranslateWinState, hdc: HDC) {
     let s = pt.scale;
     let footer_h = (64.0 * s).round() as i32;
     let pad = (16.0 * s).round() as i32;
-    let compare_layout = st.layout_compare_edits();
+    let compare_layout = st.compute_compare_layout();
     let left_area_w = compare_layout.map(|(px, _, _)| px).unwrap_or(w);
     let stage_w = (left_area_w - pad * 2).max(60);
     let stage_h = (h - footer_h - pad * 2).max(60);
@@ -636,27 +697,28 @@ fn render_translate_win(st: &mut TranslateWinState, hdc: HDC) {
             }
         }
 
-        // 右侧「原文 / 译文对照栏」白色圆角卡片外框
-        if let Some((pane_x, card1, card2)) = compare_layout {
+        // 右侧「原文 / 译文对照栏」白色圆角卡片外框（译文默认不显示）
+        if let Some((pane_x, card1, card2_opt)) = compare_layout {
             surface.fill_rect(pane_x, 0, 1, h - footer_h, TOOLBAR_BORDER);
             let hdr_h = (34.0 * s).round() as i32;
             let mini_w = (54.0 * s).round() as i32;
             let mini_h = (24.0 * s).round() as i32;
 
-            for (card, title, btn_id, enabled) in [
-                (
-                    card1,
-                    "识别原文",
-                    BtnId::CardCopySource,
-                    !st.source_full_text.trim().is_empty(),
-                ),
-                (
+            let mut cards = vec![(
+                card1,
+                "识别原文",
+                BtnId::CardCopySource,
+                !st.source_full_text.trim().is_empty(),
+            )];
+            if let Some(card2) = card2_opt {
+                cards.push((
                     card2,
                     "翻译结果",
                     BtnId::CardCopyTrans,
                     !st.full_translated.trim().is_empty(),
-                ),
-            ] {
+                ));
+            }
+            for (card, title, btn_id, enabled) in cards {
                 draw_panel_card(&mut surface, card, pt);
                 surface.fill_rect(
                     card.x + (10.0 * s).round() as i32,
@@ -708,23 +770,22 @@ fn render_translate_win(st: &mut TranslateWinState, hdc: HDC) {
         let b_gap = (8.0 * s).round() as i32;
         let by = fy + (footer_h - pt.btn_h) / 2;
         let has_words = !st.words.is_empty() || !st.source_full_text.trim().is_empty();
-        let has_trans = !st.full_translated.is_empty();
 
         let cmp_w = (94.0 * s).round() as i32;
         let ovl_w = (94.0 * s).round() as i32;
-        let copy_tr_w = (92.0 * s).round() as i32;
+        let trans_w = (92.0 * s).round() as i32;
         let copy_w = (102.0 * s).round() as i32;
 
         let cmp_rc = PhysicalRect::new(w - pad - cmp_w, by, cmp_w as u32, pt.btn_h as u32);
         let ovl_rc = PhysicalRect::new(cmp_rc.x - b_gap - ovl_w, by, ovl_w as u32, pt.btn_h as u32);
-        let copy_tr_rc = PhysicalRect::new(
-            ovl_rc.x - b_gap - copy_tr_w,
+        let trans_rc = PhysicalRect::new(
+            ovl_rc.x - b_gap - trans_w,
             by,
-            copy_tr_w as u32,
+            trans_w as u32,
             pt.btn_h as u32,
         );
         let copy_rc = PhysicalRect::new(
-            copy_tr_rc.x - b_gap - copy_w,
+            trans_rc.x - b_gap - copy_w,
             by,
             copy_w as u32,
             pt.btn_h as u32,
@@ -735,15 +796,20 @@ fn render_translate_win(st: &mut TranslateWinState, hdc: HDC) {
         } else {
             "复制全文"
         };
+        let trans_label = if st.show_translation_pane {
+            "隐藏译文"
+        } else {
+            "显示译文"
+        };
         let ovl_label = if st.show_translation_overlay {
             "原图选字"
         } else {
             "译文覆盖"
         };
         let cmp_label = if st.show_compare_pane {
-            "隐藏对照"
+            "隐藏原文"
         } else {
-            "显示对照"
+            "显示原文"
         };
 
         draw_modern_button(
@@ -760,12 +826,12 @@ fn render_translate_win(st: &mut TranslateWinState, hdc: HDC) {
         );
         draw_modern_button(
             &mut surface,
-            copy_tr_rc,
-            "复制译文",
+            trans_rc,
+            trans_label,
             ButtonStyle {
                 variant: ButtonVariant::Secondary,
-                hovered: st.hovered_btn == Some(BtnId::CopyTranslated),
-                disabled: !has_trans,
+                hovered: st.hovered_btn == Some(BtnId::ToggleTranslate),
+                disabled: !has_words,
             },
             pt,
             &mut texts,
@@ -777,7 +843,7 @@ fn render_translate_win(st: &mut TranslateWinState, hdc: HDC) {
             ButtonStyle {
                 variant: ButtonVariant::Secondary,
                 hovered: st.hovered_btn == Some(BtnId::ToggleOverlay),
-                disabled: !has_trans,
+                disabled: !has_words,
             },
             pt,
             &mut texts,
@@ -800,8 +866,8 @@ fn render_translate_win(st: &mut TranslateWinState, hdc: HDC) {
             rect: copy_rc,
         });
         st.btns.push(BtnHit {
-            id: BtnId::CopyTranslated,
-            rect: copy_tr_rc,
+            id: BtnId::ToggleTranslate,
+            rect: trans_rc,
         });
         st.btns.push(BtnHit {
             id: BtnId::ToggleOverlay,
@@ -894,7 +960,7 @@ unsafe extern "system" fn translate_wnd_proc(
                 if nw > 0 && nh > 0 {
                     st.width = nw;
                     st.height = nh;
-                    let _ = st.layout_compare_edits();
+                    st.sync_compare_edits();
                     let _ = InvalidateRect(hwnd, None, false);
                 }
             }
@@ -965,6 +1031,7 @@ unsafe extern "system" fn translate_wnd_proc(
                 let tp = Box::from_raw(lparam.0 as *mut TransPayload);
                 if !ptr.is_null() {
                     let st = &mut *ptr;
+                    st.trans_loading = false;
                     st.full_translated = tp.full_translated;
                     st.line_translations = tp.line_translations;
                     let _ =
@@ -1003,9 +1070,26 @@ unsafe extern "system" fn translate_wnd_proc(
                         None
                     };
                     if next_btn != st.hovered_btn || next_word != st.hovered_word {
+                        let prev_btn = st.hovered_btn;
+                        let word_changed = next_word != st.hovered_word;
                         st.hovered_btn = next_btn;
                         st.hovered_word = next_word;
-                        let _ = InvalidateRect(hwnd, None, false);
+                        if word_changed {
+                            let _ = InvalidateRect(hwnd, None, false);
+                        } else {
+                            // 仅按钮悬停态变化时局部重绘按钮区域，不重刷文字与原图，彻底消除闪烁
+                            for target_id in [prev_btn, next_btn].into_iter().flatten() {
+                                if let Some(hit) = st.btns.iter().find(|b| b.id == target_id) {
+                                    let rc = RECT {
+                                        left: hit.rect.x - 2,
+                                        top: hit.rect.y - 2,
+                                        right: hit.rect.right() + 2,
+                                        bottom: hit.rect.bottom() + 2,
+                                    };
+                                    let _ = InvalidateRect(hwnd, Some(&rc), false);
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -1015,14 +1099,27 @@ unsafe extern "system" fn translate_wnd_proc(
             if !ptr.is_null() {
                 let st = &mut *ptr;
                 st.tracking = false;
-                if st.hovered_btn.take().is_some() || st.hovered_word.take().is_some() {
+                let prev_btn = st.hovered_btn.take();
+                let prev_word = st.hovered_word.take();
+                if prev_word.is_some() {
                     let _ = InvalidateRect(hwnd, None, false);
+                } else if let Some(btn_id) = prev_btn {
+                    if let Some(hit) = st.btns.iter().find(|b| b.id == btn_id) {
+                        let rc = RECT {
+                            left: hit.rect.x - 2,
+                            top: hit.rect.y - 2,
+                            right: hit.rect.right() + 2,
+                            bottom: hit.rect.bottom() + 2,
+                        };
+                        let _ = InvalidateRect(hwnd, Some(&rc), false);
+                    }
                 }
             }
             LRESULT(0)
         }
         WM_SETCURSOR => {
-            if !ptr.is_null() {
+            let hit_test = (lparam.0 & 0xFFFF) as u32;
+            if !ptr.is_null() && wparam.0 == hwnd.0 as usize && hit_test == HTCLIENT {
                 let st = &*ptr;
                 let kind = if st.hovered_btn.is_some() {
                     CursorKind::Hand
@@ -1077,7 +1174,18 @@ unsafe extern "system" fn translate_wnd_proc(
                                 st.toast = Some("已复制识别原文");
                             }
                         }
-                        BtnId::CopyTranslated | BtnId::CardCopyTrans => {
+                        BtnId::ToggleTranslate => {
+                            if !st.source_full_text.trim().is_empty() {
+                                st.show_translation_pane = !st.show_translation_pane;
+                                if st.show_translation_pane {
+                                    st.show_compare_pane = true;
+                                    trigger_translation_if_needed(hwnd, st);
+                                }
+                                st.sync_compare_edits();
+                                st.toast = None;
+                            }
+                        }
+                        BtnId::CardCopyTrans => {
                             if !st.full_translated.trim().is_empty()
                                 && write_text_to_clipboard(&st.full_translated).is_ok()
                             {
@@ -1085,14 +1193,17 @@ unsafe extern "system" fn translate_wnd_proc(
                             }
                         }
                         BtnId::ToggleOverlay => {
-                            if !st.full_translated.is_empty() {
+                            if !st.source_full_text.trim().is_empty() {
                                 st.show_translation_overlay = !st.show_translation_overlay;
+                                if st.show_translation_overlay {
+                                    trigger_translation_if_needed(hwnd, st);
+                                }
                                 st.toast = None;
                             }
                         }
                         BtnId::ToggleCompare => {
                             st.show_compare_pane = !st.show_compare_pane;
-                            let _ = st.layout_compare_edits();
+                            st.sync_compare_edits();
                             st.toast = None;
                         }
                     }
