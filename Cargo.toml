@@ -5,6 +5,8 @@ members = [
     "crates/rustpin-platform",
     "crates/rustpin-capture",
     "crates/rustpin-ocr",
+    "crates/rustpin-stitch",
+    "crates/rustpin-recorder",
     "crates/rustpin-app",
 ]
 
@@ -18,6 +20,8 @@ rustpin-core = { path = "crates/rustpin-core" }
 rustpin-platform = { path = "crates/rustpin-platform" }
 rustpin-capture = { path = "crates/rustpin-capture" }
 rustpin-ocr = { path = "crates/rustpin-ocr" }
+rustpin-stitch = { path = "crates/rustpin-stitch" }
+rustpin-recorder = { path = "crates/rustpin-recorder" }
 png = "0.18"
 thiserror = "2"
 tracing = "0.1"

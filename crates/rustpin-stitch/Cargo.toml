@@ -1,0 +1,8 @@
+[package]
+name = "rustpin-stitch"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+rustpin-core.workspace = true

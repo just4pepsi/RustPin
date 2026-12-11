@@ -35,6 +35,11 @@ pub struct TextRun {
     pub color: Rgba,
 }
 
+use crate::theme::{
+    FONT_MONO_FAMILY, FONT_SIZE_MONO_REGULAR, FONT_SIZE_MONO_SEMIBOLD, FONT_SIZE_UI_CAPTION,
+    FONT_SIZE_UI_SEMIBOLD, FONT_SIZE_UI_VALUE, FONT_UI_FAMILY,
+};
+
 pub struct FontSet {
     ui_semibold: HFONT,
     ui_value: HFONT,
@@ -47,28 +52,28 @@ impl FontSet {
     pub fn new(scale: f32) -> Self {
         Self {
             ui_semibold: create_font(
-                "Segoe UI",
-                (13.0 * scale).round() as i32,
+                FONT_UI_FAMILY,
+                (FONT_SIZE_UI_SEMIBOLD * scale).round() as i32,
                 FW_SEMIBOLD.0 as i32,
             ),
             ui_value: create_font(
-                "Segoe UI",
-                (15.5 * scale).round() as i32,
+                FONT_UI_FAMILY,
+                (FONT_SIZE_UI_VALUE * scale).round() as i32,
                 FW_SEMIBOLD.0 as i32,
             ),
             ui_caption: create_font(
-                "Segoe UI",
-                (11.5 * scale).round() as i32,
+                FONT_UI_FAMILY,
+                (FONT_SIZE_UI_CAPTION * scale).round() as i32,
                 FW_NORMAL.0 as i32,
             ),
             mono_semibold: create_font(
-                "Consolas",
-                (13.0 * scale).round() as i32,
+                FONT_MONO_FAMILY,
+                (FONT_SIZE_MONO_SEMIBOLD * scale).round() as i32,
                 FW_SEMIBOLD.0 as i32,
             ),
             mono_regular: create_font(
-                "Consolas",
-                (12.0 * scale).round() as i32,
+                FONT_MONO_FAMILY,
+                (FONT_SIZE_MONO_REGULAR * scale).round() as i32,
                 FW_NORMAL.0 as i32,
             ),
         }

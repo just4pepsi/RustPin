@@ -19,14 +19,15 @@ use windows::Win32::UI::Input::Ime::{
     ImmGetContext, ImmReleaseContext, ImmSetCompositionWindow, CFS_POINT, COMPOSITIONFORM,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, ReleaseCapture, SetCapture, SetFocus, VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_F3,
-    VK_LEFT, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_UP,
+    GetKeyState, RegisterHotKey, ReleaseCapture, SetCapture, SetFocus, UnregisterHotKey,
+    HOT_KEY_MODIFIERS, VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_F3, VK_LEFT, VK_RETURN, VK_RIGHT,
+    VK_SHIFT, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetCursorPos, GetWindowLongPtrW, LoadCursorW,
     PostMessageW, RegisterClassW, SetCursor, SetCursorPos, SetForegroundWindow, SetWindowLongPtrW,
     ShowWindow, CS_DBLCLKS, GWLP_USERDATA, IDC_CROSS, IDC_HAND, IDC_IBEAM, IDC_SIZEALL,
-    IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, SW_SHOW, WM_CHAR, WM_ERASEBKGND,
+    IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, SW_SHOW, WM_CHAR, WM_ERASEBKGND, WM_HOTKEY,
     WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
     WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR, WM_USER, WNDCLASSW,
     WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
@@ -42,6 +43,7 @@ use crate::text::FontSet;
 
 pub const WM_CAPTURE_DONE: u32 = WM_USER + 201;
 const WM_SNAP_READY: u32 = WM_USER + 202;
+const HOTKEY_ESC_OVERLAY: i32 = 0x5100;
 
 const OVERLAY_CLASS: PCWSTR = w!("RustPin.OverlayWindow");
 static REGISTER_CLASS: Once = Once::new();
@@ -158,6 +160,7 @@ impl OverlayInner {
         let hwnds = std::mem::take(&mut self.shared.borrow_mut().windows);
         for hwnd in hwnds {
             unsafe {
+                let _ = UnregisterHotKey(hwnd, HOTKEY_ESC_OVERLAY);
                 SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
                 let _ = DestroyWindow(hwnd);
             }
@@ -266,6 +269,12 @@ impl ActiveOverlay {
 
         if !focus_hwnd.0.is_null() {
             unsafe {
+                let _ = RegisterHotKey(
+                    focus_hwnd,
+                    HOTKEY_ESC_OVERLAY,
+                    HOT_KEY_MODIFIERS(0),
+                    VK_ESCAPE.0 as u32,
+                );
                 let _ = SetForegroundWindow(focus_hwnd);
                 let _ = SetFocus(focus_hwnd);
             }
@@ -528,6 +537,10 @@ unsafe extern "system" fn overlay_wnd_proc(
                     return LRESULT(0);
                 }
             }
+            LRESULT(0)
+        }
+        WM_HOTKEY if wparam.0 == HOTKEY_ESC_OVERLAY as usize => {
+            handle_key_down(ctx, VK_ESCAPE.0);
             LRESULT(0)
         }
         WM_KEYDOWN => {

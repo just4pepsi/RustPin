@@ -1,0 +1,99 @@
+use rustpin_core::Rgba;
+
+/// 全局统一主题色板（主截图工具栏、长截图工具栏、录屏工具栏、放大镜与提示气泡共用）
+pub const ACCENT: Rgba = Rgba::new(0x25, 0x89, 0xFF, 0xFF);
+pub const ACCENT_SOFT: Rgba = Rgba::new(0x25, 0x89, 0xFF, 0x66);
+pub const CONTRAST_OUTLINE: Rgba = Rgba::new(0x00, 0x00, 0x00, 0x8C);
+pub const WHITE: Rgba = Rgba::new(0xFF, 0xFF, 0xFF, 0xFF);
+
+pub const GLASS_BG: Rgba = Rgba::new(0x18, 0x1A, 0x20, 0xE8);
+pub const GLASS_BORDER: Rgba = Rgba::new(0xFF, 0xFF, 0xFF, 0x26);
+pub const GLASS_DIVIDER: Rgba = Rgba::new(0xFF, 0xFF, 0xFF, 0x16);
+
+pub const TOOLBAR_BG: Rgba = Rgba::new(0xFF, 0xFF, 0xFF, 0xFA);
+pub const TOOLBAR_BORDER: Rgba = Rgba::new(0xE2, 0xE6, 0xED, 0xFF);
+pub const TOOLBAR_HOVER: Rgba = Rgba::new(0xEE, 0xF1, 0xF6, 0xFF);
+pub const TOOLBAR_ACTIVE: Rgba = Rgba::new(0xE6, 0xF0, 0xFF, 0xFF);
+pub const TOOLBAR_GRIP: Rgba = Rgba::new(0xC2, 0xC8, 0xD4, 0xFF);
+pub const TOOLBAR_ICON: Rgba = Rgba::new(0x1F, 0x23, 0x29, 0xFF);
+pub const TOOLBAR_ICON_DISABLED: Rgba = Rgba::new(0xC5, 0xCB, 0xD6, 0xFF);
+pub const TOOLTIP_KEY_BG: Rgba = Rgba::new(0xE2, 0xE4, 0xE9, 0xFF);
+
+pub const DANGER: Rgba = Rgba::new(0xE0, 0x3A, 0x3A, 0xFF);
+pub const DANGER_SOFT: Rgba = Rgba::new(0xFD, 0xEC, 0xEC, 0xFF);
+pub const SUCCESS_GREEN: Rgba = Rgba::new(0x63, 0xD4, 0x4A, 0xFF);
+
+pub const TEXT_PRIMARY: Rgba = Rgba::new(0xF5, 0xF7, 0xFA, 0xFF);
+pub const TEXT_SECONDARY: Rgba = Rgba::new(0x9A, 0xA3, 0xB2, 0xFF);
+pub const TEXT_HINT: Rgba = Rgba::new(0x78, 0x82, 0x94, 0xFF);
+pub const TEXT_MUTED: Rgba = Rgba::new(0x52, 0x5B, 0x6A, 0xFF);
+
+/// 全局字体族与基准字号（按显示器 DPI 缩放）
+pub const FONT_UI_FAMILY: &str = "Segoe UI";
+pub const FONT_MONO_FAMILY: &str = "Consolas";
+pub const FONT_SIZE_UI_SEMIBOLD: f32 = 13.0;
+pub const FONT_SIZE_UI_VALUE: f32 = 15.5;
+pub const FONT_SIZE_UI_CAPTION: f32 = 11.5;
+pub const FONT_SIZE_MONO_SEMIBOLD: f32 = 13.0;
+pub const FONT_SIZE_MONO_REGULAR: f32 = 12.0;
+
+/// 所有工具栏（主截图 / 长截图 / 录屏）共享的布局、圆角、线宽与图标缩放规范。
+/// 后续调整工具栏外观风格，只需修改此配置即可全局同步生效。
+#[derive(Debug, Clone, Copy)]
+pub struct ToolbarTheme {
+    pub scale: f32,
+    pub pad_x: i32,
+    pub pad_y: i32,
+    pub grip_w: i32,
+    pub btn_size: i32,
+    pub gap: i32,
+    pub divider_w: i32,
+    pub bar_h: i32,
+    pub margin: i32,
+    pub bar_radius: f32,
+    pub btn_radius: f32,
+    pub border_width: f32,
+    pub stroke_w: f32,
+    /// 与主工具栏完全一致的图标绘制倍率（1.24x）
+    pub icon_scale: f32,
+    pub tooltip_h: i32,
+    pub tooltip_radius: f32,
+    pub tooltip_gap: i32,
+    pub tooltip_pad_x: i32,
+    pub tooltip_key_h: i32,
+    pub tooltip_key_radius: f32,
+}
+
+impl ToolbarTheme {
+    pub fn for_scale(scale: f32) -> Self {
+        let s = scale.clamp(1.0, 3.0);
+        let pad_x = (10.0 * s).round() as i32;
+        let pad_y = (6.0 * s).round() as i32;
+        let grip_w = (18.0 * s).round() as i32;
+        let btn_size = (38.0 * s).round() as i32;
+        let gap = (4.0 * s).round() as i32;
+        let divider_w = (12.0 * s).round() as i32;
+        Self {
+            scale: s,
+            pad_x,
+            pad_y,
+            grip_w,
+            btn_size,
+            gap,
+            divider_w,
+            bar_h: pad_y * 2 + btn_size,
+            margin: (10.0 * s).round() as i32,
+            bar_radius: 10.0 * s,
+            btn_radius: 6.0 * s,
+            border_width: 1.0,
+            stroke_w: (1.7 * s).max(1.4),
+            icon_scale: s * 1.24,
+            tooltip_h: (30.0 * s).round() as i32,
+            tooltip_radius: 9.0 * s,
+            tooltip_gap: (8.0 * s).round() as i32,
+            tooltip_pad_x: (10.0 * s).round() as i32,
+            tooltip_key_h: (20.0 * s).round() as i32,
+            tooltip_key_radius: 5.0 * s,
+        }
+    }
+}

@@ -1,30 +1,17 @@
 use rustpin_core::{CapturedFrame, MonitorInfo, PhysicalPoint, PhysicalRect, Rgba};
 
 use crate::canvas::{ArrowStyle, LineStyle, ShapeKind, StrokeMode, ToolKind, COLOR_PALETTE};
+use crate::floating_ui::{draw_tooltip_card, measure_tooltip};
 use crate::session::{
     CaptureSession, PopupLayout, ResizeHandle, SliderTarget, StylePopover, StyleWidget,
     ToolbarAction,
 };
 use crate::text::{TextAlign, TextRun, TextStyle};
-
-const ACCENT: Rgba = Rgba::new(0x25, 0x89, 0xFF, 0xFF);
-const ACCENT_SOFT: Rgba = Rgba::new(0x25, 0x89, 0xFF, 0x66);
-const CONTRAST_OUTLINE: Rgba = Rgba::new(0x00, 0x00, 0x00, 0x8C);
-const WHITE: Rgba = Rgba::new(0xFF, 0xFF, 0xFF, 0xFF);
-const GLASS_BG: Rgba = Rgba::new(0x18, 0x1A, 0x20, 0xE8);
-const GLASS_BORDER: Rgba = Rgba::new(0xFF, 0xFF, 0xFF, 0x26);
-const GLASS_DIVIDER: Rgba = Rgba::new(0xFF, 0xFF, 0xFF, 0x16);
-const TOOLBAR_BG: Rgba = Rgba::new(0xFF, 0xFF, 0xFF, 0xFA);
-const TOOLBAR_BORDER: Rgba = Rgba::new(0xE2, 0xE6, 0xED, 0xFF);
-const TOOLBAR_HOVER: Rgba = Rgba::new(0xEE, 0xF1, 0xF6, 0xFF);
-const TOOLBAR_ACTIVE: Rgba = Rgba::new(0xE6, 0xF0, 0xFF, 0xFF);
-const TOOLBAR_GRIP: Rgba = Rgba::new(0xC2, 0xC8, 0xD4, 0xFF);
-const TOOLBAR_ICON: Rgba = Rgba::new(0x1F, 0x23, 0x29, 0xFF);
-const TOOLBAR_ICON_DISABLED: Rgba = Rgba::new(0xC5, 0xCB, 0xD6, 0xFF);
-const DANGER: Rgba = Rgba::new(0xE0, 0x3A, 0x3A, 0xFF);
-const TEXT_PRIMARY: Rgba = Rgba::new(0xF5, 0xF7, 0xFA, 0xFF);
-const TEXT_SECONDARY: Rgba = Rgba::new(0x9A, 0xA3, 0xB2, 0xFF);
-const TEXT_HINT: Rgba = Rgba::new(0x78, 0x82, 0x94, 0xFF);
+use crate::theme::{
+    ToolbarTheme, ACCENT, ACCENT_SOFT, CONTRAST_OUTLINE, DANGER, GLASS_BG, GLASS_BORDER,
+    GLASS_DIVIDER, TEXT_HINT, TEXT_PRIMARY, TEXT_SECONDARY, TOOLBAR_ACTIVE, TOOLBAR_BG,
+    TOOLBAR_BORDER, TOOLBAR_GRIP, TOOLBAR_HOVER, TOOLBAR_ICON, TOOLBAR_ICON_DISABLED, WHITE,
+};
 
 /// 预计算单块显示器的原图与压暗底图，使每帧重绘退化为纯 memcpy，避免高刷屏拖拽掉帧。
 pub struct MonitorCache {
@@ -73,13 +60,21 @@ impl MonitorCache {
     }
 }
 
-struct Surface<'a> {
+pub(crate) struct Surface<'a> {
     width: usize,
     height: usize,
     bgra: &'a mut [u8],
 }
 
 impl<'a> Surface<'a> {
+    pub(crate) fn new(width: usize, height: usize, bgra: &'a mut [u8]) -> Self {
+        Self {
+            width,
+            height,
+            bgra,
+        }
+    }
+
     #[inline]
     fn blend_pixel(&mut self, x: i32, y: i32, c: Rgba, alpha_scale: f32) {
         if x < 0 || y < 0 || x >= self.width as i32 || y >= self.height as i32 {
@@ -104,7 +99,7 @@ impl<'a> Surface<'a> {
         }
     }
 
-    fn fill_rect(&mut self, x: i32, y: i32, w: i32, h: i32, c: Rgba) {
+    pub(crate) fn fill_rect(&mut self, x: i32, y: i32, w: i32, h: i32, c: Rgba) {
         let x0 = x.max(0);
         let y0 = y.max(0);
         let x1 = (x + w).min(self.width as i32);
@@ -151,7 +146,7 @@ impl<'a> Surface<'a> {
     }
 
     /// 仅在四个圆角带计算 SDF，中间矩形区域直接走整行填充，兼顾抗锯齿与高帧率。
-    fn fill_rounded_rect(&mut self, r: PhysicalRect, radius: f32, c: Rgba) {
+    pub(crate) fn fill_rounded_rect(&mut self, r: PhysicalRect, radius: f32, c: Rgba) {
         let corner = (radius.ceil() as i32)
             .min(r.width as i32 / 2)
             .min(r.height as i32 / 2);
@@ -188,7 +183,13 @@ impl<'a> Surface<'a> {
         }
     }
 
-    fn stroke_rounded_rect(&mut self, r: PhysicalRect, radius: f32, thickness: f32, c: Rgba) {
+    pub(crate) fn stroke_rounded_rect(
+        &mut self,
+        r: PhysicalRect,
+        radius: f32,
+        thickness: f32,
+        c: Rgba,
+    ) {
         let x0 = (r.x - 1).max(0);
         let y0 = (r.y - 1).max(0);
         let x1 = (r.right() + 1).min(self.width as i32);
@@ -218,7 +219,7 @@ impl<'a> Surface<'a> {
     }
 
     /// 3 层轻量叠加投影，替代逐像素 sqrt 模糊以保持 120fps 流畅度。
-    fn draw_soft_shadow(&mut self, r: PhysicalRect, radius: f32, offset_y: i32) {
+    pub(crate) fn draw_soft_shadow(&mut self, r: PhysicalRect, radius: f32, offset_y: i32) {
         for (expand, alpha) in [(6, 16u8), (3, 24u8), (1, 34u8)] {
             let sr = PhysicalRect::new(
                 r.x - expand,
@@ -230,7 +231,7 @@ impl<'a> Surface<'a> {
         }
     }
 
-    fn fill_circle(&mut self, cx: f32, cy: f32, radius: f32, c: Rgba) {
+    pub(crate) fn fill_circle(&mut self, cx: f32, cy: f32, radius: f32, c: Rgba) {
         let x0 = (cx - radius - 1.0).floor().max(0.0) as i32;
         let y0 = (cy - radius - 1.0).floor().max(0.0) as i32;
         let x1 = (cx + radius + 1.0).ceil().min(self.width as f32) as i32;
@@ -276,7 +277,7 @@ impl<'a> Surface<'a> {
         }
     }
 
-    fn stroke_circle(&mut self, cx: f32, cy: f32, radius: f32, thickness: f32, c: Rgba) {
+    pub(crate) fn stroke_circle(&mut self, cx: f32, cy: f32, radius: f32, thickness: f32, c: Rgba) {
         let x0 = (cx - radius - 1.0).floor().max(0.0) as i32;
         let y0 = (cy - radius - 1.0).floor().max(0.0) as i32;
         let x1 = (cx + radius + 1.0).ceil().min(self.width as f32) as i32;
@@ -297,7 +298,7 @@ impl<'a> Surface<'a> {
         }
     }
 
-    fn draw_line_aa(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, width: f32, c: Rgba) {
+    pub(crate) fn draw_line_aa(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, width: f32, c: Rgba) {
         let half = width * 0.5;
         let pad = half + 1.5;
         let min_x = x0.min(x1).floor() as i32 - pad.ceil() as i32;
@@ -443,26 +444,18 @@ fn draw_toolbar(
         bar_global.width,
         bar_global.height,
     );
-    let radius = 10.0 * scale;
-    let btn_radius = 6.0 * scale;
+    let theme = ToolbarTheme::for_scale(scale);
+    let radius = theme.bar_radius;
+    let btn_radius = theme.btn_radius;
 
     surface.draw_soft_shadow(bar_local, radius, (3.0 * scale).round() as i32);
     surface.fill_rounded_rect(bar_local, radius, TOOLBAR_BG);
-    surface.stroke_rounded_rect(bar_local, radius, 1.0, TOOLBAR_BORDER);
+    surface.stroke_rounded_rect(bar_local, radius, theme.border_width, TOOLBAR_BORDER);
 
     // 左侧 6 点抓手装饰。
     let grip_cx = bar_local.x as f32 + 12.0 * scale;
     let grip_cy = bar_local.y as f32 + bar_local.height as f32 * 0.5;
-    for col in [-1.0f32, 1.0] {
-        for row in [-1.0f32, 0.0, 1.0] {
-            surface.fill_circle(
-                grip_cx + col * 2.2 * scale,
-                grip_cy + row * 4.2 * scale,
-                1.1 * scale,
-                TOOLBAR_GRIP,
-            );
-        }
-    }
+    draw_toolbar_grip(surface, grip_cx, grip_cy, scale);
 
     // 工具分组竖向分隔线。
     let div_y = bar_local.y + (9.0 * scale).round() as i32;
@@ -504,29 +497,15 @@ fn draw_toolbar(
         };
         let cx = local.x as f32 + local.width as f32 * 0.5;
         let cy = local.y as f32 + local.height as f32 * 0.5;
-        draw_toolbar_icon(surface, btn.action, cx, cy, scale * 1.24, icon_color);
+        draw_toolbar_icon(surface, btn.action, cx, cy, theme.icon_scale, icon_color);
     }
 
     if let Some((action, btn_local)) = hovered_btn {
         let (label, keys) = action.tooltip_parts();
-        let pad_x = (10.0 * scale).round() as i32;
-        let gap = (5.0 * scale).round() as i32;
-        let tip_h = (30.0 * scale).round() as i32;
-        let key_h = (20.0 * scale).round() as i32;
-        let label_w = ((label.chars().count() as f32 * 13.5 + 4.0) * scale).round() as i32;
-
-        let mut key_widths = [0i32; 3];
-        let mut keys_total_w = 0i32;
-        for (i, key) in keys.iter().take(3).enumerate() {
-            let kw = (((key.chars().count() as f32 * 7.2 + 12.0).max(20.0)) * scale).round() as i32;
-            key_widths[i] = kw;
-            keys_total_w += gap + kw;
-        }
-
-        let tip_w = pad_x * 2 + label_w + keys_total_w;
+        let (tip_w, tip_h, _, _) = measure_tooltip(label, keys, scale);
         let tip_x = (btn_local.x + btn_local.width as i32 / 2 - tip_w / 2)
             .clamp(8, (mb.width as i32 - tip_w - 8).max(8));
-        let tip_gap = (8.0 * scale).round() as i32;
+        let tip_gap = theme.tooltip_gap;
         let tip_y = if bar_local.y - tip_gap - tip_h >= 4 {
             bar_local.y - tip_gap - tip_h
         } else {
@@ -534,43 +513,7 @@ fn draw_toolbar(
         };
 
         let tip_rect = PhysicalRect::new(tip_x, tip_y, tip_w as u32, tip_h as u32);
-        let tip_radius = 9.0 * scale;
-        surface.draw_soft_shadow(tip_rect, tip_radius, (2.5 * scale).round() as i32);
-        surface.fill_rounded_rect(tip_rect, tip_radius, TOOLBAR_BG);
-        surface.stroke_rounded_rect(tip_rect, tip_radius, 1.0, TOOLBAR_BORDER);
-
-        let mut cx = tip_x + pad_x;
-        texts.push(TextRun {
-            x: cx,
-            y: tip_y,
-            width: label_w,
-            height: tip_h,
-            text: label.into(),
-            style: TextStyle::UiSemibold,
-            align: TextAlign::Center,
-            color: TOOLBAR_ICON,
-        });
-        cx += label_w;
-
-        let key_bg = Rgba::new(0xE2, 0xE4, 0xE9, 0xFF);
-        let key_y = tip_y + (tip_h - key_h) / 2;
-        for (i, key) in keys.iter().take(3).enumerate() {
-            cx += gap;
-            let kw = key_widths[i];
-            let krc = PhysicalRect::new(cx, key_y, kw as u32, key_h as u32);
-            surface.fill_rounded_rect(krc, 5.0 * scale, key_bg);
-            texts.push(TextRun {
-                x: krc.x,
-                y: krc.y,
-                width: kw,
-                height: key_h,
-                text: (*key).into(),
-                style: TextStyle::UiCaption,
-                align: TextAlign::Center,
-                color: TOOLBAR_ICON,
-            });
-            cx += kw;
-        }
+        draw_tooltip_card(surface, tip_rect, label, keys, scale, true, texts);
     }
 }
 
@@ -1180,7 +1123,7 @@ fn draw_style_bar(
     draw_style_popup(surface, session, mb, scale, texts);
 }
 
-fn draw_chevron(surface: &mut Surface<'_>, cx: f32, cy: f32, scale: f32, up: bool) {
+pub(crate) fn draw_chevron(surface: &mut Surface<'_>, cx: f32, cy: f32, scale: f32, up: bool) {
     let dir = if up { -1.0 } else { 1.0 };
     let w = (1.5 * scale).max(1.3);
     surface.draw_line_aa(
@@ -1497,7 +1440,20 @@ fn draw_style_popup(
     }
 }
 
-fn draw_toolbar_icon(
+pub(crate) fn draw_toolbar_grip(surface: &mut Surface<'_>, cx: f32, cy: f32, scale: f32) {
+    for col in [-1.0f32, 1.0] {
+        for row in [-1.0f32, 0.0, 1.0] {
+            surface.fill_circle(
+                cx + col * 2.2 * scale,
+                cy + row * 4.2 * scale,
+                1.1 * scale,
+                TOOLBAR_GRIP,
+            );
+        }
+    }
+}
+
+pub(crate) fn draw_toolbar_icon(
     surface: &mut Surface<'_>,
     action: ToolbarAction,
     cx: f32,
@@ -1593,6 +1549,28 @@ fn draw_toolbar_icon(
             }
             surface.draw_line_aa(arc_cx, arc_cy + arc_r, cx - 3.6 * s, arc_cy + arc_r, w, c);
         }
+        ToolbarAction::LongScreenshot => {
+            // 纵向滚动长截图图标：上下延伸框 + 中间向下滚动箭头
+            let bx = (cx - 6.0 * s).round() as i32;
+            let by = (cy - 6.5 * s).round() as i32;
+            let bw = (12.0 * s).round().max(8.0) as u32;
+            let bh = (13.0 * s).round().max(8.0) as u32;
+            surface.stroke_rounded_rect(PhysicalRect::new(bx, by, bw, bh), 2.0 * s, w, c);
+            surface.draw_line_aa(cx, cy - 3.5 * s, cx, cy + 3.5 * s, w, c);
+            surface.draw_line_aa(cx, cy + 3.5 * s, cx - 2.8 * s, cy + 0.8 * s, w, c);
+            surface.draw_line_aa(cx, cy + 3.5 * s, cx + 2.8 * s, cy + 0.8 * s, w, c);
+        }
+        ToolbarAction::RecordScreen => {
+            // 摄像机录屏图标：左侧圆角机身 + 右侧梯形镜头
+            let bx = (cx - 7.0 * s).round() as i32;
+            let by = (cy - 4.5 * s).round() as i32;
+            let bw = (9.5 * s).round().max(7.0) as u32;
+            let bh = (9.0 * s).round().max(6.0) as u32;
+            surface.stroke_rounded_rect(PhysicalRect::new(bx, by, bw, bh), 1.8 * s, w, c);
+            surface.draw_line_aa(cx + 2.5 * s, cy - 1.6 * s, cx + 6.8 * s, cy - 3.8 * s, w, c);
+            surface.draw_line_aa(cx + 6.8 * s, cy - 3.8 * s, cx + 6.8 * s, cy + 3.8 * s, w, c);
+            surface.draw_line_aa(cx + 6.8 * s, cy + 3.8 * s, cx + 2.5 * s, cy + 1.6 * s, w, c);
+        }
         ToolbarAction::Translate => {
             // 左上「文」字几何轮廓
             surface.draw_line_aa(cx - 4.0 * s, cy - 6.5 * s, cx - 2.6 * s, cy - 4.8 * s, w, c);
@@ -1605,11 +1583,27 @@ fn draw_toolbar_icon(
             surface.draw_line_aa(cx + 1.6 * s, cy + 3.8 * s, cx + 5.6 * s, cy + 3.8 * s, w, c);
         }
         ToolbarAction::Pin => {
-            surface.draw_line_aa(cx - 1.5 * s, cy - 6.0 * s, cx + 6.0 * s, cy + 1.5 * s, w, c);
-            surface.draw_line_aa(cx - 4.5 * s, cy + 0.5 * s, cx + 1.5 * s, cy + 6.5 * s, w, c);
-            surface.draw_line_aa(cx - 0.5 * s, cy - 4.5 * s, cx - 3.5 * s, cy + 1.0 * s, w, c);
-            surface.draw_line_aa(cx + 4.5 * s, cy + 0.5 * s, cx + 0.5 * s, cy + 5.0 * s, w, c);
-            surface.draw_line_aa(cx - 1.8 * s, cy + 3.2 * s, cx - 6.0 * s, cy + 6.5 * s, w, c);
+            // 对称 45° 现代图钉矢量轮廓（平顶帽 + 收腰钉身 + 宽挡盘 + 细针尖）
+            let ox = cx - 0.6 * s;
+            let oy = cy + 0.6 * s;
+            let inv_sqrt2 = std::f32::consts::FRAC_1_SQRT_2;
+            let pt = |u: f32, v: f32| -> (f32, f32) {
+                (ox + (u + v) * inv_sqrt2 * s, oy + (-u + v) * inv_sqrt2 * s)
+            };
+
+            let (cap_l, cap_r) = (pt(5.6, -3.4), pt(5.6, 3.4));
+            let (neck_l, neck_r) = (pt(5.6, -2.3), pt(5.6, 2.3));
+            let (waist_l, waist_r) = (pt(1.2, -2.1), pt(1.2, 2.1));
+            let (flange_l, flange_r) = (pt(-0.7, -4.6), pt(-0.7, 4.6));
+            let (pin_base, pin_tip) = (pt(-0.7, 0.0), pt(-6.5, 0.0));
+
+            surface.draw_line_aa(cap_l.0, cap_l.1, cap_r.0, cap_r.1, w, c);
+            surface.draw_line_aa(neck_l.0, neck_l.1, waist_l.0, waist_l.1, w, c);
+            surface.draw_line_aa(neck_r.0, neck_r.1, waist_r.0, waist_r.1, w, c);
+            surface.draw_line_aa(waist_l.0, waist_l.1, flange_l.0, flange_l.1, w, c);
+            surface.draw_line_aa(waist_r.0, waist_r.1, flange_r.0, flange_r.1, w, c);
+            surface.draw_line_aa(flange_l.0, flange_l.1, flange_r.0, flange_r.1, w, c);
+            surface.draw_line_aa(pin_base.0, pin_base.1, pin_tip.0, pin_tip.1, w, c);
         }
         ToolbarAction::Save => {
             surface.draw_line_aa(cx, cy - 6.5 * s, cx, cy + 2.5 * s, w, c);

@@ -1,11 +1,15 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod canvas;
+mod floating_ui;
 mod overlay;
 mod pin;
+mod record_ui;
 mod render;
 mod session;
+mod stitch_ui;
 mod text;
+mod theme;
 mod translate_ui;
 
 use std::cell::RefCell;
@@ -138,6 +142,14 @@ impl AppController {
                     Err(err) => error!("failed to open translation window: {err}"),
                 }
             }
+            CaptureOutcome::LongScreenshot(rect) => match stitch_ui::spawn_stitch_session(rect) {
+                Ok(()) => info!("started long screenshot session"),
+                Err(err) => error!("failed to start long screenshot: {err}"),
+            },
+            CaptureOutcome::RecordScreen(rect) => match record_ui::spawn_record_session(rect) {
+                Ok(()) => info!("started screen recording session"),
+                Err(err) => error!("failed to start screen recording: {err}"),
+            },
         }
     }
 }

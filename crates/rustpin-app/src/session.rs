@@ -5,6 +5,7 @@ use crate::canvas::{
     AnnotationCanvas, ArrowStyle, LineStyle, MosaicEffect, ShapeKind, StepFormat, StrokeMode,
     ToolKind, COLOR_PALETTE,
 };
+use crate::theme::ToolbarTheme;
 
 const HANDLE_HIT_RADIUS: i32 = 8;
 const MIN_SELECTION_PX: u32 = 2;
@@ -94,6 +95,8 @@ pub enum DragMode {
 pub enum ToolbarAction {
     Tool(ToolKind),
     Undo,
+    LongScreenshot,
+    RecordScreen,
     Translate,
     Pin,
     Save,
@@ -102,7 +105,7 @@ pub enum ToolbarAction {
 }
 
 impl ToolbarAction {
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 15] = [
         Self::Tool(ToolKind::Shape),
         Self::Tool(ToolKind::Pen),
         Self::Tool(ToolKind::Arrow),
@@ -111,6 +114,8 @@ impl ToolbarAction {
         Self::Tool(ToolKind::Mosaic),
         Self::Tool(ToolKind::Eraser),
         Self::Undo,
+        Self::LongScreenshot,
+        Self::RecordScreen,
         Self::Translate,
         Self::Pin,
         Self::Save,
@@ -128,6 +133,8 @@ impl ToolbarAction {
             Self::Tool(ToolKind::Mosaic) => ("马赛克", &[]),
             Self::Tool(ToolKind::Eraser) => ("橡皮擦", &[]),
             Self::Undo => ("撤销", &["Ctrl", "Z"]),
+            Self::LongScreenshot => ("长截图", &["L"]),
+            Self::RecordScreen => ("录屏", &["R"]),
             Self::Translate => ("翻译", &["T"]),
             Self::Pin => ("贴图", &["F3"]),
             Self::Save => ("保存", &["Ctrl", "S"]),
@@ -145,7 +152,7 @@ pub struct ToolbarButton {
 
 pub struct ToolbarLayout {
     pub bar_rect: PhysicalRect,
-    pub buttons: [ToolbarButton; 13],
+    pub buttons: [ToolbarButton; 15],
     pub dividers: [i32; 2],
 }
 
@@ -245,6 +252,8 @@ pub enum CaptureOutcome {
     SaveImage(PhysicalRect),
     PinImage(PhysicalRect),
     TranslateImage(PhysicalRect),
+    LongScreenshot(PhysicalRect),
+    RecordScreen(PhysicalRect),
     CopyColor(String),
     Cancelled,
 }
@@ -345,18 +354,12 @@ impl CaptureSession {
         let anchor = PhysicalPoint::new(sel.right() - 1, sel.bottom() - 1);
         let monitor = self.monitor_for(anchor)?;
         let mb = monitor.bounds;
-        let scale = monitor.scale_factor().clamp(1.0, 3.0);
-
-        let pad_x = (10.0 * scale).round() as i32;
-        let pad_y = (6.0 * scale).round() as i32;
-        let grip_w = (18.0 * scale).round() as i32;
-        let gap = (4.0 * scale).round() as i32;
-        let div_w = (12.0 * scale).round() as i32;
-        let btn_size = (38.0 * scale).round() as i32;
+        let m = ToolbarTheme::for_scale(monitor.scale_factor());
+        let div_w = m.divider_w;
         let count = ToolbarAction::ALL.len() as i32;
-        let bar_w = pad_x * 2 + grip_w + btn_size * count + gap * (count - 1) + div_w * 2;
-        let bar_h = pad_y * 2 + btn_size;
-        let margin = (10.0 * scale).round() as i32;
+        let bar_w = m.pad_x * 2 + m.grip_w + m.btn_size * count + m.gap * (count - 1) + div_w * 2;
+        let bar_h = m.bar_h;
+        let margin = m.margin;
 
         let bar_x = (sel.right() - bar_w).clamp(mb.x + 8, (mb.right() - bar_w - 8).max(mb.x + 8));
         let bar_y = if sel.bottom() + margin + bar_h + 8 <= mb.bottom() {
@@ -371,11 +374,11 @@ impl CaptureSession {
         let mut buttons = [ToolbarButton {
             action: ToolbarAction::Pin,
             rect: PhysicalRect::default(),
-        }; 13];
+        }; 15];
         let mut dividers = [0i32; 2];
 
-        let mut cx = bar_x + pad_x + grip_w;
-        let by = bar_y + pad_y;
+        let mut cx = bar_x + m.pad_x + m.grip_w;
+        let by = bar_y + m.pad_y;
         for (i, &action) in ToolbarAction::ALL.iter().enumerate() {
             if i == 7 {
                 dividers[0] = cx + div_w / 2;
@@ -386,9 +389,9 @@ impl CaptureSession {
             }
             buttons[i] = ToolbarButton {
                 action,
-                rect: PhysicalRect::new(cx, by, btn_size as u32, btn_size as u32),
+                rect: PhysicalRect::new(cx, by, m.btn_size as u32, m.btn_size as u32),
             };
-            cx += btn_size + gap;
+            cx += m.btn_size + m.gap;
         }
 
         Some(ToolbarLayout {
@@ -1016,6 +1019,8 @@ impl CaptureSession {
                 self.canvas.undo();
                 None
             }
+            ToolbarAction::LongScreenshot => self.selection.map(CaptureOutcome::LongScreenshot),
+            ToolbarAction::RecordScreen => self.selection.map(CaptureOutcome::RecordScreen),
             ToolbarAction::Translate => self.selection.map(CaptureOutcome::TranslateImage),
             ToolbarAction::Pin => self.confirm_pin(),
             ToolbarAction::Save => self.confirm_save(),

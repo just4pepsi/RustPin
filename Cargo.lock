@@ -182,6 +182,8 @@ dependencies = [
  "rustpin-core",
  "rustpin-ocr",
  "rustpin-platform",
+ "rustpin-recorder",
+ "rustpin-stitch",
  "tracing",
  "tracing-subscriber",
  "windows",
@@ -222,6 +224,20 @@ dependencies = [
  "thiserror",
  "tracing",
  "windows",
+]
+
+[[package]]
+name = "rustpin-recorder"
+version = "0.1.0"
+dependencies = [
+ "rustpin-core",
+]
+
+[[package]]
+name = "rustpin-stitch"
+version = "0.1.0"
+dependencies = [
+ "rustpin-core",
 ]
 
 [[package]]
