@@ -6,6 +6,7 @@ mod pin;
 mod render;
 mod session;
 mod text;
+mod translate_ui;
 
 use std::cell::RefCell;
 use std::time::Instant;
@@ -126,6 +127,15 @@ impl AppController {
                 match pin::spawn_pin_window(cropped) {
                     Ok(()) => info!("pinned screenshot to desktop"),
                     Err(err) => error!("failed to spawn pin window: {err}"),
+                }
+            }
+            CaptureOutcome::TranslateImage(rect) => {
+                let Some(cropped) = snapshot.crop_global(rect) else {
+                    return;
+                };
+                match translate_ui::spawn_translate_window(cropped) {
+                    Ok(()) => info!("opened screenshot translation window"),
+                    Err(err) => error!("failed to open translation window: {err}"),
                 }
             }
         }

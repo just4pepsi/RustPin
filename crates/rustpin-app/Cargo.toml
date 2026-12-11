@@ -12,6 +12,7 @@ path = "src/main.rs"
 rustpin-core.workspace = true
 rustpin-platform.workspace = true
 rustpin-capture.workspace = true
+rustpin-ocr.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 

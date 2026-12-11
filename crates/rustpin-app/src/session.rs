@@ -94,6 +94,7 @@ pub enum DragMode {
 pub enum ToolbarAction {
     Tool(ToolKind),
     Undo,
+    Translate,
     Pin,
     Save,
     Copy,
@@ -101,7 +102,7 @@ pub enum ToolbarAction {
 }
 
 impl ToolbarAction {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::Tool(ToolKind::Shape),
         Self::Tool(ToolKind::Pen),
         Self::Tool(ToolKind::Arrow),
@@ -110,6 +111,7 @@ impl ToolbarAction {
         Self::Tool(ToolKind::Mosaic),
         Self::Tool(ToolKind::Eraser),
         Self::Undo,
+        Self::Translate,
         Self::Pin,
         Self::Save,
         Self::Cancel,
@@ -126,6 +128,7 @@ impl ToolbarAction {
             Self::Tool(ToolKind::Mosaic) => ("马赛克", &[]),
             Self::Tool(ToolKind::Eraser) => ("橡皮擦", &[]),
             Self::Undo => ("撤销", &["Ctrl", "Z"]),
+            Self::Translate => ("翻译", &["T"]),
             Self::Pin => ("贴图", &["F3"]),
             Self::Save => ("保存", &["Ctrl", "S"]),
             Self::Cancel => ("取消", &["Esc"]),
@@ -142,7 +145,7 @@ pub struct ToolbarButton {
 
 pub struct ToolbarLayout {
     pub bar_rect: PhysicalRect,
-    pub buttons: [ToolbarButton; 12],
+    pub buttons: [ToolbarButton; 13],
     pub dividers: [i32; 2],
 }
 
@@ -241,6 +244,7 @@ pub enum CaptureOutcome {
     CopyImage(PhysicalRect),
     SaveImage(PhysicalRect),
     PinImage(PhysicalRect),
+    TranslateImage(PhysicalRect),
     CopyColor(String),
     Cancelled,
 }
@@ -367,7 +371,7 @@ impl CaptureSession {
         let mut buttons = [ToolbarButton {
             action: ToolbarAction::Pin,
             rect: PhysicalRect::default(),
-        }; 12];
+        }; 13];
         let mut dividers = [0i32; 2];
 
         let mut cx = bar_x + pad_x + grip_w;
@@ -1012,6 +1016,7 @@ impl CaptureSession {
                 self.canvas.undo();
                 None
             }
+            ToolbarAction::Translate => self.selection.map(CaptureOutcome::TranslateImage),
             ToolbarAction::Pin => self.confirm_pin(),
             ToolbarAction::Save => self.confirm_save(),
             ToolbarAction::Copy => self.confirm_copy(),

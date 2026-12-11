@@ -4,6 +4,7 @@ members = [
     "crates/rustpin-core",
     "crates/rustpin-platform",
     "crates/rustpin-capture",
+    "crates/rustpin-ocr",
     "crates/rustpin-app",
 ]
 
@@ -16,6 +17,7 @@ license = "MIT"
 rustpin-core = { path = "crates/rustpin-core" }
 rustpin-platform = { path = "crates/rustpin-platform" }
 rustpin-capture = { path = "crates/rustpin-capture" }
+rustpin-ocr = { path = "crates/rustpin-ocr" }
 png = "0.18"
 thiserror = "2"
 tracing = "0.1"

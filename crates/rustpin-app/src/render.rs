@@ -1593,6 +1593,17 @@ fn draw_toolbar_icon(
             }
             surface.draw_line_aa(arc_cx, arc_cy + arc_r, cx - 3.6 * s, arc_cy + arc_r, w, c);
         }
+        ToolbarAction::Translate => {
+            // 左上「文」字几何轮廓
+            surface.draw_line_aa(cx - 4.0 * s, cy - 6.5 * s, cx - 2.6 * s, cy - 4.8 * s, w, c);
+            surface.draw_line_aa(cx - 7.0 * s, cy - 4.2 * s, cx + 0.5 * s, cy - 4.2 * s, w, c);
+            surface.draw_line_aa(cx - 1.2 * s, cy - 4.2 * s, cx - 5.8 * s, cy + 1.8 * s, w, c);
+            surface.draw_line_aa(cx - 5.2 * s, cy - 2.2 * s, cx - 0.8 * s, cy + 1.6 * s, w, c);
+            // 右下「A」字几何轮廓
+            surface.draw_line_aa(cx + 3.6 * s, cy - 1.2 * s, cx + 0.4 * s, cy + 6.4 * s, w, c);
+            surface.draw_line_aa(cx + 3.6 * s, cy - 1.2 * s, cx + 6.8 * s, cy + 6.4 * s, w, c);
+            surface.draw_line_aa(cx + 1.6 * s, cy + 3.8 * s, cx + 5.6 * s, cy + 3.8 * s, w, c);
+        }
         ToolbarAction::Pin => {
             surface.draw_line_aa(cx - 1.5 * s, cy - 6.0 * s, cx + 6.0 * s, cy + 1.5 * s, w, c);
             surface.draw_line_aa(cx - 4.5 * s, cy + 0.5 * s, cx + 1.5 * s, cy + 6.5 * s, w, c);

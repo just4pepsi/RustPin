@@ -213,7 +213,7 @@ unsafe extern "system" fn pin_wnd_proc(
             LRESULT(0)
         }
         WM_LBUTTONDBLCLK => {
-            toggle_collapse(hwnd, state);
+            let _ = DestroyWindow(hwnd);
             LRESULT(0)
         }
         WM_RBUTTONUP => {
@@ -280,9 +280,9 @@ unsafe fn show_pin_context_menu(hwnd: HWND, state: &mut PinState) {
     };
 
     let collapse_label = if state.collapsed {
-        w!("展开原尺寸 (双击)")
+        w!("展开原尺寸")
     } else {
-        w!("折叠为缩略图 (双击)")
+        w!("折叠为缩略图")
     };
 
     let _ = AppendMenuW(
@@ -327,7 +327,7 @@ unsafe fn show_pin_context_menu(hwnd: HWND, state: &mut PinState) {
         menu,
         MF_STRING,
         CMD_PIN_CLOSE as usize,
-        w!("关闭贴图 (Esc)"),
+        w!("关闭贴图 (双击 / Esc)"),
     );
 
     let mut pt = POINT::default();

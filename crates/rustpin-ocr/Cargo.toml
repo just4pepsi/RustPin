@@ -1,0 +1,18 @@
+[package]
+name = "rustpin-ocr"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+rustpin-core = { workspace = true }
+thiserror = { workspace = true }
+windows = { workspace = true, features = [
+    "Foundation",
+    "Foundation_Collections",
+    "Globalization",
+    "Graphics_Imaging",
+    "Media_Ocr",
+    "Storage_Streams",
+    "Win32_Networking_WinHttp",
+] }

@@ -180,6 +180,7 @@ version = "0.1.0"
 dependencies = [
  "rustpin-capture",
  "rustpin-core",
+ "rustpin-ocr",
  "rustpin-platform",
  "tracing",
  "tracing-subscriber",
@@ -202,6 +203,15 @@ version = "0.1.0"
 dependencies = [
  "png",
  "thiserror",
+]
+
+[[package]]
+name = "rustpin-ocr"
+version = "0.1.0"
+dependencies = [
+ "rustpin-core",
+ "thiserror",
+ "windows",
 ]
 
 [[package]]
