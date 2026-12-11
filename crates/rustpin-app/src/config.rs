@@ -3,15 +3,87 @@ use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use rustpin_core::PhysicalRect;
+use rustpin_core::{PhysicalRect, Rgba};
 use rustpin_ocr::{
     AiApiProtocol, AiVisionOcrConfig, LocalOcrConfig, OcrConfig, OcrProviderKind, PpOcrConfig,
     WindowsOcrConfig,
 };
 
+use crate::canvas::{
+    ArrowStyle, LineStyle, MosaicEffect, ShapeKind, StepFormat, StrokeMode, COLOR_PALETTE,
+};
+
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const RUN_REG_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
 const RUN_VALUE_NAME: &str = "RustPin";
+
+/// 标注工具样式持久化偏好（粗细、颜色、线型、箭头、圆角、字号、序号、马赛克、水印与子工具记忆）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AnnotationPrefs {
+    pub palette: [Rgba; 6],
+    pub color: Rgba,
+    pub thickness: u32,
+    pub shape_kind: ShapeKind,
+    pub shape_filled: bool,
+    pub shape_corner_radius: u32,
+    pub line_style: LineStyle,
+    pub arrow_style: ArrowStyle,
+    pub text_size: u32,
+    pub text_bold: bool,
+    pub text_italic: bool,
+    pub text_outline: bool,
+    pub step_format: StepFormat,
+    pub step_size: u32,
+    pub mosaic_mode: StrokeMode,
+    pub mosaic_effect: MosaicEffect,
+    pub mosaic_strength: u32,
+    pub mosaic_brush_size: u32,
+    pub eraser_mode: StrokeMode,
+    pub eraser_size: u32,
+    pub watermark_text: String,
+    pub watermark_color: Rgba,
+    pub watermark_size: u32,
+    pub watermark_opacity: u8,
+    pub watermark_angle: i32,
+    pub watermark_spacing: u32,
+    pub arrow_group_polyline: bool,
+    pub text_group_watermark: bool,
+}
+
+impl Default for AnnotationPrefs {
+    fn default() -> Self {
+        Self {
+            palette: COLOR_PALETTE,
+            color: Rgba::new(0xD9, 0x4B, 0x38, 0xFF),
+            thickness: 6,
+            shape_kind: ShapeKind::Rect,
+            shape_filled: false,
+            shape_corner_radius: 0,
+            line_style: LineStyle::Solid,
+            arrow_style: ArrowStyle::OpenSingle,
+            text_size: 22,
+            text_bold: true,
+            text_italic: false,
+            text_outline: true,
+            step_format: StepFormat::Arabic,
+            step_size: 36,
+            mosaic_mode: StrokeMode::Rect,
+            mosaic_effect: MosaicEffect::Pixelate,
+            mosaic_strength: 14,
+            mosaic_brush_size: 24,
+            eraser_mode: StrokeMode::Brush,
+            eraser_size: 16,
+            watermark_text: "仅供内部使用".into(),
+            watermark_color: Rgba::new(0x88, 0x90, 0x9E, 0xFF),
+            watermark_size: 24,
+            watermark_opacity: 28,
+            watermark_angle: -30,
+            watermark_spacing: 90,
+            arrow_group_polyline: false,
+            text_group_watermark: false,
+        }
+    }
+}
 
 /// 应用全局持久化配置（零外部序列化依赖，以标准 TOML 键值落盘至 `%APPDATA%\RustPin\config.toml`）。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -39,6 +111,7 @@ pub struct AppConfig {
     pub hotkey_toggle_pins: String,
     pub recent_colors: Vec<String>,
     pub last_selection: Option<PhysicalRect>,
+    pub annotation: AnnotationPrefs,
 }
 
 impl Default for AppConfig {
@@ -67,6 +140,7 @@ impl Default for AppConfig {
             hotkey_toggle_pins: String::new(),
             recent_colors: Vec::new(),
             last_selection: None,
+            annotation: AnnotationPrefs::default(),
         }
     }
 }
@@ -243,6 +317,86 @@ impl AppConfig {
                 r.x, r.y, r.width, r.height
             ));
         }
+        let a = &self.annotation;
+        let palette_csv = a
+            .palette
+            .iter()
+            .map(|&c| format_hex_rgb(c))
+            .collect::<Vec<_>>()
+            .join(",");
+        out.push_str(&format!("anno_palette = \"{palette_csv}\"\n"));
+        out.push_str(&format!("anno_color = \"{}\"\n", format_hex_rgb(a.color)));
+        out.push_str(&format!("anno_thickness = {}\n", a.thickness));
+        out.push_str(&format!(
+            "anno_shape_kind = \"{}\"\n",
+            shape_kind_key(a.shape_kind)
+        ));
+        out.push_str(&format!("anno_shape_filled = {}\n", a.shape_filled));
+        out.push_str(&format!(
+            "anno_shape_corner_radius = {}\n",
+            a.shape_corner_radius
+        ));
+        out.push_str(&format!(
+            "anno_line_style = \"{}\"\n",
+            line_style_key(a.line_style)
+        ));
+        out.push_str(&format!(
+            "anno_arrow_style = \"{}\"\n",
+            arrow_style_key(a.arrow_style)
+        ));
+        out.push_str(&format!("anno_text_size = {}\n", a.text_size));
+        out.push_str(&format!("anno_text_bold = {}\n", a.text_bold));
+        out.push_str(&format!("anno_text_italic = {}\n", a.text_italic));
+        out.push_str(&format!("anno_text_outline = {}\n", a.text_outline));
+        out.push_str(&format!(
+            "anno_step_format = \"{}\"\n",
+            step_format_key(a.step_format)
+        ));
+        out.push_str(&format!("anno_step_size = {}\n", a.step_size));
+        out.push_str(&format!(
+            "anno_mosaic_mode = \"{}\"\n",
+            stroke_mode_key(a.mosaic_mode)
+        ));
+        out.push_str(&format!(
+            "anno_mosaic_effect = \"{}\"\n",
+            mosaic_effect_key(a.mosaic_effect)
+        ));
+        out.push_str(&format!("anno_mosaic_strength = {}\n", a.mosaic_strength));
+        out.push_str(&format!(
+            "anno_mosaic_brush_size = {}\n",
+            a.mosaic_brush_size
+        ));
+        out.push_str(&format!(
+            "anno_eraser_mode = \"{}\"\n",
+            stroke_mode_key(a.eraser_mode)
+        ));
+        out.push_str(&format!("anno_eraser_size = {}\n", a.eraser_size));
+        out.push_str(&format!(
+            "anno_watermark_text = \"{}\"\n",
+            escape_toml(&a.watermark_text)
+        ));
+        out.push_str(&format!(
+            "anno_watermark_color = \"{}\"\n",
+            format_hex_rgb(a.watermark_color)
+        ));
+        out.push_str(&format!("anno_watermark_size = {}\n", a.watermark_size));
+        out.push_str(&format!(
+            "anno_watermark_opacity = {}\n",
+            a.watermark_opacity
+        ));
+        out.push_str(&format!("anno_watermark_angle = {}\n", a.watermark_angle));
+        out.push_str(&format!(
+            "anno_watermark_spacing = {}\n",
+            a.watermark_spacing
+        ));
+        out.push_str(&format!(
+            "anno_arrow_group_polyline = {}\n",
+            a.arrow_group_polyline
+        ));
+        out.push_str(&format!(
+            "anno_text_group_watermark = {}\n",
+            a.text_group_watermark
+        ));
         out
     }
 
@@ -345,6 +499,138 @@ impl AppConfig {
                         }
                     }
                 }
+                "anno_palette" => {
+                    let s = unescape_toml(val);
+                    let parsed: Vec<Rgba> =
+                        s.split(',').filter_map(parse_hex_rgb).take(6).collect();
+                    if parsed.len() == 6 {
+                        cfg.annotation.palette.copy_from_slice(&parsed);
+                    }
+                }
+                "anno_color" => {
+                    if let Some(c) = parse_hex_rgb(&unescape_toml(val)) {
+                        cfg.annotation.color = c;
+                    }
+                }
+                "anno_thickness" => {
+                    if let Ok(n) = val.parse::<u32>() {
+                        cfg.annotation.thickness = n.clamp(1, 100);
+                    }
+                }
+                "anno_shape_kind" => {
+                    cfg.annotation.shape_kind = parse_shape_kind(&unescape_toml(val));
+                }
+                "anno_shape_filled" => {
+                    if let Ok(b) = val.parse::<bool>() {
+                        cfg.annotation.shape_filled = b;
+                    }
+                }
+                "anno_shape_corner_radius" => {
+                    if let Ok(n) = val.parse::<u32>() {
+                        cfg.annotation.shape_corner_radius = n.min(200);
+                    }
+                }
+                "anno_line_style" => {
+                    cfg.annotation.line_style = parse_line_style(&unescape_toml(val));
+                }
+                "anno_arrow_style" => {
+                    cfg.annotation.arrow_style = parse_arrow_style(&unescape_toml(val));
+                }
+                "anno_text_size" => {
+                    if let Ok(n) = val.parse::<u32>() {
+                        cfg.annotation.text_size = n.clamp(12, 80);
+                    }
+                }
+                "anno_text_bold" => {
+                    if let Ok(b) = val.parse::<bool>() {
+                        cfg.annotation.text_bold = b;
+                    }
+                }
+                "anno_text_italic" => {
+                    if let Ok(b) = val.parse::<bool>() {
+                        cfg.annotation.text_italic = b;
+                    }
+                }
+                "anno_text_outline" => {
+                    if let Ok(b) = val.parse::<bool>() {
+                        cfg.annotation.text_outline = b;
+                    }
+                }
+                "anno_step_format" => {
+                    cfg.annotation.step_format = parse_step_format(&unescape_toml(val));
+                }
+                "anno_step_size" => {
+                    if let Ok(n) = val.parse::<u32>() {
+                        cfg.annotation.step_size = n.clamp(18, 90);
+                    }
+                }
+                "anno_mosaic_mode" => {
+                    cfg.annotation.mosaic_mode = parse_stroke_mode(&unescape_toml(val));
+                }
+                "anno_mosaic_effect" => {
+                    cfg.annotation.mosaic_effect = parse_mosaic_effect(&unescape_toml(val));
+                }
+                "anno_mosaic_strength" => {
+                    if let Ok(n) = val.parse::<u32>() {
+                        cfg.annotation.mosaic_strength = n.clamp(4, 48);
+                    }
+                }
+                "anno_mosaic_brush_size" => {
+                    if let Ok(n) = val.parse::<u32>() {
+                        cfg.annotation.mosaic_brush_size = n.clamp(6, 100);
+                    }
+                }
+                "anno_eraser_mode" => {
+                    cfg.annotation.eraser_mode = parse_stroke_mode(&unescape_toml(val));
+                }
+                "anno_eraser_size" => {
+                    if let Ok(n) = val.parse::<u32>() {
+                        cfg.annotation.eraser_size = n.clamp(6, 100);
+                    }
+                }
+                "anno_watermark_text" => {
+                    let s = unescape_toml(val);
+                    if !s.trim().is_empty() {
+                        cfg.annotation.watermark_text = s;
+                    }
+                }
+                "anno_watermark_color" => {
+                    if let Some(c) = parse_hex_rgb(&unescape_toml(val)) {
+                        cfg.annotation.watermark_color = c;
+                    }
+                }
+                "anno_watermark_size" => {
+                    if let Ok(n) = val.parse::<u32>() {
+                        cfg.annotation.watermark_size = n.clamp(12, 64);
+                    }
+                }
+                "anno_watermark_opacity" => {
+                    if let Ok(n) = val.parse::<u8>() {
+                        cfg.annotation.watermark_opacity = n.clamp(5, 100);
+                    }
+                }
+                "anno_watermark_angle" => {
+                    if let Ok(n) = val.parse::<i32>() {
+                        if matches!(n, -45 | -30 | 0 | 30) {
+                            cfg.annotation.watermark_angle = n;
+                        }
+                    }
+                }
+                "anno_watermark_spacing" => {
+                    if let Ok(n) = val.parse::<u32>() {
+                        cfg.annotation.watermark_spacing = n.clamp(36, 240);
+                    }
+                }
+                "anno_arrow_group_polyline" => {
+                    if let Ok(b) = val.parse::<bool>() {
+                        cfg.annotation.arrow_group_polyline = b;
+                    }
+                }
+                "anno_text_group_watermark" => {
+                    if let Ok(b) = val.parse::<bool>() {
+                        cfg.annotation.text_group_watermark = b;
+                    }
+                }
                 _ => {}
             }
         }
@@ -404,6 +690,140 @@ fn unescape_toml(raw: &str) -> String {
     inner.replace("\\\"", "\"").replace("\\\\", "\\")
 }
 
+fn format_hex_rgb(c: Rgba) -> String {
+    if c.a == 255 {
+        format!("#{:02X}{:02X}{:02X}", c.r, c.g, c.b)
+    } else {
+        format!("#{:02X}{:02X}{:02X}{:02X}", c.r, c.g, c.b, c.a)
+    }
+}
+
+fn parse_hex_rgb(s: &str) -> Option<Rgba> {
+    let hex = s.trim().strip_prefix('#')?;
+    match hex.len() {
+        6 => {
+            let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
+            let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
+            let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
+            Some(Rgba::new(r, g, b, 255))
+        }
+        8 => {
+            let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
+            let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
+            let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
+            let a = u8::from_str_radix(&hex[6..8], 16).ok()?;
+            Some(Rgba::new(r, g, b, a))
+        }
+        _ => None,
+    }
+}
+
+const fn shape_kind_key(k: ShapeKind) -> &'static str {
+    match k {
+        ShapeKind::Rect => "rect",
+        ShapeKind::Ellipse => "ellipse",
+    }
+}
+
+fn parse_shape_kind(s: &str) -> ShapeKind {
+    match s {
+        "ellipse" => ShapeKind::Ellipse,
+        _ => ShapeKind::Rect,
+    }
+}
+
+const fn line_style_key(s: LineStyle) -> &'static str {
+    match s {
+        LineStyle::Solid => "solid",
+        LineStyle::Dash => "dash",
+        LineStyle::Dot => "dot",
+        LineStyle::DashDot => "dash_dot",
+        LineStyle::DashDotDot => "dash_dot_dot",
+    }
+}
+
+fn parse_line_style(s: &str) -> LineStyle {
+    match s {
+        "dash" => LineStyle::Dash,
+        "dot" => LineStyle::Dot,
+        "dash_dot" => LineStyle::DashDot,
+        "dash_dot_dot" => LineStyle::DashDotDot,
+        _ => LineStyle::Solid,
+    }
+}
+
+const fn arrow_style_key(s: ArrowStyle) -> &'static str {
+    match s {
+        ArrowStyle::OpenSingle => "open_single",
+        ArrowStyle::OpenDouble => "open_double",
+        ArrowStyle::FilledSingle => "filled_single",
+        ArrowStyle::FilledDouble => "filled_double",
+        ArrowStyle::Tapered => "tapered",
+        ArrowStyle::Dimension => "dimension",
+        ArrowStyle::DimensionArrow => "dimension_arrow",
+    }
+}
+
+fn parse_arrow_style(s: &str) -> ArrowStyle {
+    match s {
+        "open_double" => ArrowStyle::OpenDouble,
+        "filled_single" => ArrowStyle::FilledSingle,
+        "filled_double" => ArrowStyle::FilledDouble,
+        "tapered" => ArrowStyle::Tapered,
+        "dimension" => ArrowStyle::Dimension,
+        "dimension_arrow" => ArrowStyle::DimensionArrow,
+        _ => ArrowStyle::OpenSingle,
+    }
+}
+
+const fn step_format_key(f: StepFormat) -> &'static str {
+    match f {
+        StepFormat::Arabic => "arabic",
+        StepFormat::Roman => "roman",
+        StepFormat::LowerAlpha => "lower_alpha",
+        StepFormat::UpperAlpha => "upper_alpha",
+        StepFormat::Chinese => "chinese",
+    }
+}
+
+fn parse_step_format(s: &str) -> StepFormat {
+    match s {
+        "roman" => StepFormat::Roman,
+        "lower_alpha" => StepFormat::LowerAlpha,
+        "upper_alpha" => StepFormat::UpperAlpha,
+        "chinese" => StepFormat::Chinese,
+        _ => StepFormat::Arabic,
+    }
+}
+
+const fn stroke_mode_key(m: StrokeMode) -> &'static str {
+    match m {
+        StrokeMode::Rect => "rect",
+        StrokeMode::Brush => "brush",
+    }
+}
+
+fn parse_stroke_mode(s: &str) -> StrokeMode {
+    match s {
+        "rect" => StrokeMode::Rect,
+        _ => StrokeMode::Brush,
+    }
+}
+
+const fn mosaic_effect_key(e: MosaicEffect) -> &'static str {
+    match e {
+        MosaicEffect::Pixelate => "pixelate",
+        MosaicEffect::Blur => "blur",
+    }
+}
+
+fn parse_mosaic_effect(s: &str) -> MosaicEffect {
+    match s {
+        "blur" => MosaicEffect::Blur,
+        _ => MosaicEffect::Pixelate,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -434,6 +854,43 @@ mod tests {
             hotkey_toggle_pins: "Ctrl+Shift+H".into(),
             recent_colors: vec!["#2589FF".into(), "rgb(255, 71, 87)".into()],
             last_selection: Some(PhysicalRect::new(100, 200, 640, 480)),
+            annotation: AnnotationPrefs {
+                palette: [
+                    Rgba::new(0xD8, 0x4A, 0x2F, 0xCC),
+                    Rgba::new(0xE5, 0xC1, 0x58, 0xFF),
+                    Rgba::new(0x68, 0xAD, 0x64, 0xFF),
+                    Rgba::new(0x5D, 0x92, 0xE8, 0xFF),
+                    Rgba::new(0x1F, 0x23, 0x29, 0xFF),
+                    Rgba::new(0xFF, 0xFF, 0xFF, 0xFF),
+                ],
+                color: Rgba::new(0x5D, 0x92, 0xE8, 0xCC),
+                thickness: 14,
+                shape_kind: ShapeKind::Ellipse,
+                shape_filled: true,
+                shape_corner_radius: 18,
+                line_style: LineStyle::DashDot,
+                arrow_style: ArrowStyle::FilledDouble,
+                text_size: 32,
+                text_bold: false,
+                text_italic: true,
+                text_outline: false,
+                step_format: StepFormat::Roman,
+                step_size: 48,
+                mosaic_mode: StrokeMode::Brush,
+                mosaic_effect: MosaicEffect::Blur,
+                mosaic_strength: 24,
+                mosaic_brush_size: 36,
+                eraser_mode: StrokeMode::Rect,
+                eraser_size: 28,
+                watermark_text: "机密文档".into(),
+                watermark_color: Rgba::new(0x1F, 0x23, 0x29, 0xFF),
+                watermark_size: 30,
+                watermark_opacity: 42,
+                watermark_angle: -45,
+                watermark_spacing: 120,
+                arrow_group_polyline: true,
+                text_group_watermark: true,
+            },
         };
         let toml = cfg.to_toml_string();
         let parsed = AppConfig::from_toml_str(&toml);

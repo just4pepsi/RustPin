@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod canvas;
+mod color_picker;
 mod config;
 mod floating_ui;
 mod history;
@@ -209,6 +210,7 @@ impl AppController {
                 default_window_snap: self.config.default_window_snap,
                 last_selection: self.config.last_selection,
                 initial_selection: None,
+                annotation_prefs: self.config.annotation.clone(),
             },
         ) {
             Ok(overlay) => {
@@ -251,6 +253,7 @@ impl AppController {
                 default_window_snap: true,
                 last_selection: self.config.last_selection,
                 initial_selection: Some(placed),
+                annotation_prefs: self.config.annotation.clone(),
             },
         ) {
             Ok(overlay) => {
@@ -268,8 +271,15 @@ impl AppController {
         };
         let editing_pin = self.editing_pin.take();
 
-        // 先销毁所有全屏置顶 Overlay，再执行剪贴板写入或弹出系统保存对话框。
-        let (snapshot, Some(outcome)) = overlay.take_result() else {
+        // 先销毁所有全屏置顶 Overlay，再持久化标注样式偏好并执行剪贴板/保存/贴图动作。
+        let (snapshot, outcome, next_prefs) = overlay.take_result();
+        if self.config.annotation != next_prefs {
+            self.config.annotation = next_prefs;
+            if let Err(err) = self.config.save() {
+                warn!("failed to persist annotation prefs: {err}");
+            }
+        }
+        let Some(outcome) = outcome else {
             return;
         };
 

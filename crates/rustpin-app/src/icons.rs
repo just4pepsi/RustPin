@@ -289,6 +289,19 @@ pub(crate) fn draw_toolbar_icon_sized(
                 d - hs
             });
         }
+        ToolbarAction::Tool(ToolKind::Polyline) => {
+            // 折线图标（参考 PixPin）：三段连续折线，圆帽平滑衔接、视觉体量与箭头一致。
+            rasterize_sdf(surface, cx, cy, box_px, color, |p| {
+                let p0 = Vec2::new(4.8, 16.0);
+                let p1 = Vec2::new(9.5, 11.2);
+                let p2 = Vec2::new(13.4, 15.1);
+                let p3 = Vec2::new(19.2, 8.2);
+                let mut d = sd_segment(p, p0, p1);
+                d = d.min(sd_segment(p, p1, p2));
+                d = d.min(sd_segment(p, p2, p3));
+                d - hs
+            });
+        }
         ToolbarAction::Tool(ToolKind::Text) => {
             // 精致衬线 T：顶部微折翼 + 垂直主干 + 底部基线，与方形图标同视觉体量。
             rasterize_sdf(surface, cx, cy, box_px, color, |p| {
@@ -297,6 +310,24 @@ pub(crate) fn draw_toolbar_icon_sized(
                 d = d.min(sd_segment(p, Vec2::new(18.8, 5.0), Vec2::new(18.8, 7.2)));
                 d = d.min(sd_segment(p, Vec2::new(12.0, 5.0), Vec2::new(12.0, 19.0)));
                 d = d.min(sd_segment(p, Vec2::new(9.2, 19.0), Vec2::new(14.8, 19.0)));
+                d - hs
+            });
+        }
+        ToolbarAction::Tool(ToolKind::Watermark) => {
+            // 水滴轮廓图标（参考 PixPin）：底部圆弧与两侧斜边精确相切，C1 平滑过渡至水滴尖顶。
+            rasterize_sdf(surface, cx, cy, box_px, color, |p| {
+                let c = Vec2::new(12.0, 14.2);
+                let r = 5.3f32;
+                let apex = Vec2::new(12.0, 4.5);
+                let dist_ac = c.y - apex.y;
+                let sin_t = (r / dist_ac).clamp(-0.99, 0.99);
+                let cos_t = (1.0 - sin_t * sin_t).sqrt();
+                let theta = sin_t.asin();
+                let tr = Vec2::new(c.x + r * cos_t, c.y - r * sin_t);
+                let tl = Vec2::new(c.x - r * cos_t, c.y - r * sin_t);
+                let mut d = sd_arc(p, c, r, -theta, PI + 2.0 * theta);
+                d = d.min(sd_segment(p, apex, tl));
+                d = d.min(sd_segment(p, apex, tr));
                 d - hs
             });
         }
@@ -462,6 +493,10 @@ pub(crate) fn draw_toolbar_icon_sized(
                 front_stroke.min(back_stroke)
             });
         }
+        ToolbarAction::ToggleArrowMenu
+        | ToolbarAction::ToggleTextMenu
+        | ToolbarAction::SelectArrowGroupTool(_)
+        | ToolbarAction::SelectTextGroupTool(_) => {}
     }
 }
 
@@ -609,7 +644,7 @@ pub(crate) fn draw_text_italic_icon(
     });
 }
 
-/// 二级样式条：文字描边/阴影图标（双层重影 `T`，清晰区分于普通文字工具）。
+/// 二级样式条：文字描边图标（精致圆角外轮廓框 + 居中锐利几何字母 `A`，与 `B`、`I` 风格统一清晰）。
 pub(crate) fn draw_text_outline_icon(
     surface: &mut Surface<'_>,
     cx: f32,
@@ -618,26 +653,66 @@ pub(crate) fn draw_text_outline_icon(
     color: Rgba,
 ) {
     let box_px = ui_icon_box_px(scale);
-    let hs = stroke_half(box_px, SW);
-    let echo = Rgba::new(
+    let hs_frame = stroke_half(box_px, 1.45);
+    let hs_letter = stroke_half(box_px, 1.72);
+    let frame_color = Rgba::new(
         color.r,
         color.g,
         color.b,
-        (color.a as f32 * 0.36).round() as u8,
+        (color.a as f32 * 0.62).round() as u8,
     );
-    // 右下偏移重影层
-    rasterize_sdf(surface, cx, cy, box_px, echo, |p| {
-        let mut d = sd_segment(p, Vec2::new(7.8, 7.6), Vec2::new(19.4, 7.6));
-        d = d.min(sd_segment(p, Vec2::new(13.6, 7.6), Vec2::new(13.6, 19.6)));
-        d = d.min(sd_segment(p, Vec2::new(11.0, 19.6), Vec2::new(16.2, 19.6)));
-        d - hs
+    // 外层圆角描边轮廓框
+    rasterize_sdf(surface, cx, cy, box_px, frame_color, |p| {
+        sd_rounded_box(p, Vec2::new(12.0, 12.0), 8.2, 8.2, 3.6).abs() - hs_frame
     });
-    // 主前景 T
+    // 居中利落几何字母 A
     rasterize_sdf(surface, cx, cy, box_px, color, |p| {
-        let mut d = sd_segment(p, Vec2::new(4.8, 5.0), Vec2::new(16.6, 5.0));
-        d = d.min(sd_segment(p, Vec2::new(10.7, 5.0), Vec2::new(10.7, 17.4)));
-        d = d.min(sd_segment(p, Vec2::new(8.2, 17.4), Vec2::new(13.2, 17.4)));
-        d - hs
+        let apex = Vec2::new(12.0, 7.2);
+        let bl = Vec2::new(8.2, 16.6);
+        let br = Vec2::new(15.8, 16.6);
+        let mut d = sd_segment(p, apex, bl);
+        d = d.min(sd_segment(p, apex, br));
+        d = d.min(sd_segment(p, Vec2::new(9.5, 13.8), Vec2::new(14.5, 13.8)));
+        d - hs_letter
+    });
+}
+
+/// 二级样式条：透明度图标（半实半空圆形，直观表示不透明度）。
+pub(crate) fn draw_opacity_icon(
+    surface: &mut Surface<'_>,
+    cx: f32,
+    cy: f32,
+    scale: f32,
+    color: Rgba,
+) {
+    let box_px = ui_icon_box_px(scale);
+    let hs = stroke_half(box_px, 1.65);
+    rasterize_sdf(surface, cx, cy, box_px, color, |p| {
+        let c = Vec2::new(12.0, 12.0);
+        let ring = sd_circle(p, c, 7.2).abs() - hs;
+        let right_half = sd_circle(p, c, 7.2).max(12.0 - p.x);
+        ring.min(right_half)
+    });
+}
+
+/// 二级样式条：水印平铺间距图标（四角小方格网格）。
+pub(crate) fn draw_spacing_icon(
+    surface: &mut Surface<'_>,
+    cx: f32,
+    cy: f32,
+    scale: f32,
+    color: Rgba,
+) {
+    let box_px = ui_icon_box_px(scale);
+    let hs = stroke_half(box_px, 1.55);
+    rasterize_sdf(surface, cx, cy, box_px, color, |p| {
+        let mut d = f32::INFINITY;
+        for &ox in &[7.6f32, 16.4] {
+            for &oy in &[7.6f32, 16.4] {
+                d = d.min(sd_rounded_box(p, Vec2::new(ox, oy), 2.5, 2.5, 0.9).abs() - hs);
+            }
+        }
+        d
     });
 }
 
@@ -1064,7 +1139,33 @@ mod tests {
     fn secondary_and_settings_icons_render_cleanly() {
         type IconDrawFn = fn(&mut Surface<'_>);
         let mut buf = vec![0u8; 48 * 48 * 4];
-        let draw_fns: [(&str, IconDrawFn); 14] = [
+        let draw_fns: [(&str, IconDrawFn); 18] = [
+            ("polyline", |s| {
+                draw_toolbar_icon(
+                    s,
+                    ToolbarAction::Tool(ToolKind::Polyline),
+                    24.0,
+                    24.0,
+                    1.24,
+                    TOOLBAR_ICON,
+                )
+            }),
+            ("watermark", |s| {
+                draw_toolbar_icon(
+                    s,
+                    ToolbarAction::Tool(ToolKind::Watermark),
+                    24.0,
+                    24.0,
+                    1.24,
+                    TOOLBAR_ICON,
+                )
+            }),
+            ("opacity", |s| {
+                draw_opacity_icon(s, 24.0, 24.0, 1.5, TOOLBAR_ICON)
+            }),
+            ("spacing", |s| {
+                draw_spacing_icon(s, 24.0, 24.0, 1.5, TOOLBAR_ICON)
+            }),
             ("shape_rect", |s| {
                 draw_shape_rect_icon(s, 24.0, 24.0, 1.5, TOOLBAR_ICON)
             }),

@@ -6,7 +6,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Once};
 
 use rustpin_core::{CapturedFrame, MonitorInfo, PhysicalPoint, PhysicalRect};
-use rustpin_platform::{collect_window_elements, SnapWindow};
+use rustpin_platform::{
+    collect_window_elements, read_clipboard_content, ClipboardContent, SnapWindow,
+};
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
@@ -20,24 +22,27 @@ use windows::Win32::UI::Input::Ime::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, RegisterHotKey, ReleaseCapture, SetCapture, SetFocus, UnregisterHotKey,
-    HOT_KEY_MODIFIERS, VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_F2, VK_LEFT, VK_OEM_COMMA, VK_OEM_PERIOD,
-    VK_RETURN, VK_RIGHT, VK_SHIFT, VK_TAB, VK_UP,
+    HOT_KEY_MODIFIERS, VK_BACK, VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_F2, VK_LEFT, VK_OEM_COMMA,
+    VK_OEM_MINUS, VK_OEM_PERIOD, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_TAB, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetCursorPos, GetWindowLongPtrW, LoadCursorW,
     PostMessageW, RegisterClassW, SetCursor, SetCursorPos, SetForegroundWindow, SetWindowLongPtrW,
-    ShowWindow, CS_DBLCLKS, GWLP_USERDATA, IDC_CROSS, IDC_HAND, IDC_IBEAM, IDC_SIZEALL,
+    ShowWindow, CS_DBLCLKS, GWLP_USERDATA, IDC_ARROW, IDC_CROSS, IDC_HAND, IDC_IBEAM, IDC_SIZEALL,
     IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, SW_SHOW, WM_CHAR, WM_ERASEBKGND, WM_HOTKEY,
-    WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
     WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR, WM_USER, WNDCLASSW,
     WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 use crate::canvas::ToolKind;
+use crate::color_picker::PickerHit;
+use crate::config::AnnotationPrefs;
 
 use crate::render::{render_monitor_incremental, MonitorCache, MonitorRenderState};
 use crate::session::{
-    CaptureOutcome, CaptureSession, HitTarget, ResizeHandle, ShapeHit, StyleAction, StylePopover,
+    CaptureOutcome, CaptureSession, HitTarget, PolylineHit, ResizeHandle, ShapeHit, StyleAction,
+    StylePopover, StyleWidget, ToolbarMenu,
 };
 use crate::text::FontSet;
 
@@ -184,12 +189,13 @@ impl OverlayInner {
 }
 
 /// 截图蒙层启动偏好与初始状态配置。
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct OverlayOptions {
     pub show_shortcut_guide: bool,
     pub default_window_snap: bool,
     pub last_selection: Option<PhysicalRect>,
     pub initial_selection: Option<PhysicalRect>,
+    pub annotation_prefs: AnnotationPrefs,
 }
 
 /// 为每块显示器独立创建物理像素 1:1 贴合的全屏无边框 Overlay，规避混合 DPI 跨屏模糊与错位。
@@ -228,6 +234,7 @@ impl ActiveOverlay {
             options.default_window_snap,
             options.last_selection,
         );
+        session.apply_annotation_prefs(&options.annotation_prefs);
         if let Some(sel) = options.initial_selection {
             session.selection = Some(sel);
             session.hovered_snap = None;
@@ -349,16 +356,17 @@ impl ActiveOverlay {
         })
     }
 
-    pub fn take_result(mut self) -> (CapturedFrame, Option<CaptureOutcome>) {
+    pub fn take_result(mut self) -> (CapturedFrame, Option<CaptureOutcome>, AnnotationPrefs) {
         let mut inner = self.inner.take().expect("active overlay already consumed");
         inner.destroy_windows();
         drop(inner.ctxs);
         let mut state = Rc::try_unwrap(inner.shared)
             .unwrap_or_else(|_| unreachable!("all overlay windows are destroyed"))
             .into_inner();
+        let prefs = state.session.export_annotation_prefs();
         let mut snapshot = state.session.snapshot;
         state.session.canvas.composite_onto_frame(&mut snapshot);
-        (snapshot, state.outcome)
+        (snapshot, state.outcome, prefs)
     }
 }
 
@@ -506,7 +514,28 @@ unsafe extern "system" fn overlay_wnd_proc(
             let _ = GetCursorPos(&mut pt);
             let gp = PhysicalPoint::new(pt.x, pt.y);
             let shared = ctx.shared.borrow();
-            let cursor_id = if shared.session.hit_toolbar(gp).is_some()
+            let cursor_id = if let Some(picker) = &shared.session.color_picker {
+                if picker.eyedropper_active {
+                    IDC_CROSS
+                } else {
+                    match picker.hit_test(gp) {
+                        Some(PickerHit::TitleBar) => IDC_SIZEALL,
+                        Some(PickerHit::SvBox) => IDC_CROSS,
+                        Some(PickerHit::ColorInput | PickerHit::AlphaInput) => IDC_IBEAM,
+                        Some(
+                            PickerHit::CloseBtn
+                            | PickerHit::EyedropperBtn
+                            | PickerHit::HueTrack
+                            | PickerHit::AlphaTrack
+                            | PickerHit::FormatBtn
+                            | PickerHit::FormatMenuItem(_)
+                            | PickerHit::ConfirmBtn
+                            | PickerHit::CancelBtn,
+                        ) => IDC_HAND,
+                        _ => IDC_ARROW,
+                    }
+                }
+            } else if shared.session.hit_toolbar(gp).is_some()
                 || shared.session.hit_style_bar(gp).is_some()
             {
                 IDC_HAND
@@ -516,10 +545,19 @@ unsafe extern "system" fn overlay_wnd_proc(
                     ShapeHit::Handle(h) => cursor_for_hit(HitTarget::Handle(h)),
                     ShapeHit::Inside => IDC_SIZEALL,
                 }
+            } else if let Some(hit) = shared.session.hit_active_polyline(gp) {
+                match hit {
+                    PolylineHit::Vertex(_) => IDC_HAND,
+                    PolylineHit::Segment => IDC_SIZEALL,
+                }
             } else if shared.session.canvas.active_tool == Some(ToolKind::Text)
                 && shared.session.hit_test(gp) == HitTarget::Inside
             {
                 IDC_IBEAM
+            } else if shared.session.canvas.active_tool == Some(ToolKind::Watermark)
+                && shared.session.hit_test(gp) == HitTarget::Inside
+            {
+                IDC_SIZEALL
             } else if shared.session.canvas.active_tool.is_some()
                 && shared.session.hit_test(gp) == HitTarget::Inside
             {
@@ -535,6 +573,26 @@ unsafe extern "system" fn overlay_wnd_proc(
         WM_LBUTTONDOWN => {
             let pt = lparam_to_global(ctx, lparam);
             let mut shared = ctx.shared.borrow_mut();
+            shared.session.shift_down = GetKeyState(VK_SHIFT.0 as i32) < 0;
+            if shared.session.color_picker.is_some() {
+                if shared.session.color_picker_left_down(pt) {
+                    SetCapture(hwnd);
+                }
+                let _ = SetFocus(hwnd);
+                shared.invalidate_all();
+                return LRESULT(0);
+            }
+            if shared.session.toolbar_menu != ToolbarMenu::None {
+                if let Some(action) = shared.session.hit_toolbar(pt) {
+                    if let Some(outcome) = shared.session.trigger_toolbar(action) {
+                        shared.finish(outcome);
+                    } else {
+                        shared.invalidate_all();
+                    }
+                    return LRESULT(0);
+                }
+                shared.session.toolbar_menu = ToolbarMenu::None;
+            }
             if let Some(action) = shared.session.hit_style_bar(pt) {
                 if matches!(action, StyleAction::DragSlider(_)) {
                     SetCapture(hwnd);
@@ -560,10 +618,12 @@ unsafe extern "system" fn overlay_wnd_proc(
         }
         WM_MOUSEMOVE => {
             let pt = lparam_to_global(ctx, lparam);
+            let shift_down = GetKeyState(VK_SHIFT.0 as i32) < 0;
             let mut shared = ctx.shared.borrow_mut();
-            if pt == shared.session.cursor {
+            if pt == shared.session.cursor && shift_down == shared.session.shift_down {
                 return LRESULT(0);
             }
+            shared.session.shift_down = shift_down;
             shared.session.on_mouse_move(pt);
             shared.invalidate_all();
             LRESULT(0)
@@ -572,6 +632,7 @@ unsafe extern "system" fn overlay_wnd_proc(
             let pt = lparam_to_global(ctx, lparam);
             let _ = ReleaseCapture();
             let mut shared = ctx.shared.borrow_mut();
+            shared.session.shift_down = GetKeyState(VK_SHIFT.0 as i32) < 0;
             shared.session.on_left_up(pt);
             shared.invalidate_all();
             LRESULT(0)
@@ -579,8 +640,15 @@ unsafe extern "system" fn overlay_wnd_proc(
         WM_LBUTTONDBLCLK => {
             let pt = lparam_to_global(ctx, lparam);
             let mut shared = ctx.shared.borrow_mut();
+            if shared.session.color_picker.is_some() {
+                let _ = shared.session.color_picker_left_down(pt);
+                shared.invalidate_all();
+                return LRESULT(0);
+            }
             if let Some(outcome) = shared.session.on_double_click(pt) {
                 shared.finish(outcome);
+            } else {
+                shared.invalidate_all();
             }
             LRESULT(0)
         }
@@ -603,18 +671,33 @@ unsafe extern "system" fn overlay_wnd_proc(
             LRESULT(0)
         }
         WM_IME_STARTCOMPOSITION => {
-            // 将中文输入法候选框定位到当前文字标注光标下方。
+            // 将中文输入法候选框定位到当前文字标注光标或水印文字输入框下方。
             let shared = ctx.shared.borrow();
-            if let Some(edit) = &shared.session.canvas.editing_text {
-                let mb = shared.session.monitors[ctx.monitor_index].bounds;
+            let mb = shared.session.monitors[ctx.monitor_index].bounds;
+            let ime_pos = if let Some(edit) = &shared.session.canvas.editing_text {
+                Some(POINT {
+                    x: edit.pos.x - mb.x,
+                    y: edit.pos.y - mb.y + edit.font_size as i32 + 4,
+                })
+            } else if shared.session.canvas.editing_watermark {
+                shared.session.style_bar_layout().and_then(|bar| {
+                    bar.items
+                        .iter()
+                        .find(|it| it.widget == StyleWidget::WatermarkTextPill)
+                        .map(|it| POINT {
+                            x: it.rect.x - mb.x,
+                            y: it.rect.bottom() - mb.y + 4,
+                        })
+                })
+            } else {
+                None
+            };
+            if let Some(pos) = ime_pos {
                 let himc = ImmGetContext(hwnd);
                 if !himc.0.is_null() {
                     let cf = COMPOSITIONFORM {
                         dwStyle: CFS_POINT,
-                        ptCurrentPos: POINT {
-                            x: edit.pos.x - mb.x,
-                            y: edit.pos.y - mb.y + edit.font_size as i32 + 4,
-                        },
+                        ptCurrentPos: pos,
                         ..Default::default()
                     };
                     let _ = ImmSetCompositionWindow(himc, &cf);
@@ -626,6 +709,13 @@ unsafe extern "system" fn overlay_wnd_proc(
         WM_CHAR => {
             if let Some(ch) = char::from_u32(wparam.0 as u32) {
                 let mut shared = ctx.shared.borrow_mut();
+                if let Some(picker) = shared.session.color_picker.as_mut() {
+                    if !picker.eyedropper_active && picker.push_char(ch) {
+                        shared.session.sync_color_picker_preview();
+                        shared.invalidate_all();
+                    }
+                    return LRESULT(0);
+                }
                 if shared.session.canvas.push_text_char(ch) {
                     shared.invalidate_all();
                     return LRESULT(0);
@@ -641,6 +731,18 @@ unsafe extern "system" fn overlay_wnd_proc(
             handle_key_down(ctx, wparam.0 as u16);
             LRESULT(0)
         }
+        WM_KEYUP if wparam.0 as u16 == VK_SHIFT.0 => {
+            let mut shared = ctx.shared.borrow_mut();
+            if shared.session.shift_down {
+                shared.session.shift_down = false;
+                if shared.session.canvas.is_drawing_polyline() {
+                    let pt = shared.session.cursor;
+                    shared.session.on_mouse_move(pt);
+                    shared.invalidate_all();
+                }
+            }
+            LRESULT(0)
+        }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
     }
 }
@@ -649,6 +751,76 @@ fn handle_key_down(ctx: &WindowCtx, vk: u16) {
     let ctrl_down = unsafe { GetKeyState(VK_CONTROL.0 as i32) < 0 };
     let shift_down = unsafe { GetKeyState(VK_SHIFT.0 as i32) < 0 };
     let mut shared = ctx.shared.borrow_mut();
+    shared.session.shift_down = shift_down;
+
+    // 调色板弹窗打开时优先拦截键盘输入（吸管模式仅放行 Esc 与 Shift 切换颜色格式）。
+    if shared.session.color_picker.is_some() {
+        if shared.session.is_color_picker_eyedropper() {
+            if vk == VK_ESCAPE.0 {
+                if let Some(picker) = shared.session.color_picker.as_mut() {
+                    picker.eyedropper_active = false;
+                }
+                shared.invalidate_all();
+            } else if vk == VK_SHIFT.0 {
+                shared.session.toggle_color_format();
+                shared.invalidate_all();
+            }
+            return;
+        }
+        match vk {
+            x if x == VK_ESCAPE.0 => {
+                let close_menu = shared
+                    .session
+                    .color_picker
+                    .as_ref()
+                    .is_some_and(|p| p.format_menu_open);
+                if close_menu {
+                    if let Some(picker) = shared.session.color_picker.as_mut() {
+                        picker.format_menu_open = false;
+                    }
+                } else {
+                    shared.session.cancel_color_picker();
+                }
+                shared.invalidate_all();
+            }
+            x if x == VK_RETURN.0 => {
+                shared.session.confirm_color_picker();
+                shared.invalidate_all();
+            }
+            x if x == VK_BACK.0 => {
+                let changed = shared
+                    .session
+                    .color_picker
+                    .as_mut()
+                    .is_some_and(|p| p.backspace());
+                if changed {
+                    shared.session.sync_color_picker_preview();
+                    shared.invalidate_all();
+                }
+            }
+            x if x == b'A' as u16 && ctrl_down => {
+                if let Some(picker) = shared.session.color_picker.as_mut() {
+                    picker.select_all_focused();
+                    shared.invalidate_all();
+                }
+            }
+            x if x == b'V' as u16 && ctrl_down => {
+                if let Ok(Some(ClipboardContent::Text(text))) = read_clipboard_content() {
+                    let changed = shared
+                        .session
+                        .color_picker
+                        .as_mut()
+                        .is_some_and(|p| p.paste_text(&text));
+                    if changed {
+                        shared.session.sync_color_picker_preview();
+                        shared.invalidate_all();
+                    }
+                }
+            }
+            _ => {}
+        }
+        return;
+    }
 
     // 正在输入文字时，屏蔽单键快捷键，Esc 仅结束本次文字输入。
     if shared.session.canvas.is_editing_text() {
@@ -659,8 +831,63 @@ fn handle_key_down(ctx: &WindowCtx, vk: u16) {
         return;
     }
 
+    // 正在连续绘制折线时：Enter 结束提交、Esc 取消草稿、Backspace 撤回上一个折点。
+    if shared.session.canvas.is_drawing_polyline() {
+        match vk {
+            x if x == VK_ESCAPE.0 => {
+                shared.session.canvas.cancel_polyline();
+                shared.invalidate_all();
+                return;
+            }
+            x if x == VK_RETURN.0 => {
+                shared.session.canvas.commit_polyline();
+                shared.invalidate_all();
+                return;
+            }
+            x if x == VK_BACK.0 => {
+                shared.session.canvas.pop_polyline_vertex();
+                shared.invalidate_all();
+                return;
+            }
+            x if x == VK_SHIFT.0 => {
+                let pt = shared.session.cursor;
+                shared.session.on_mouse_move(pt);
+                shared.invalidate_all();
+                return;
+            }
+            _ => {}
+        }
+    }
+
     match vk {
-        x if x == VK_ESCAPE.0 => shared.finish(CaptureOutcome::Cancelled),
+        x if x == VK_ESCAPE.0 => {
+            if shared.session.toolbar_menu != ToolbarMenu::None {
+                shared.session.toolbar_menu = ToolbarMenu::None;
+                shared.invalidate_all();
+            } else {
+                shared.finish(CaptureOutcome::Cancelled);
+            }
+        }
+        x if x == b'2' as u16 && shift_down && !ctrl_down && shared.session.selection.is_some() => {
+            shared.session.select_arrow_group_tool(ToolKind::Polyline);
+            shared.invalidate_all();
+        }
+        x if x == b'3' as u16 && shift_down && !ctrl_down && shared.session.selection.is_some() => {
+            shared.session.select_arrow_group_tool(ToolKind::Arrow);
+            shared.invalidate_all();
+        }
+        x if x == b'8' as u16 && shift_down && !ctrl_down && shared.session.selection.is_some() => {
+            shared.session.select_text_group_tool(ToolKind::Text);
+            shared.invalidate_all();
+        }
+        x if x == VK_OEM_MINUS.0
+            && shift_down
+            && !ctrl_down
+            && shared.session.selection.is_some() =>
+        {
+            shared.session.select_text_group_tool(ToolKind::Watermark);
+            shared.invalidate_all();
+        }
         x if x == VK_RETURN.0 => {
             if let Some(outcome) = shared.session.confirm_copy() {
                 shared.finish(outcome);
