@@ -15,6 +15,9 @@ use windows::Win32::Graphics::Gdi::{
     HDC, HGDIOBJ, PAINTSTRUCT, SRCCOPY,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Input::Ime::{
+    ImmGetContext, ImmReleaseContext, ImmSetCompositionWindow, CFS_POINT, COMPOSITIONFORM,
+};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, ReleaseCapture, SetCapture, SetFocus, VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_F3,
     VK_LEFT, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_UP,
@@ -22,14 +25,19 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetCursorPos, GetWindowLongPtrW, LoadCursorW,
     PostMessageW, RegisterClassW, SetCursor, SetCursorPos, SetForegroundWindow, SetWindowLongPtrW,
-    ShowWindow, CS_DBLCLKS, GWLP_USERDATA, IDC_CROSS, IDC_HAND, IDC_SIZEALL, IDC_SIZENESW,
-    IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, SW_SHOW, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDBLCLK,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR, WM_USER,
-    WNDCLASSW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    ShowWindow, CS_DBLCLKS, GWLP_USERDATA, IDC_CROSS, IDC_HAND, IDC_IBEAM, IDC_SIZEALL,
+    IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, SW_SHOW, WM_CHAR, WM_ERASEBKGND,
+    WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR, WM_USER, WNDCLASSW,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
+use crate::canvas::ToolKind;
+
 use crate::render::{render_monitor, MonitorCache};
-use crate::session::{CaptureOutcome, CaptureSession, HitTarget, ResizeHandle};
+use crate::session::{
+    CaptureOutcome, CaptureSession, HitTarget, ResizeHandle, StyleAction, StylePopover,
+};
 use crate::text::FontSet;
 
 pub const WM_CAPTURE_DONE: u32 = WM_USER + 201;
@@ -292,7 +300,7 @@ impl ActiveOverlay {
         let mut inner = self.inner.take().expect("active overlay already consumed");
         inner.destroy_windows();
         drop(inner.ctxs);
-        let state = Rc::try_unwrap(inner.shared)
+        let mut state = Rc::try_unwrap(inner.shared)
             .unwrap_or_else(|_| unreachable!("all overlay windows are destroyed"))
             .into_inner();
         let mut snapshot = state.session.snapshot;
@@ -404,8 +412,14 @@ unsafe extern "system" fn overlay_wnd_proc(
             let _ = GetCursorPos(&mut pt);
             let gp = PhysicalPoint::new(pt.x, pt.y);
             let shared = ctx.shared.borrow();
-            let cursor_id = if shared.session.hit_toolbar(gp).is_some() {
+            let cursor_id = if shared.session.hit_toolbar(gp).is_some()
+                || shared.session.hit_style_bar(gp).is_some()
+            {
                 IDC_HAND
+            } else if shared.session.canvas.active_tool == Some(ToolKind::Text)
+                && shared.session.hit_test(gp) == HitTarget::Inside
+            {
+                IDC_IBEAM
             } else if shared.session.canvas.active_tool.is_some()
                 && shared.session.hit_test(gp) == HitTarget::Inside
             {
@@ -421,6 +435,15 @@ unsafe extern "system" fn overlay_wnd_proc(
         WM_LBUTTONDOWN => {
             let pt = lparam_to_global(ctx, lparam);
             let mut shared = ctx.shared.borrow_mut();
+            if let Some(action) = shared.session.hit_style_bar(pt) {
+                if matches!(action, StyleAction::DragSlider(_)) {
+                    SetCapture(hwnd);
+                }
+                shared.session.trigger_style_action(action, pt);
+                shared.invalidate_all();
+                return LRESULT(0);
+            }
+            shared.session.style_popover = StylePopover::None;
             if let Some(action) = shared.session.hit_toolbar(pt) {
                 if let Some(outcome) = shared.session.trigger_toolbar(action) {
                     shared.finish(outcome);
@@ -467,6 +490,46 @@ unsafe extern "system" fn overlay_wnd_proc(
             }
             LRESULT(0)
         }
+        WM_MOUSEWHEEL => {
+            let delta = ((wparam.0 >> 16) as i16) as i32;
+            let step = if delta > 0 { 1 } else { -1 };
+            let mut shared = ctx.shared.borrow_mut();
+            if shared.session.canvas.adjust_thickness(step) {
+                shared.invalidate_all();
+            }
+            LRESULT(0)
+        }
+        WM_IME_STARTCOMPOSITION => {
+            // 将中文输入法候选框定位到当前文字标注光标下方。
+            let shared = ctx.shared.borrow();
+            if let Some(edit) = &shared.session.canvas.editing_text {
+                let mb = shared.session.monitors[ctx.monitor_index].bounds;
+                let himc = ImmGetContext(hwnd);
+                if !himc.0.is_null() {
+                    let cf = COMPOSITIONFORM {
+                        dwStyle: CFS_POINT,
+                        ptCurrentPos: POINT {
+                            x: edit.pos.x - mb.x,
+                            y: edit.pos.y - mb.y + edit.font_size as i32 + 4,
+                        },
+                        ..Default::default()
+                    };
+                    let _ = ImmSetCompositionWindow(himc, &cf);
+                    let _ = ImmReleaseContext(hwnd, himc);
+                }
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+        WM_CHAR => {
+            if let Some(ch) = char::from_u32(wparam.0 as u32) {
+                let mut shared = ctx.shared.borrow_mut();
+                if shared.session.canvas.push_text_char(ch) {
+                    shared.invalidate_all();
+                    return LRESULT(0);
+                }
+            }
+            LRESULT(0)
+        }
         WM_KEYDOWN => {
             handle_key_down(ctx, wparam.0 as u16);
             LRESULT(0)
@@ -477,7 +540,17 @@ unsafe extern "system" fn overlay_wnd_proc(
 
 fn handle_key_down(ctx: &WindowCtx, vk: u16) {
     let ctrl_down = unsafe { GetKeyState(VK_CONTROL.0 as i32) < 0 };
+    let shift_down = unsafe { GetKeyState(VK_SHIFT.0 as i32) < 0 };
     let mut shared = ctx.shared.borrow_mut();
+
+    // 正在输入文字时，屏蔽单键快捷键，Esc 仅结束本次文字输入。
+    if shared.session.canvas.is_editing_text() {
+        if vk == VK_ESCAPE.0 {
+            shared.session.canvas.commit_text();
+            shared.invalidate_all();
+        }
+        return;
+    }
 
     match vk {
         x if x == VK_ESCAPE.0 => shared.finish(CaptureOutcome::Cancelled),
@@ -528,10 +601,10 @@ fn handle_key_down(ctx: &WindowCtx, vk: u16) {
         x if x == b'S' as u16 && !ctrl_down => nudge_cursor(&mut shared, 0, 1),
         x if x == b'A' as u16 && !ctrl_down => nudge_cursor(&mut shared, -1, 0),
         x if x == b'D' as u16 && !ctrl_down => nudge_cursor(&mut shared, 1, 0),
-        x if x == VK_LEFT.0 => nudge_selection_or_cursor(&mut shared, -1, 0, ctrl_down),
-        x if x == VK_RIGHT.0 => nudge_selection_or_cursor(&mut shared, 1, 0, ctrl_down),
-        x if x == VK_UP.0 => nudge_selection_or_cursor(&mut shared, 0, -1, ctrl_down),
-        x if x == VK_DOWN.0 => nudge_selection_or_cursor(&mut shared, 0, 1, ctrl_down),
+        x if x == VK_LEFT.0 => adjust_selection_by_key(&mut shared, -1, 0, ctrl_down, shift_down),
+        x if x == VK_RIGHT.0 => adjust_selection_by_key(&mut shared, 1, 0, ctrl_down, shift_down),
+        x if x == VK_UP.0 => adjust_selection_by_key(&mut shared, 0, -1, ctrl_down, shift_down),
+        x if x == VK_DOWN.0 => adjust_selection_by_key(&mut shared, 0, 1, ctrl_down, shift_down),
         _ => {}
     }
 }
@@ -547,10 +620,14 @@ fn nudge_cursor(shared: &mut SharedState, dx: i32, dy: i32) {
     shared.invalidate_all();
 }
 
-fn nudge_selection_or_cursor(shared: &mut SharedState, dx: i32, dy: i32, fast: bool) {
+fn adjust_selection_by_key(shared: &mut SharedState, dx: i32, dy: i32, fast: bool, resize: bool) {
     let step = if fast { 10 } else { 1 };
     if shared.session.selection.is_some() {
-        shared.session.nudge(dx * step, dy * step);
+        if resize {
+            shared.session.resize_by(dx * step, dy * step);
+        } else {
+            shared.session.nudge(dx * step, dy * step);
+        }
         shared.invalidate_all();
     } else {
         nudge_cursor(shared, dx * step, dy * step);

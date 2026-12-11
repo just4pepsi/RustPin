@@ -1,7 +1,10 @@
 use rustpin_core::{CapturedFrame, MonitorInfo, PhysicalPoint, PhysicalRect, Rgba};
 use rustpin_platform::SnapWindow;
 
-use crate::canvas::{AnnotationCanvas, ToolKind};
+use crate::canvas::{
+    AnnotationCanvas, ArrowStyle, LineStyle, MosaicEffect, ShapeKind, StepFormat, StrokeMode,
+    ToolKind, COLOR_PALETTE,
+};
 
 const HANDLE_HIT_RADIUS: i32 = 8;
 const MIN_SELECTION_PX: u32 = 2;
@@ -60,6 +63,13 @@ pub enum HitTarget {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SliderTarget {
+    MainSize,
+    CornerRadius,
+    MosaicStrength,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DragMode {
     Idle,
     Creating {
@@ -77,6 +87,7 @@ pub enum DragMode {
     Drawing {
         anchor: PhysicalPoint,
     },
+    Sliding(SliderTarget),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -91,10 +102,10 @@ pub enum ToolbarAction {
 
 impl ToolbarAction {
     pub const ALL: [Self; 12] = [
-        Self::Tool(ToolKind::Rect),
-        Self::Tool(ToolKind::Ellipse),
+        Self::Tool(ToolKind::Shape),
         Self::Tool(ToolKind::Pen),
         Self::Tool(ToolKind::Arrow),
+        Self::Tool(ToolKind::Text),
         Self::Tool(ToolKind::Step),
         Self::Tool(ToolKind::Mosaic),
         Self::Tool(ToolKind::Eraser),
@@ -107,12 +118,12 @@ impl ToolbarAction {
 
     pub const fn tooltip(&self) -> &'static str {
         match self {
-            Self::Tool(ToolKind::Rect) => "矩形",
-            Self::Tool(ToolKind::Ellipse) => "椭圆",
+            Self::Tool(ToolKind::Shape) => "形状",
             Self::Tool(ToolKind::Pen) => "画笔",
             Self::Tool(ToolKind::Arrow) => "箭头",
+            Self::Tool(ToolKind::Text) => "文字",
             Self::Tool(ToolKind::Step) => "序号",
-            Self::Tool(ToolKind::Mosaic) => "马赛克",
+            Self::Tool(ToolKind::Mosaic) => "马赛克/模糊",
             Self::Tool(ToolKind::Eraser) => "橡皮擦",
             Self::Undo => "撤销 (Ctrl+Z)",
             Self::Pin => "贴图 (F3)",
@@ -135,6 +146,96 @@ pub struct ToolbarLayout {
     pub dividers: [i32; 2],
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StylePopover {
+    None,
+    LineStyle,
+    ArrowStyle,
+    StepFormat,
+    MosaicEffect,
+    Slider(SliderTarget),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StyleWidget {
+    ShapeRect,
+    ShapeEllipse,
+    ShapeFill,
+    LineStylePill,
+    ArrowStylePill,
+    ThicknessBtn,
+    CornerRadiusBtn,
+    TextBold,
+    TextItalic,
+    TextOutline,
+    FontSizeBtn,
+    StepPreview,
+    StepInc,
+    StepDec,
+    StepFormatPill,
+    StepSizeBtn,
+    ModeRect,
+    ModeBrush,
+    MosaicEffectPill,
+    InlineMosaicSlider,
+    ClearAllBtn,
+    ActiveSwatch,
+    ColorSwatch(usize),
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct StyleItem {
+    pub widget: StyleWidget,
+    pub rect: PhysicalRect,
+}
+
+pub struct StyleBarLayout {
+    pub bar_rect: PhysicalRect,
+    pub items: Vec<StyleItem>,
+    pub dividers: Vec<i32>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StyleAction {
+    Widget(StyleWidget),
+    SelectLineStyle(LineStyle),
+    SelectArrowStyle(ArrowStyle),
+    SelectStepFormat(StepFormat),
+    SelectMosaicEffect(MosaicEffect),
+    DragSlider(SliderTarget),
+}
+
+pub enum PopupLayout {
+    LineStyles {
+        rect: PhysicalRect,
+        items: [(LineStyle, PhysicalRect); 5],
+    },
+    ArrowStyles {
+        rect: PhysicalRect,
+        items: [(ArrowStyle, PhysicalRect); 7],
+    },
+    StepFormats {
+        rect: PhysicalRect,
+        items: [(StepFormat, PhysicalRect); 5],
+    },
+    MosaicEffects {
+        rect: PhysicalRect,
+        items: [(MosaicEffect, PhysicalRect); 2],
+    },
+    Slider {
+        target: SliderTarget,
+        rect: PhysicalRect,
+        label_rect: PhysicalRect,
+        track_rect: PhysicalRect,
+        value_rect: PhysicalRect,
+        hint_rect: PhysicalRect,
+        title: &'static str,
+        min: u32,
+        max: u32,
+        value: u32,
+    },
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CaptureOutcome {
     CopyImage(PhysicalRect),
@@ -144,7 +245,7 @@ pub enum CaptureOutcome {
     Cancelled,
 }
 
-/// 截图交互纯状态机（与 Win32 窗口解耦），统一在全局物理像素坐标系下处理框选、拖拽与缩放。
+/// 截图交互纯状态机（与 Win32 窗口解耦），统一在全局物理像素坐标系下处理框选、吸附与矢量标注。
 pub struct CaptureSession {
     pub snapshot: CapturedFrame,
     pub monitors: Vec<MonitorInfo>,
@@ -155,6 +256,7 @@ pub struct CaptureSession {
     pub drag: DragMode,
     pub color_format: ColorFormat,
     pub hovered_action: Option<ToolbarAction>,
+    pub style_popover: StylePopover,
     pub canvas: AnnotationCanvas,
 }
 
@@ -175,6 +277,7 @@ impl CaptureSession {
             drag: DragMode::Idle,
             color_format: ColorFormat::Hex,
             hovered_action: None,
+            style_popover: StylePopover::None,
             canvas: AnnotationCanvas::default(),
         };
         session.hovered_snap = session.find_snap_rect(cursor);
@@ -212,32 +315,38 @@ impl CaptureSession {
     pub fn show_magnifier(&self) -> bool {
         !matches!(
             self.drag,
-            DragMode::Moving { .. } | DragMode::Drawing { .. }
+            DragMode::Moving { .. } | DragMode::Drawing { .. } | DragMode::Sliding(_)
         ) && self.hovered_action.is_none()
             && self.canvas.active_tool.is_none()
     }
 
-    /// 选区完成后在选区下方生成完整白色图标工具栏（标注工具 | 撤销 | 贴图/保存/取消/复制），触底时自动上翻。
+    fn monitor_for(&self, pt: PhysicalPoint) -> Option<&MonitorInfo> {
+        self.monitors
+            .iter()
+            .find(|m| m.bounds.contains(pt))
+            .or_else(|| self.monitors.first())
+    }
+
+    /// 选区完成后在选区下方生成主白色图标工具栏，触底时自动上翻。
     pub fn toolbar_layout(&self) -> Option<ToolbarLayout> {
-        if !matches!(self.drag, DragMode::Idle | DragMode::Drawing { .. }) {
+        if !matches!(
+            self.drag,
+            DragMode::Idle | DragMode::Drawing { .. } | DragMode::Sliding(_)
+        ) {
             return None;
         }
         let sel = self.selection?;
         let anchor = PhysicalPoint::new(sel.right() - 1, sel.bottom() - 1);
-        let monitor = self
-            .monitors
-            .iter()
-            .find(|m| m.bounds.contains(anchor))
-            .or_else(|| self.monitors.first())?;
+        let monitor = self.monitor_for(anchor)?;
         let mb = monitor.bounds;
         let scale = monitor.scale_factor().clamp(1.0, 3.0);
 
-        let pad_x = (8.0 * scale).round() as i32;
-        let pad_y = (5.0 * scale).round() as i32;
-        let grip_w = (16.0 * scale).round() as i32;
-        let gap = (3.0 * scale).round() as i32;
-        let div_w = (11.0 * scale).round() as i32;
-        let btn_size = (32.0 * scale).round() as i32;
+        let pad_x = (10.0 * scale).round() as i32;
+        let pad_y = (6.0 * scale).round() as i32;
+        let grip_w = (18.0 * scale).round() as i32;
+        let gap = (4.0 * scale).round() as i32;
+        let div_w = (12.0 * scale).round() as i32;
+        let btn_size = (38.0 * scale).round() as i32;
         let count = ToolbarAction::ALL.len() as i32;
         let bar_w = pad_x * 2 + grip_w + btn_size * count + gap * (count - 1) + div_w * 2;
         let bar_h = pad_y * 2 + btn_size;
@@ -283,6 +392,604 @@ impl CaptureSession {
         })
     }
 
+    /// 根据当前激活的标注工具动态生成专属二级样式条。
+    pub fn style_bar_layout(&self) -> Option<StyleBarLayout> {
+        let tool = self.canvas.active_tool?;
+        let main = self.toolbar_layout()?;
+        let sel = self.selection?;
+        let anchor = PhysicalPoint::new(sel.right() - 1, sel.bottom() - 1);
+        let monitor = self.monitor_for(anchor)?;
+        let mb = monitor.bounds;
+        let scale = monitor.scale_factor().clamp(1.0, 3.0);
+
+        let pad_x = (10.0 * scale).round() as i32;
+        let pad_y = (7.0 * scale).round() as i32;
+        let gap = (5.0 * scale).round() as i32;
+        let div_w = (12.0 * scale).round() as i32;
+        let h = (30.0 * scale).round() as i32;
+        let sq = h;
+
+        let mut specs: Vec<Option<(StyleWidget, i32)>> = Vec::with_capacity(16);
+        let push_colors = |specs: &mut Vec<Option<(StyleWidget, i32)>>| {
+            specs.push(Some((StyleWidget::ActiveSwatch, sq)));
+            specs.push(None);
+            for i in 0..6 {
+                specs.push(Some((StyleWidget::ColorSwatch(i), sq)));
+            }
+        };
+
+        match tool {
+            ToolKind::Shape => {
+                specs.push(Some((StyleWidget::ShapeRect, sq)));
+                specs.push(Some((StyleWidget::ShapeEllipse, sq)));
+                specs.push(None);
+                specs.push(Some((
+                    StyleWidget::ShapeFill,
+                    (62.0 * scale).round() as i32,
+                )));
+                specs.push(Some((
+                    StyleWidget::LineStylePill,
+                    (74.0 * scale).round() as i32,
+                )));
+                specs.push(Some((
+                    StyleWidget::ThicknessBtn,
+                    (58.0 * scale).round() as i32,
+                )));
+                if self.canvas.shape_kind == ShapeKind::Rect {
+                    specs.push(Some((
+                        StyleWidget::CornerRadiusBtn,
+                        (58.0 * scale).round() as i32,
+                    )));
+                }
+                specs.push(None);
+                push_colors(&mut specs);
+            }
+            ToolKind::Pen => {
+                specs.push(Some((
+                    StyleWidget::LineStylePill,
+                    (74.0 * scale).round() as i32,
+                )));
+                specs.push(Some((
+                    StyleWidget::ThicknessBtn,
+                    (58.0 * scale).round() as i32,
+                )));
+                specs.push(None);
+                push_colors(&mut specs);
+            }
+            ToolKind::Arrow => {
+                specs.push(Some((
+                    StyleWidget::ArrowStylePill,
+                    (82.0 * scale).round() as i32,
+                )));
+                specs.push(Some((
+                    StyleWidget::ThicknessBtn,
+                    (58.0 * scale).round() as i32,
+                )));
+                specs.push(None);
+                push_colors(&mut specs);
+            }
+            ToolKind::Text => {
+                specs.push(Some((StyleWidget::TextBold, sq)));
+                specs.push(Some((StyleWidget::TextItalic, sq)));
+                specs.push(Some((StyleWidget::TextOutline, sq)));
+                specs.push(None);
+                specs.push(Some((
+                    StyleWidget::FontSizeBtn,
+                    (66.0 * scale).round() as i32,
+                )));
+                specs.push(None);
+                push_colors(&mut specs);
+            }
+            ToolKind::Step => {
+                specs.push(Some((StyleWidget::StepPreview, sq)));
+                specs.push(Some((StyleWidget::StepInc, (18.0 * scale).round() as i32)));
+                specs.push(Some((StyleWidget::StepDec, (18.0 * scale).round() as i32)));
+                specs.push(None);
+                specs.push(Some((
+                    StyleWidget::StepFormatPill,
+                    (76.0 * scale).round() as i32,
+                )));
+                specs.push(Some((
+                    StyleWidget::StepSizeBtn,
+                    (72.0 * scale).round() as i32,
+                )));
+                specs.push(None);
+                push_colors(&mut specs);
+            }
+            ToolKind::Mosaic => {
+                specs.push(Some((StyleWidget::ModeRect, sq)));
+                specs.push(Some((StyleWidget::ModeBrush, sq)));
+                specs.push(Some((
+                    StyleWidget::ThicknessBtn,
+                    (58.0 * scale).round() as i32,
+                )));
+                specs.push(None);
+                specs.push(Some((
+                    StyleWidget::MosaicEffectPill,
+                    (92.0 * scale).round() as i32,
+                )));
+                specs.push(Some((
+                    StyleWidget::InlineMosaicSlider,
+                    (116.0 * scale).round() as i32,
+                )));
+            }
+            ToolKind::Eraser => {
+                specs.push(Some((StyleWidget::ModeRect, sq)));
+                specs.push(Some((StyleWidget::ModeBrush, sq)));
+                specs.push(Some((
+                    StyleWidget::ThicknessBtn,
+                    (58.0 * scale).round() as i32,
+                )));
+                specs.push(None);
+                specs.push(Some((
+                    StyleWidget::ClearAllBtn,
+                    (88.0 * scale).round() as i32,
+                )));
+            }
+        }
+
+        let mut content_w = 0i32;
+        for (idx, entry) in specs.iter().enumerate() {
+            match entry {
+                Some((_, w)) => {
+                    content_w += *w;
+                    if idx + 1 < specs.len() && specs[idx + 1].is_some() {
+                        content_w += gap;
+                    }
+                }
+                None => content_w += div_w,
+            }
+        }
+
+        let bar_w = pad_x * 2 + content_w;
+        let bar_h = pad_y * 2 + h;
+        let gap_y = (6.0 * scale).round() as i32;
+        let bar_x = main
+            .bar_rect
+            .x
+            .clamp(mb.x + 8, (mb.right() - bar_w - 8).max(mb.x + 8));
+        let bar_y = if main.bar_rect.bottom() + gap_y + bar_h + 8 <= mb.bottom() {
+            main.bar_rect.bottom() + gap_y
+        } else {
+            (main.bar_rect.y - gap_y - bar_h).max(mb.y + 8)
+        };
+
+        let mut items = Vec::with_capacity(specs.len());
+        let mut dividers = Vec::new();
+        let mut cx = bar_x + pad_x;
+        let by = bar_y + pad_y;
+
+        for (idx, entry) in specs.iter().enumerate() {
+            match entry {
+                Some((widget, w)) => {
+                    items.push(StyleItem {
+                        widget: *widget,
+                        rect: PhysicalRect::new(cx, by, *w as u32, h as u32),
+                    });
+                    cx += *w;
+                    if idx + 1 < specs.len() && specs[idx + 1].is_some() {
+                        cx += gap;
+                    }
+                }
+                None => {
+                    dividers.push(cx + div_w / 2);
+                    cx += div_w;
+                }
+            }
+        }
+
+        Some(StyleBarLayout {
+            bar_rect: PhysicalRect::new(bar_x, bar_y, bar_w as u32, bar_h as u32),
+            items,
+            dividers,
+        })
+    }
+
+    pub fn popup_layout(&self) -> Option<PopupLayout> {
+        if self.style_popover == StylePopover::None {
+            return None;
+        }
+        let bar = self.style_bar_layout()?;
+        let mon = self.monitor_for(PhysicalPoint::new(bar.bar_rect.x, bar.bar_rect.y))?;
+        let mb = mon.bounds;
+        let scale = mon.scale_factor().clamp(1.0, 3.0);
+        let gap_y = (6.0 * scale).round() as i32;
+
+        let anchor_x = |w: StyleWidget| {
+            bar.items
+                .iter()
+                .find(|it| it.widget == w)
+                .map(|it| it.rect.x)
+                .unwrap_or(bar.bar_rect.x)
+        };
+        let place = |ax: i32, pw: i32, ph: i32| -> (i32, i32) {
+            let px = ax.clamp(mb.x + 8, (mb.right() - pw - 8).max(mb.x + 8));
+            let py = if bar.bar_rect.bottom() + gap_y + ph + 8 <= mb.bottom() {
+                bar.bar_rect.bottom() + gap_y
+            } else {
+                (bar.bar_rect.y - gap_y - ph).max(mb.y + 8)
+            };
+            (px, py)
+        };
+
+        match self.style_popover {
+            StylePopover::None => None,
+            StylePopover::LineStyle => {
+                let pad = (6.0 * scale).round() as i32;
+                let iw = (132.0 * scale).round() as i32;
+                let ih = (28.0 * scale).round() as i32;
+                let pw = iw + pad * 2;
+                let ph = ih * 5 + pad * 2;
+                let (px, py) = place(anchor_x(StyleWidget::LineStylePill), pw, ph);
+                let mut items = [(LineStyle::Solid, PhysicalRect::default()); 5];
+                for (i, &st) in LineStyle::ALL.iter().enumerate() {
+                    items[i] = (
+                        st,
+                        PhysicalRect::new(px + pad, py + pad + i as i32 * ih, iw as u32, ih as u32),
+                    );
+                }
+                Some(PopupLayout::LineStyles {
+                    rect: PhysicalRect::new(px, py, pw as u32, ph as u32),
+                    items,
+                })
+            }
+            StylePopover::ArrowStyle => {
+                let pad = (6.0 * scale).round() as i32;
+                let iw = (138.0 * scale).round() as i32;
+                let ih = (28.0 * scale).round() as i32;
+                let pw = iw + pad * 2;
+                let ph = ih * 7 + pad * 2;
+                let (px, py) = place(anchor_x(StyleWidget::ArrowStylePill), pw, ph);
+                let mut items = [(ArrowStyle::OpenSingle, PhysicalRect::default()); 7];
+                for (i, &st) in ArrowStyle::ALL.iter().enumerate() {
+                    items[i] = (
+                        st,
+                        PhysicalRect::new(px + pad, py + pad + i as i32 * ih, iw as u32, ih as u32),
+                    );
+                }
+                Some(PopupLayout::ArrowStyles {
+                    rect: PhysicalRect::new(px, py, pw as u32, ph as u32),
+                    items,
+                })
+            }
+            StylePopover::StepFormat => {
+                let pad = (6.0 * scale).round() as i32;
+                let iw = (96.0 * scale).round() as i32;
+                let ih = (28.0 * scale).round() as i32;
+                let pw = iw + pad * 2;
+                let ph = ih * 5 + pad * 2;
+                let (px, py) = place(anchor_x(StyleWidget::StepFormatPill), pw, ph);
+                let mut items = [(StepFormat::Arabic, PhysicalRect::default()); 5];
+                for (i, &fmt) in StepFormat::ALL.iter().enumerate() {
+                    items[i] = (
+                        fmt,
+                        PhysicalRect::new(px + pad, py + pad + i as i32 * ih, iw as u32, ih as u32),
+                    );
+                }
+                Some(PopupLayout::StepFormats {
+                    rect: PhysicalRect::new(px, py, pw as u32, ph as u32),
+                    items,
+                })
+            }
+            StylePopover::MosaicEffect => {
+                let pad = (6.0 * scale).round() as i32;
+                let iw = (108.0 * scale).round() as i32;
+                let ih = (28.0 * scale).round() as i32;
+                let pw = iw + pad * 2;
+                let ph = ih * 2 + pad * 2;
+                let (px, py) = place(anchor_x(StyleWidget::MosaicEffectPill), pw, ph);
+                let mut items = [(MosaicEffect::Pixelate, PhysicalRect::default()); 2];
+                for (i, &ef) in MosaicEffect::ALL.iter().enumerate() {
+                    items[i] = (
+                        ef,
+                        PhysicalRect::new(px + pad, py + pad + i as i32 * ih, iw as u32, ih as u32),
+                    );
+                }
+                Some(PopupLayout::MosaicEffects {
+                    rect: PhysicalRect::new(px, py, pw as u32, ph as u32),
+                    items,
+                })
+            }
+            StylePopover::Slider(target) => {
+                let (title, min, max, value, anchor_widget) = match target {
+                    SliderTarget::CornerRadius => (
+                        "圆角",
+                        0,
+                        50,
+                        self.canvas.shape_corner_radius,
+                        StyleWidget::CornerRadiusBtn,
+                    ),
+                    SliderTarget::MosaicStrength => (
+                        "强度",
+                        4,
+                        48,
+                        self.canvas.mosaic_strength,
+                        StyleWidget::InlineMosaicSlider,
+                    ),
+                    SliderTarget::MainSize => match self.canvas.active_tool {
+                        Some(ToolKind::Text) => (
+                            "字号",
+                            12,
+                            80,
+                            self.canvas.text_size,
+                            StyleWidget::FontSizeBtn,
+                        ),
+                        Some(ToolKind::Step) => (
+                            "大小",
+                            18,
+                            90,
+                            self.canvas.step_size,
+                            StyleWidget::StepSizeBtn,
+                        ),
+                        Some(ToolKind::Mosaic) => (
+                            "画笔",
+                            6,
+                            100,
+                            self.canvas.mosaic_brush_size,
+                            StyleWidget::ThicknessBtn,
+                        ),
+                        Some(ToolKind::Eraser) => (
+                            "橡皮",
+                            6,
+                            100,
+                            self.canvas.eraser_size,
+                            StyleWidget::ThicknessBtn,
+                        ),
+                        Some(ToolKind::Shape) => (
+                            "边框",
+                            1,
+                            100,
+                            self.canvas.thickness.round() as u32,
+                            StyleWidget::ThicknessBtn,
+                        ),
+                        Some(ToolKind::Arrow) => (
+                            "箭头",
+                            1,
+                            100,
+                            self.canvas.thickness.round() as u32,
+                            StyleWidget::ThicknessBtn,
+                        ),
+                        _ => (
+                            "画笔",
+                            1,
+                            100,
+                            self.canvas.thickness.round() as u32,
+                            StyleWidget::ThicknessBtn,
+                        ),
+                    },
+                };
+
+                let pad_x = (14.0 * scale).round() as i32;
+                let pad_y = (10.0 * scale).round() as i32;
+                let row_h = (24.0 * scale).round() as i32;
+                let hint_h = (20.0 * scale).round() as i32;
+                let label_w = (42.0 * scale).round() as i32;
+                let track_w = (118.0 * scale).round() as i32;
+                let val_w = (34.0 * scale).round() as i32;
+                let pw = pad_x * 2 + label_w + track_w + val_w + (16.0 * scale).round() as i32;
+                let ph = pad_y * 2 + row_h + (6.0 * scale).round() as i32 + hint_h;
+                let (px, py) = place(
+                    anchor_x(anchor_widget) - (24.0 * scale).round() as i32,
+                    pw,
+                    ph,
+                );
+
+                let row_y = py + pad_y;
+                let label_rect = PhysicalRect::new(px + pad_x, row_y, label_w as u32, row_h as u32);
+                let track_rect = PhysicalRect::new(
+                    label_rect.right() + (8.0 * scale).round() as i32,
+                    row_y,
+                    track_w as u32,
+                    row_h as u32,
+                );
+                let value_rect = PhysicalRect::new(
+                    track_rect.right() + (8.0 * scale).round() as i32,
+                    row_y,
+                    val_w as u32,
+                    row_h as u32,
+                );
+                let hint_rect = PhysicalRect::new(
+                    px + pad_x,
+                    row_y + row_h + (6.0 * scale).round() as i32,
+                    (pw - pad_x * 2) as u32,
+                    hint_h as u32,
+                );
+
+                Some(PopupLayout::Slider {
+                    target,
+                    rect: PhysicalRect::new(px, py, pw as u32, ph as u32),
+                    label_rect,
+                    track_rect,
+                    value_rect,
+                    hint_rect,
+                    title,
+                    min,
+                    max,
+                    value,
+                })
+            }
+        }
+    }
+
+    pub fn update_slider_from_x(&mut self, target: SliderTarget, x: i32) {
+        if target == SliderTarget::MosaicStrength {
+            if let Some(bar) = self.style_bar_layout() {
+                if let Some(item) = bar
+                    .items
+                    .iter()
+                    .find(|it| it.widget == StyleWidget::InlineMosaicSlider)
+                {
+                    let t =
+                        ((x - item.rect.x) as f32 / item.rect.width.max(1) as f32).clamp(0.0, 1.0);
+                    let val = (4.0 + t * 44.0).round() as u32;
+                    self.canvas.set_mosaic_strength(val);
+                    return;
+                }
+            }
+        }
+        if let Some(PopupLayout::Slider {
+            track_rect,
+            min,
+            max,
+            ..
+        }) = self.popup_layout()
+        {
+            let t = ((x - track_rect.x) as f32 / track_rect.width.max(1) as f32).clamp(0.0, 1.0);
+            let value = min as f32 + t * (max - min) as f32;
+            match target {
+                SliderTarget::CornerRadius => self.canvas.set_corner_radius(value.round() as u32),
+                SliderTarget::MainSize => self.canvas.set_thickness_value(value),
+                SliderTarget::MosaicStrength => {
+                    self.canvas.set_mosaic_strength(value.round() as u32)
+                }
+            }
+        }
+    }
+
+    pub fn hit_style_bar(&self, pt: PhysicalPoint) -> Option<StyleAction> {
+        if let Some(pop) = self.popup_layout() {
+            match pop {
+                PopupLayout::LineStyles { items, .. } => {
+                    if let Some((st, _)) = items.iter().find(|(_, r)| r.contains(pt)) {
+                        return Some(StyleAction::SelectLineStyle(*st));
+                    }
+                }
+                PopupLayout::ArrowStyles { items, .. } => {
+                    if let Some((st, _)) = items.iter().find(|(_, r)| r.contains(pt)) {
+                        return Some(StyleAction::SelectArrowStyle(*st));
+                    }
+                }
+                PopupLayout::StepFormats { items, .. } => {
+                    if let Some((fmt, _)) = items.iter().find(|(_, r)| r.contains(pt)) {
+                        return Some(StyleAction::SelectStepFormat(*fmt));
+                    }
+                }
+                PopupLayout::MosaicEffects { items, .. } => {
+                    if let Some((ef, _)) = items.iter().find(|(_, r)| r.contains(pt)) {
+                        return Some(StyleAction::SelectMosaicEffect(*ef));
+                    }
+                }
+                PopupLayout::Slider {
+                    target, track_rect, ..
+                } => {
+                    if track_rect.contains(pt) {
+                        return Some(StyleAction::DragSlider(target));
+                    }
+                }
+            }
+        }
+
+        let bar = self.style_bar_layout()?;
+        let hit = bar.items.iter().find(|it| it.rect.contains(pt))?;
+        if hit.widget == StyleWidget::InlineMosaicSlider {
+            return Some(StyleAction::DragSlider(SliderTarget::MosaicStrength));
+        }
+        if hit.widget == StyleWidget::ActiveSwatch || hit.widget == StyleWidget::StepPreview {
+            return None;
+        }
+        Some(StyleAction::Widget(hit.widget))
+    }
+
+    pub fn trigger_style_action(&mut self, action: StyleAction, pt: PhysicalPoint) {
+        let toggle_pop = |cur: &mut StylePopover, next: StylePopover| {
+            *cur = if *cur == next {
+                StylePopover::None
+            } else {
+                next
+            };
+        };
+
+        match action {
+            StyleAction::SelectLineStyle(st) => {
+                self.canvas.set_line_style(st);
+                self.style_popover = StylePopover::None;
+            }
+            StyleAction::SelectArrowStyle(st) => {
+                self.canvas.set_arrow_style(st);
+                self.style_popover = StylePopover::None;
+            }
+            StyleAction::SelectStepFormat(fmt) => {
+                self.canvas.set_step_format(fmt);
+                self.style_popover = StylePopover::None;
+            }
+            StyleAction::SelectMosaicEffect(ef) => {
+                self.canvas.set_mosaic_effect(ef);
+                self.style_popover = StylePopover::None;
+            }
+            StyleAction::DragSlider(target) => {
+                self.drag = DragMode::Sliding(target);
+                self.update_slider_from_x(target, pt.x);
+            }
+            StyleAction::Widget(w) => match w {
+                StyleWidget::ShapeRect => {
+                    self.canvas.set_shape_kind(ShapeKind::Rect);
+                    self.style_popover = StylePopover::None;
+                }
+                StyleWidget::ShapeEllipse => {
+                    self.canvas.set_shape_kind(ShapeKind::Ellipse);
+                    self.style_popover = StylePopover::None;
+                }
+                StyleWidget::ShapeFill => self.canvas.toggle_shape_filled(),
+                StyleWidget::LineStylePill => {
+                    toggle_pop(&mut self.style_popover, StylePopover::LineStyle)
+                }
+                StyleWidget::ArrowStylePill => {
+                    toggle_pop(&mut self.style_popover, StylePopover::ArrowStyle)
+                }
+                StyleWidget::ThicknessBtn | StyleWidget::FontSizeBtn | StyleWidget::StepSizeBtn => {
+                    toggle_pop(
+                        &mut self.style_popover,
+                        StylePopover::Slider(SliderTarget::MainSize),
+                    )
+                }
+                StyleWidget::CornerRadiusBtn => toggle_pop(
+                    &mut self.style_popover,
+                    StylePopover::Slider(SliderTarget::CornerRadius),
+                ),
+                StyleWidget::TextBold => self.canvas.toggle_text_bold(),
+                StyleWidget::TextItalic => self.canvas.toggle_text_italic(),
+                StyleWidget::TextOutline => self.canvas.toggle_text_outline(),
+                StyleWidget::StepInc => self.canvas.adjust_next_step(1),
+                StyleWidget::StepDec => self.canvas.adjust_next_step(-1),
+                StyleWidget::StepFormatPill => {
+                    toggle_pop(&mut self.style_popover, StylePopover::StepFormat)
+                }
+                StyleWidget::ModeRect => {
+                    if self.canvas.active_tool == Some(ToolKind::Mosaic) {
+                        self.canvas.mosaic_mode = StrokeMode::Rect;
+                    } else if self.canvas.active_tool == Some(ToolKind::Eraser) {
+                        self.canvas.eraser_mode = StrokeMode::Rect;
+                    }
+                    self.style_popover = StylePopover::None;
+                }
+                StyleWidget::ModeBrush => {
+                    if self.canvas.active_tool == Some(ToolKind::Mosaic) {
+                        self.canvas.mosaic_mode = StrokeMode::Brush;
+                    } else if self.canvas.active_tool == Some(ToolKind::Eraser) {
+                        self.canvas.eraser_mode = StrokeMode::Brush;
+                    }
+                    self.style_popover = StylePopover::None;
+                }
+                StyleWidget::MosaicEffectPill => {
+                    toggle_pop(&mut self.style_popover, StylePopover::MosaicEffect)
+                }
+                StyleWidget::ClearAllBtn => {
+                    self.canvas.clear_annotations();
+                    self.style_popover = StylePopover::None;
+                }
+                StyleWidget::ColorSwatch(i) => {
+                    if let Some(&c) = COLOR_PALETTE.get(i) {
+                        self.canvas.set_color(c);
+                    }
+                    self.style_popover = StylePopover::None;
+                }
+                StyleWidget::InlineMosaicSlider
+                | StyleWidget::ActiveSwatch
+                | StyleWidget::StepPreview => {}
+            },
+        }
+    }
+
     pub fn hit_toolbar(&self, pt: PhysicalPoint) -> Option<ToolbarAction> {
         let layout = self.toolbar_layout()?;
         layout
@@ -296,6 +1003,7 @@ impl CaptureSession {
         match action {
             ToolbarAction::Tool(kind) => {
                 self.canvas.toggle_tool(kind);
+                self.style_popover = StylePopover::None;
                 None
             }
             ToolbarAction::Undo => {
@@ -412,6 +1120,9 @@ impl CaptureSession {
             DragMode::Drawing { anchor } => {
                 self.canvas.update_draw(anchor, pt);
             }
+            DragMode::Sliding(target) => {
+                self.update_slider_from_x(target, pt.x);
+            }
         }
     }
 
@@ -420,6 +1131,9 @@ impl CaptureSession {
         self.on_mouse_move(pt);
         self.drag = DragMode::Idle;
 
+        if matches!(drag, DragMode::Sliding(_)) {
+            return;
+        }
         if matches!(drag, DragMode::Drawing { .. }) {
             self.canvas.finish_draw();
             return;
@@ -430,7 +1144,6 @@ impl CaptureSession {
             snap_candidate,
         } = drag
         {
-            // 未发生拖拽且命中窗口轮廓时，单击直接锁定该窗口为选区。
             if (pt.x - anchor.x).abs() < 3 && (pt.y - anchor.y).abs() < 3 {
                 if let Some(snapped) = snap_candidate {
                     self.selection = Some(snapped);
@@ -451,6 +1164,14 @@ impl CaptureSession {
 
     // 激活标注工具时右键先退出工具；已有选区时清空选区；无选区时直接取消本次截图。
     pub fn on_right_click(&mut self) -> Option<CaptureOutcome> {
+        if self.style_popover != StylePopover::None {
+            self.style_popover = StylePopover::None;
+            return None;
+        }
+        if self.canvas.is_editing_text() {
+            self.canvas.commit_text();
+            return None;
+        }
         if self.canvas.active_tool.is_some() {
             self.canvas.active_tool = None;
             self.canvas.draft = None;
@@ -469,6 +1190,9 @@ impl CaptureSession {
     }
 
     pub fn on_double_click(&self, pt: PhysicalPoint) -> Option<CaptureOutcome> {
+        if self.canvas.active_tool.is_some() {
+            return None;
+        }
         let sel = self.selection?;
         sel.contains(pt).then_some(CaptureOutcome::CopyImage(sel))
     }
@@ -477,6 +1201,18 @@ impl CaptureSession {
         if let Some(sel) = self.selection {
             self.selection = Some(sel.translated(dx, dy).clamp_within(&self.desktop_bounds()));
         }
+    }
+
+    pub fn resize_by(&mut self, dw: i32, dh: i32) {
+        let Some(sel) = self.selection else {
+            return;
+        };
+        let bounds = self.desktop_bounds();
+        let max_w = (bounds.right() - sel.x).max(MIN_SELECTION_PX as i32);
+        let max_h = (bounds.bottom() - sel.y).max(MIN_SELECTION_PX as i32);
+        let new_w = (sel.width as i32 + dw).clamp(MIN_SELECTION_PX as i32, max_w) as u32;
+        let new_h = (sel.height as i32 + dh).clamp(MIN_SELECTION_PX as i32, max_h) as u32;
+        self.selection = Some(PhysicalRect::new(sel.x, sel.y, new_w, new_h));
     }
 
     pub fn select_all(&mut self) {

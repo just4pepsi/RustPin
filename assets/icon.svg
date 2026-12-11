@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="256" height="256">
+  <defs>
+    <linearGradient id="rustpin-orange" x1="15%" y1="15%" x2="85%" y2="85%">
+      <stop offset="0%" stop-color="#F05524"/>
+      <stop offset="100%" stop-color="#FF7A38"/>
+    </linearGradient>
+  </defs>
+  <!-- Pure white rounded squircle base -->
+  <rect x="4" y="4" width="120" height="120" rx="28" fill="#FFFFFF" stroke="#E5E7EB" stroke-width="1.5"/>
+  <!-- Subtle centered viewfinder ticks -->
+  <g stroke="#FFD9CA" stroke-width="6.5" stroke-linecap="round">
+    <line x1="52" y1="20" x2="76" y2="20"/>
+    <line x1="52" y1="108" x2="76" y2="108"/>
+    <line x1="20" y1="52" x2="20" y2="76"/>
+    <line x1="108" y1="52" x2="108" y2="76"/>
+  </g>
+  <!-- Soft center halo square -->
+  <rect x="33" y="33" width="62" height="62" rx="16" fill="#FFD9CA" opacity="0.45"/>
+  <!-- Deconstructed modern geometric R: P body -->
+  <path fill="url(#rustpin-orange)" fill-rule="evenodd" d="
+    M 42 40
+    C 42 36.7 44.7 34 48 34
+    L 68 34
+    C 81 34 89.5 42 89.5 53.5
+    C 89.5 65 81 73 68 73
+    L 56.5 73
+    L 56.5 88
+    C 56.5 91.3 53.8 94 50.5 94
+    L 48 94
+    C 44.7 94 42 91.3 42 88
+    Z
+    M 56.5 47.5
+    L 56.5 59.5
+    L 67 59.5
+    C 71.5 59.5 74.5 57 74.5 53.5
+    C 74.5 50 71.5 47.5 67 47.5
+    Z
+  "/>
+  <!-- Detached geometric pill leg -->
+  <rect x="69" y="74" width="16" height="23" rx="8" transform="rotate(-28 77 85.5)" fill="#1E2430"/>
+  <!-- Top-right color/pin focus dot -->
+  <circle cx="96" cy="32" r="5.5" fill="#F05524"/>
+</svg>

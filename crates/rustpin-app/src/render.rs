@@ -1,7 +1,9 @@
 use rustpin_core::{CapturedFrame, MonitorInfo, PhysicalPoint, PhysicalRect, Rgba};
 
-use crate::canvas::ToolKind;
-use crate::session::{CaptureSession, ResizeHandle, ToolbarAction};
+use crate::canvas::{ArrowStyle, LineStyle, ShapeKind, StrokeMode, ToolKind, COLOR_PALETTE};
+use crate::session::{
+    CaptureSession, PopupLayout, ResizeHandle, StylePopover, StyleWidget, ToolbarAction,
+};
 use crate::text::{TextAlign, TextRun, TextStyle};
 
 const ACCENT: Rgba = Rgba::new(0x25, 0x89, 0xFF, 0xFF);
@@ -18,6 +20,7 @@ const TOOLBAR_ACTIVE: Rgba = Rgba::new(0xE6, 0xF0, 0xFF, 0xFF);
 const TOOLBAR_GRIP: Rgba = Rgba::new(0xC2, 0xC8, 0xD4, 0xFF);
 const TOOLBAR_ICON: Rgba = Rgba::new(0x1F, 0x23, 0x29, 0xFF);
 const TOOLBAR_ICON_DISABLED: Rgba = Rgba::new(0xC5, 0xCB, 0xD6, 0xFF);
+const DANGER: Rgba = Rgba::new(0xE0, 0x3A, 0x3A, 0xFF);
 const TEXT_PRIMARY: Rgba = Rgba::new(0xF5, 0xF7, 0xFA, 0xFF);
 const TEXT_SECONDARY: Rgba = Rgba::new(0x9A, 0xA3, 0xB2, 0xFF);
 const TEXT_HINT: Rgba = Rgba::new(0x78, 0x82, 0x94, 0xFF);
@@ -244,6 +247,34 @@ impl<'a> Surface<'a> {
         }
     }
 
+    fn stroke_rainbow_rounded_rect(&mut self, rect: PhysicalRect, radius: f32, thickness: f32) {
+        let rw = rect.width as f32;
+        let rh = rect.height as f32;
+        let r = radius.min(rw * 0.5).min(rh * 0.5);
+        let half_w = rw * 0.5;
+        let half_h = rh * 0.5;
+        let cx = rect.x as f32 + half_w;
+        let cy = rect.y as f32 + half_h;
+        let x0 = (rect.x - 1).max(0);
+        let y0 = (rect.y - 1).max(0);
+        let x1 = (rect.right() + 1).min(self.width as i32);
+        let y1 = (rect.bottom() + 1).min(self.height as i32);
+
+        for py in y0..y1 {
+            for px in x0..x1 {
+                let fx = px as f32 + 0.5 - cx;
+                let fy = py as f32 + 0.5 - cy;
+                let d = sd_rounded_box(fx.abs() - (half_w - r), fy.abs() - (half_h - r), r);
+                let cov = (0.5 - d).clamp(0.0, 1.0) * (d + thickness + 0.5).clamp(0.0, 1.0);
+                if cov > 0.0 {
+                    let angle = fy.atan2(fx);
+                    let hue = (angle / std::f32::consts::TAU + 1.0) % 1.0;
+                    self.blend_pixel(px, py, hsv_to_rgba(hue, 0.85, 0.96), cov);
+                }
+            }
+        }
+    }
+
     fn stroke_circle(&mut self, cx: f32, cy: f32, radius: f32, thickness: f32, c: Rgba) {
         let x0 = (cx - radius - 1.0).floor().max(0.0) as i32;
         let y0 = (cy - radius - 1.0).floor().max(0.0) as i32;
@@ -294,6 +325,27 @@ impl<'a> Surface<'a> {
     }
 }
 
+fn hsv_to_rgba(h: f32, s: f32, v: f32) -> Rgba {
+    let h6 = (h * 6.0).rem_euclid(6.0);
+    let c = v * s;
+    let x = c * (1.0 - (h6 % 2.0 - 1.0).abs());
+    let m = v - c;
+    let (r, g, b) = match h6 as i32 {
+        0 => (c, x, 0.0),
+        1 => (x, c, 0.0),
+        2 => (0.0, c, x),
+        3 => (0.0, x, c),
+        4 => (x, 0.0, c),
+        _ => (c, 0.0, x),
+    };
+    Rgba::new(
+        ((r + m) * 255.0).round() as u8,
+        ((g + m) * 255.0).round() as u8,
+        ((b + m) * 255.0).round() as u8,
+        255,
+    )
+}
+
 #[inline]
 fn sd_rounded_box(dx: f32, dy: f32, radius: f32) -> f32 {
     let ox = dx.max(0.0);
@@ -332,6 +384,7 @@ pub fn render_monitor(
     if let Some(sel) = session.selection {
         draw_region_frame(&mut surface, sel, mb, scale, true, &mut texts);
         draw_toolbar(&mut surface, session, mb, scale, &mut texts);
+        draw_style_bar(&mut surface, session, mb, scale, &mut texts);
     } else if let Some(snap) = session.hovered_snap {
         draw_region_frame(&mut surface, snap, mb, scale, false, &mut texts);
     }
@@ -450,7 +503,7 @@ fn draw_toolbar(
         };
         let cx = local.x as f32 + local.width as f32 * 0.5;
         let cy = local.y as f32 + local.height as f32 * 0.5;
-        draw_toolbar_icon(surface, btn.action, cx, cy, scale, icon_color);
+        draw_toolbar_icon(surface, btn.action, cx, cy, scale * 1.24, icon_color);
     }
 
     if let Some((action, btn_local)) = hovered_btn {
@@ -479,6 +532,860 @@ fn draw_toolbar(
     }
 }
 
+fn draw_style_bar(
+    surface: &mut Surface<'_>,
+    session: &CaptureSession,
+    mb: PhysicalRect,
+    scale: f32,
+    texts: &mut Vec<TextRun>,
+) {
+    let Some(layout) = session.style_bar_layout() else {
+        return;
+    };
+    let bar_global = layout.bar_rect;
+    if bar_global.intersect(&mb).is_none() {
+        return;
+    }
+
+    let bar_local = PhysicalRect::new(
+        bar_global.x - mb.x,
+        bar_global.y - mb.y,
+        bar_global.width,
+        bar_global.height,
+    );
+    let radius = 10.0 * scale;
+    let swatch_r = 7.0 * scale;
+    let w = (1.7 * scale).max(1.4);
+
+    surface.draw_soft_shadow(bar_local, radius, (2.5 * scale).round() as i32);
+    surface.fill_rounded_rect(bar_local, radius, TOOLBAR_BG);
+    surface.stroke_rounded_rect(bar_local, radius, 1.0, TOOLBAR_BORDER);
+
+    let div_y = bar_local.y + (8.0 * scale).round() as i32;
+    let div_h = (bar_local.height as i32 - (16.0 * scale).round() as i32).max(4);
+    for dx in layout.dividers {
+        surface.fill_rect(dx - mb.x, div_y, 1, div_h, TOOLBAR_BORDER);
+    }
+
+    for item in layout.items {
+        let local = PhysicalRect::new(
+            item.rect.x - mb.x,
+            item.rect.y - mb.y,
+            item.rect.width,
+            item.rect.height,
+        );
+        let cx = local.x as f32 + local.width as f32 * 0.5;
+        let cy = local.y as f32 + local.height as f32 * 0.5;
+
+        match item.widget {
+            StyleWidget::ShapeRect => {
+                let active = session.canvas.shape_kind == ShapeKind::Rect;
+                let c = if active {
+                    surface.fill_rounded_rect(local, 6.0 * scale, TOOLBAR_ACTIVE);
+                    ACCENT
+                } else {
+                    TOOLBAR_ICON
+                };
+                let r = PhysicalRect::new(
+                    (cx - 6.5 * scale).round() as i32,
+                    (cy - 6.5 * scale).round() as i32,
+                    (13.0 * scale).round() as u32,
+                    (13.0 * scale).round() as u32,
+                );
+                surface.stroke_rounded_rect(r, 1.8 * scale, w, c);
+            }
+            StyleWidget::ShapeEllipse => {
+                let active = session.canvas.shape_kind == ShapeKind::Ellipse;
+                let c = if active {
+                    surface.fill_rounded_rect(local, 6.0 * scale, TOOLBAR_ACTIVE);
+                    ACCENT
+                } else {
+                    TOOLBAR_ICON
+                };
+                surface.stroke_circle(cx, cy, 6.6 * scale, w, c);
+            }
+            StyleWidget::ShapeFill => {
+                let filled = session.canvas.shape_filled;
+                let box_sz = (15.0 * scale).round() as u32;
+                let bx = local.x + (3.0 * scale).round() as i32;
+                let by = local.y + (local.height as i32 - box_sz as i32) / 2;
+                let box_rc = PhysicalRect::new(bx, by, box_sz, box_sz);
+                if filled {
+                    surface.fill_rounded_rect(box_rc, 4.0 * scale, ACCENT);
+                    let mcx = bx as f32 + box_sz as f32 * 0.5;
+                    let mcy = by as f32 + box_sz as f32 * 0.5;
+                    surface.draw_line_aa(
+                        mcx - 3.5 * scale,
+                        mcy,
+                        mcx - 0.8 * scale,
+                        mcy + 2.8 * scale,
+                        w,
+                        WHITE,
+                    );
+                    surface.draw_line_aa(
+                        mcx - 0.8 * scale,
+                        mcy + 2.8 * scale,
+                        mcx + 3.8 * scale,
+                        mcy - 2.6 * scale,
+                        w,
+                        WHITE,
+                    );
+                } else {
+                    surface.stroke_rounded_rect(box_rc, 4.0 * scale, 1.4 * scale, TOOLBAR_GRIP);
+                }
+                texts.push(TextRun {
+                    x: bx + box_sz as i32 + (4.0 * scale).round() as i32,
+                    y: local.y,
+                    width: (local.width as i32 - box_sz as i32 - (6.0 * scale).round() as i32)
+                        .max(20),
+                    height: local.height as i32,
+                    text: "填充".into(),
+                    style: TextStyle::UiCaption,
+                    align: TextAlign::Left,
+                    color: if filled { ACCENT } else { TOOLBAR_ICON },
+                });
+            }
+            StyleWidget::LineStylePill => {
+                surface.fill_rounded_rect(local, local.height as f32 * 0.5, TOOLBAR_HOVER);
+                draw_line_style_preview(
+                    surface,
+                    local.x as f32 + 10.0 * scale,
+                    local.right() as f32 - 22.0 * scale,
+                    cy,
+                    session.canvas.line_style,
+                    (1.6 * scale).max(1.4),
+                    TOOLBAR_ICON,
+                );
+                draw_chevron(
+                    surface,
+                    local.right() as f32 - 12.0 * scale,
+                    cy,
+                    scale,
+                    session.style_popover == StylePopover::LineStyle,
+                );
+            }
+            StyleWidget::ArrowStylePill => {
+                surface.fill_rounded_rect(local, local.height as f32 * 0.5, TOOLBAR_HOVER);
+                draw_arrow_style_preview(
+                    surface,
+                    local.x as f32 + 10.0 * scale,
+                    local.right() as f32 - 22.0 * scale,
+                    cy,
+                    session.canvas.arrow_style,
+                    (1.6 * scale).max(1.4),
+                    TOOLBAR_ICON,
+                );
+                draw_chevron(
+                    surface,
+                    local.right() as f32 - 12.0 * scale,
+                    cy,
+                    scale,
+                    session.style_popover == StylePopover::ArrowStyle,
+                );
+            }
+            StyleWidget::ThicknessBtn => {
+                let icx = local.x as f32 + 11.0 * scale;
+                let half_w = 6.8 * scale;
+                surface.draw_line_aa(
+                    icx - half_w,
+                    cy - 5.0 * scale,
+                    icx + half_w,
+                    cy - 5.0 * scale,
+                    (1.4 * scale).max(1.2),
+                    TOOLBAR_ICON,
+                );
+                surface.draw_line_aa(
+                    icx - half_w,
+                    cy,
+                    icx + half_w,
+                    cy,
+                    (2.3 * scale).max(2.0),
+                    TOOLBAR_ICON,
+                );
+                surface.draw_line_aa(
+                    icx - half_w,
+                    cy + 5.4 * scale,
+                    icx + half_w,
+                    cy + 5.4 * scale,
+                    (3.4 * scale).max(2.8),
+                    TOOLBAR_ICON,
+                );
+                let vx = local.x + (23.0 * scale).round() as i32;
+                let vw = (local.width as i32 - (23.0 * scale).round() as i32).max(22);
+                let vrc = PhysicalRect::new(vx, local.y, vw as u32, local.height);
+                let active = matches!(session.style_popover, StylePopover::Slider(_));
+                surface.fill_rounded_rect(
+                    vrc,
+                    6.0 * scale,
+                    if active {
+                        TOOLBAR_ACTIVE
+                    } else {
+                        TOOLBAR_HOVER
+                    },
+                );
+                texts.push(TextRun {
+                    x: vrc.x,
+                    y: vrc.y,
+                    width: vrc.width as i32,
+                    height: vrc.height as i32,
+                    text: format!("{}", session.canvas.current_size_value()),
+                    style: TextStyle::UiCaption,
+                    align: TextAlign::Center,
+                    color: TOOLBAR_ICON,
+                });
+            }
+            StyleWidget::CornerRadiusBtn => {
+                let icx = local.x as f32 + 11.0 * scale;
+                let r = 5.5 * scale;
+                surface.draw_line_aa(icx - r, cy + r, icx - r, cy - 1.0 * scale, w, TOOLBAR_ICON);
+                surface.draw_line_aa(icx - r, cy + r, icx + r, cy + r, w, TOOLBAR_ICON);
+                surface.draw_line_aa(icx + r, cy + r, icx + r, cy - 1.0 * scale, w, TOOLBAR_ICON);
+                surface.draw_line_aa(
+                    icx - r + 2.0 * scale,
+                    cy - r,
+                    icx + r - 2.0 * scale,
+                    cy - r,
+                    w,
+                    TOOLBAR_ICON,
+                );
+                let vx = local.x + (23.0 * scale).round() as i32;
+                let vw = (local.width as i32 - (23.0 * scale).round() as i32).max(22);
+                let vrc = PhysicalRect::new(vx, local.y, vw as u32, local.height);
+                surface.fill_rounded_rect(vrc, 6.0 * scale, TOOLBAR_HOVER);
+                texts.push(TextRun {
+                    x: vrc.x,
+                    y: vrc.y,
+                    width: vrc.width as i32,
+                    height: vrc.height as i32,
+                    text: format!("{}", session.canvas.shape_corner_radius),
+                    style: TextStyle::UiCaption,
+                    align: TextAlign::Center,
+                    color: TOOLBAR_ICON,
+                });
+            }
+            StyleWidget::TextBold => {
+                let active = session.canvas.text_bold;
+                if active {
+                    surface.fill_rounded_rect(local, 6.0 * scale, TOOLBAR_ACTIVE);
+                }
+                texts.push(TextRun {
+                    x: local.x,
+                    y: local.y,
+                    width: local.width as i32,
+                    height: local.height as i32,
+                    text: "B".into(),
+                    style: TextStyle::UiSemibold,
+                    align: TextAlign::Center,
+                    color: if active { ACCENT } else { TOOLBAR_ICON },
+                });
+            }
+            StyleWidget::TextItalic => {
+                let active = session.canvas.text_italic;
+                let c = if active {
+                    surface.fill_rounded_rect(local, 6.0 * scale, TOOLBAR_ACTIVE);
+                    ACCENT
+                } else {
+                    TOOLBAR_ICON
+                };
+                surface.draw_line_aa(
+                    cx - 2.5 * scale,
+                    cy - 5.5 * scale,
+                    cx + 3.5 * scale,
+                    cy - 5.5 * scale,
+                    w,
+                    c,
+                );
+                surface.draw_line_aa(
+                    cx - 3.5 * scale,
+                    cy + 5.5 * scale,
+                    cx + 2.5 * scale,
+                    cy + 5.5 * scale,
+                    w,
+                    c,
+                );
+                surface.draw_line_aa(
+                    cx + 1.0 * scale,
+                    cy - 5.5 * scale,
+                    cx - 1.0 * scale,
+                    cy + 5.5 * scale,
+                    w,
+                    c,
+                );
+            }
+            StyleWidget::TextOutline => {
+                let active = session.canvas.text_outline;
+                let c = if active {
+                    surface.fill_rounded_rect(local, 6.0 * scale, TOOLBAR_ACTIVE);
+                    ACCENT
+                } else {
+                    TOOLBAR_ICON
+                };
+                surface.draw_line_aa(
+                    cx - 5.5 * scale,
+                    cy - 5.5 * scale,
+                    cx + 5.5 * scale,
+                    cy - 5.5 * scale,
+                    w * 1.2,
+                    c,
+                );
+                surface.draw_line_aa(cx, cy - 5.5 * scale, cx, cy + 5.8 * scale, w * 1.2, c);
+                surface.draw_line_aa(
+                    cx - 2.6 * scale,
+                    cy + 5.8 * scale,
+                    cx + 2.6 * scale,
+                    cy + 5.8 * scale,
+                    w,
+                    c,
+                );
+            }
+            StyleWidget::FontSizeBtn => {
+                surface.fill_rounded_rect(local, local.height as f32 * 0.5, TOOLBAR_HOVER);
+                texts.push(TextRun {
+                    x: local.x + (4.0 * scale).round() as i32,
+                    y: local.y,
+                    width: (local.width as i32 - (22.0 * scale).round() as i32).max(20),
+                    height: local.height as i32,
+                    text: format!("{}", session.canvas.text_size),
+                    style: TextStyle::UiCaption,
+                    align: TextAlign::Center,
+                    color: TOOLBAR_ICON,
+                });
+                draw_chevron(
+                    surface,
+                    local.right() as f32 - 11.0 * scale,
+                    cy,
+                    scale,
+                    matches!(session.style_popover, StylePopover::Slider(_)),
+                );
+            }
+            StyleWidget::StepPreview => {
+                surface.fill_circle(cx, cy, 11.5 * scale, TOOLBAR_ICON);
+                texts.push(TextRun {
+                    x: local.x,
+                    y: local.y,
+                    width: local.width as i32,
+                    height: local.height as i32,
+                    text: session
+                        .canvas
+                        .step_format
+                        .format_value(session.canvas.next_step),
+                    style: TextStyle::UiCaption,
+                    align: TextAlign::Center,
+                    color: WHITE,
+                });
+            }
+            StyleWidget::StepInc => draw_chevron(surface, cx, cy, scale, true),
+            StyleWidget::StepDec => draw_chevron(surface, cx, cy, scale, false),
+            StyleWidget::StepFormatPill => {
+                surface.fill_rounded_rect(local, local.height as f32 * 0.5, TOOLBAR_HOVER);
+                texts.push(TextRun {
+                    x: local.x + (6.0 * scale).round() as i32,
+                    y: local.y,
+                    width: (local.width as i32 - (22.0 * scale).round() as i32).max(24),
+                    height: local.height as i32,
+                    text: session.canvas.step_format.preview_label().into(),
+                    style: TextStyle::UiCaption,
+                    align: TextAlign::Center,
+                    color: ACCENT,
+                });
+                draw_chevron(
+                    surface,
+                    local.right() as f32 - 10.0 * scale,
+                    cy,
+                    scale,
+                    session.style_popover == StylePopover::StepFormat,
+                );
+            }
+            StyleWidget::StepSizeBtn => {
+                let lw = (32.0 * scale).round() as i32;
+                texts.push(TextRun {
+                    x: local.x,
+                    y: local.y,
+                    width: lw,
+                    height: local.height as i32,
+                    text: "大小".into(),
+                    style: TextStyle::UiCaption,
+                    align: TextAlign::Center,
+                    color: TOOLBAR_ICON,
+                });
+                let vrc = PhysicalRect::new(
+                    local.x + lw,
+                    local.y,
+                    (local.width as i32 - lw).max(24) as u32,
+                    local.height,
+                );
+                surface.fill_rounded_rect(vrc, 6.0 * scale, TOOLBAR_HOVER);
+                texts.push(TextRun {
+                    x: vrc.x,
+                    y: vrc.y,
+                    width: vrc.width as i32,
+                    height: vrc.height as i32,
+                    text: format!("{}", session.canvas.step_size),
+                    style: TextStyle::UiCaption,
+                    align: TextAlign::Center,
+                    color: TOOLBAR_ICON,
+                });
+            }
+            StyleWidget::ModeRect => {
+                let active = match session.canvas.active_tool {
+                    Some(ToolKind::Mosaic) => session.canvas.mosaic_mode == StrokeMode::Rect,
+                    Some(ToolKind::Eraser) => session.canvas.eraser_mode == StrokeMode::Rect,
+                    _ => false,
+                };
+                let c = if active {
+                    surface.fill_rounded_rect(local, 6.0 * scale, TOOLBAR_ACTIVE);
+                    ACCENT
+                } else {
+                    TOOLBAR_ICON
+                };
+                let r = PhysicalRect::new(
+                    (cx - 6.5 * scale).round() as i32,
+                    (cy - 6.0 * scale).round() as i32,
+                    (13.0 * scale).round() as u32,
+                    (12.0 * scale).round() as u32,
+                );
+                surface.stroke_rounded_rect(r, 1.5 * scale, w, c);
+                surface.draw_line_aa(
+                    cx - 4.0 * scale,
+                    cy + 3.5 * scale,
+                    cx + 4.0 * scale,
+                    cy - 3.5 * scale,
+                    w * 0.85,
+                    c,
+                );
+            }
+            StyleWidget::ModeBrush => {
+                let active = match session.canvas.active_tool {
+                    Some(ToolKind::Mosaic) => session.canvas.mosaic_mode == StrokeMode::Brush,
+                    Some(ToolKind::Eraser) => session.canvas.eraser_mode == StrokeMode::Brush,
+                    _ => false,
+                };
+                let c = if active {
+                    surface.fill_rounded_rect(local, 6.0 * scale, TOOLBAR_ACTIVE);
+                    ACCENT
+                } else {
+                    TOOLBAR_ICON
+                };
+                surface.draw_line_aa(
+                    cx - 6.0 * scale,
+                    cy + 4.0 * scale,
+                    cx - 2.0 * scale,
+                    cy - 4.5 * scale,
+                    w,
+                    c,
+                );
+                surface.draw_line_aa(
+                    cx - 2.0 * scale,
+                    cy - 4.5 * scale,
+                    cx + 2.0 * scale,
+                    cy + 4.0 * scale,
+                    w,
+                    c,
+                );
+                surface.draw_line_aa(
+                    cx + 2.0 * scale,
+                    cy + 4.0 * scale,
+                    cx + 6.0 * scale,
+                    cy - 3.5 * scale,
+                    w,
+                    c,
+                );
+            }
+            StyleWidget::MosaicEffectPill => {
+                surface.fill_rounded_rect(local, local.height as f32 * 0.5, TOOLBAR_HOVER);
+                texts.push(TextRun {
+                    x: local.x + (8.0 * scale).round() as i32,
+                    y: local.y,
+                    width: (local.width as i32 - (24.0 * scale).round() as i32).max(28),
+                    height: local.height as i32,
+                    text: session.canvas.mosaic_effect.label().into(),
+                    style: TextStyle::UiCaption,
+                    align: TextAlign::Center,
+                    color: TOOLBAR_ICON,
+                });
+                draw_chevron(
+                    surface,
+                    local.right() as f32 - 11.0 * scale,
+                    cy,
+                    scale,
+                    session.style_popover == StylePopover::MosaicEffect,
+                );
+            }
+            StyleWidget::InlineMosaicSlider => {
+                draw_slider_track(surface, local, scale, 4, 48, session.canvas.mosaic_strength);
+            }
+            StyleWidget::ClearAllBtn => {
+                texts.push(TextRun {
+                    x: local.x,
+                    y: local.y,
+                    width: local.width as i32,
+                    height: local.height as i32,
+                    text: "全部清除".into(),
+                    style: TextStyle::UiCaption,
+                    align: TextAlign::Center,
+                    color: DANGER,
+                });
+            }
+            StyleWidget::ActiveSwatch => {
+                let pad = (3.0 * scale).round() as i32;
+                let inner = PhysicalRect::new(
+                    local.x + pad,
+                    local.y + pad,
+                    (local.width as i32 - pad * 2).max(4) as u32,
+                    (local.height as i32 - pad * 2).max(4) as u32,
+                );
+                surface.stroke_rainbow_rounded_rect(
+                    local,
+                    swatch_r + 1.5 * scale,
+                    (2.0 * scale).max(1.8),
+                );
+                surface.fill_rounded_rect(
+                    inner,
+                    (swatch_r - 1.5 * scale).max(2.0),
+                    session.canvas.color,
+                );
+                if session.canvas.color == WHITE {
+                    surface.stroke_rounded_rect(
+                        inner,
+                        (swatch_r - 1.5 * scale).max(2.0),
+                        1.0,
+                        TOOLBAR_BORDER,
+                    );
+                }
+            }
+            StyleWidget::ColorSwatch(i) => {
+                let color = COLOR_PALETTE[i];
+                surface.fill_rounded_rect(local, swatch_r, color);
+                if color == WHITE {
+                    surface.stroke_rounded_rect(local, swatch_r, 1.0, TOOLBAR_BORDER);
+                }
+                if session.canvas.color == color {
+                    surface.stroke_rounded_rect(local, swatch_r, (1.8 * scale).max(1.5), ACCENT);
+                }
+            }
+        }
+    }
+
+    draw_style_popup(surface, session, mb, scale, texts);
+}
+
+fn draw_chevron(surface: &mut Surface<'_>, cx: f32, cy: f32, scale: f32, up: bool) {
+    let dir = if up { -1.0 } else { 1.0 };
+    let w = (1.5 * scale).max(1.3);
+    surface.draw_line_aa(
+        cx - 3.0 * scale,
+        cy - 1.4 * scale * dir,
+        cx,
+        cy + 1.6 * scale * dir,
+        w,
+        TEXT_HINT,
+    );
+    surface.draw_line_aa(
+        cx,
+        cy + 1.6 * scale * dir,
+        cx + 3.0 * scale,
+        cy - 1.4 * scale * dir,
+        w,
+        TEXT_HINT,
+    );
+}
+
+fn draw_slider_track(
+    surface: &mut Surface<'_>,
+    rect: PhysicalRect,
+    scale: f32,
+    min: u32,
+    max: u32,
+    value: u32,
+) {
+    let track_h = (12.0 * scale).round() as i32;
+    let ty = rect.y + (rect.height as i32 - track_h) / 2;
+    let tw = rect.width as i32;
+    let bg = PhysicalRect::new(rect.x, ty, tw as u32, track_h as u32);
+    surface.fill_rounded_rect(bg, track_h as f32 * 0.5, TOOLBAR_HOVER);
+
+    let frac = (value.clamp(min, max) - min) as f32 / (max - min).max(1) as f32;
+    let fill_w = ((tw as f32 * frac).round() as i32).max(track_h);
+    let fill = PhysicalRect::new(rect.x, ty, fill_w as u32, track_h as u32);
+    surface.fill_rounded_rect(fill, track_h as f32 * 0.5, ACCENT);
+
+    let knob_r = (track_h as f32 * 0.5 - 1.5 * scale).max(3.5);
+    let knob_cx = rect.x as f32 + fill_w as f32 - track_h as f32 * 0.5;
+    let knob_cy = ty as f32 + track_h as f32 * 0.5;
+    surface.fill_circle(knob_cx, knob_cy, knob_r, WHITE);
+}
+
+fn draw_line_style_preview(
+    surface: &mut Surface<'_>,
+    x0: f32,
+    x1: f32,
+    y: f32,
+    style: LineStyle,
+    w: f32,
+    c: Rgba,
+) {
+    let pattern = style.pattern();
+    if pattern.is_empty() {
+        surface.draw_line_aa(x0, y, x1, y, w, c);
+        return;
+    }
+    let unit = (w * 1.4).max(2.2);
+    let mut x = x0;
+    let mut idx = 0usize;
+    while x < x1 {
+        let seg = (pattern[idx % pattern.len()] * unit).min(x1 - x);
+        if idx.is_multiple_of(2) && seg > 0.4 {
+            surface.draw_line_aa(x, y, x + seg, y, w, c);
+        }
+        x += seg;
+        idx += 1;
+    }
+}
+
+fn draw_arrow_style_preview(
+    surface: &mut Surface<'_>,
+    x0: f32,
+    x1: f32,
+    y: f32,
+    style: ArrowStyle,
+    w: f32,
+    c: Rgba,
+) {
+    let head = 5.0 * (w / 1.6);
+    let wing = 3.2 * (w / 1.6);
+    match style {
+        ArrowStyle::Tapered => {
+            let mid = (x0 + x1) * 0.5;
+            surface.draw_line_aa(x0, y, mid, y, w * 0.6, c);
+            surface.draw_line_aa(mid, y, x1 - 2.0, y, w * 1.3, c);
+            surface.draw_line_aa(x1, y, x1 - head, y - wing, w, c);
+            surface.draw_line_aa(x1, y, x1 - head, y + wing, w, c);
+            surface.draw_line_aa(x1 - head, y - wing, x1 - head, y + wing, w, c);
+        }
+        ArrowStyle::OpenSingle => {
+            surface.draw_line_aa(x0, y, x1, y, w, c);
+            surface.draw_line_aa(x1, y, x1 - head, y - wing, w, c);
+            surface.draw_line_aa(x1, y, x1 - head, y + wing, w, c);
+        }
+        ArrowStyle::OpenDouble => {
+            surface.draw_line_aa(x0, y, x1, y, w, c);
+            surface.draw_line_aa(x1, y, x1 - head, y - wing, w, c);
+            surface.draw_line_aa(x1, y, x1 - head, y + wing, w, c);
+            surface.draw_line_aa(x0, y, x0 + head, y - wing, w, c);
+            surface.draw_line_aa(x0, y, x0 + head, y + wing, w, c);
+        }
+        ArrowStyle::FilledSingle => {
+            surface.draw_line_aa(x0, y, x1, y, w, c);
+            surface.draw_line_aa(x1, y, x1 - head, y - wing, w * 1.15, c);
+            surface.draw_line_aa(x1, y, x1 - head, y + wing, w * 1.15, c);
+            surface.draw_line_aa(x1 - head, y - wing, x1 - head, y + wing, w * 1.15, c);
+        }
+        ArrowStyle::FilledDouble => {
+            surface.draw_line_aa(x0, y, x1, y, w, c);
+            surface.draw_line_aa(x1, y, x1 - head, y - wing, w * 1.15, c);
+            surface.draw_line_aa(x1, y, x1 - head, y + wing, w * 1.15, c);
+            surface.draw_line_aa(x1 - head, y - wing, x1 - head, y + wing, w * 1.15, c);
+            surface.draw_line_aa(x0, y, x0 + head, y - wing, w * 1.15, c);
+            surface.draw_line_aa(x0, y, x0 + head, y + wing, w * 1.15, c);
+            surface.draw_line_aa(x0 + head, y - wing, x0 + head, y + wing, w * 1.15, c);
+        }
+        ArrowStyle::Dimension => {
+            surface.draw_line_aa(x0, y, x1, y, w, c);
+            surface.draw_line_aa(x0, y - wing, x0, y + wing, w, c);
+            surface.draw_line_aa(x1, y - wing, x1, y + wing, w, c);
+        }
+        ArrowStyle::DimensionArrow => {
+            surface.draw_line_aa(x0, y, x1, y, w, c);
+            surface.draw_line_aa(x0, y - wing, x0, y + wing, w, c);
+            surface.draw_line_aa(x1, y - wing, x1, y + wing, w, c);
+            surface.draw_line_aa(x1 - 1.5, y, x1 - head, y - wing * 0.85, w, c);
+            surface.draw_line_aa(x1 - 1.5, y, x1 - head, y + wing * 0.85, w, c);
+            surface.draw_line_aa(x0 + 1.5, y, x0 + head, y - wing * 0.85, w, c);
+            surface.draw_line_aa(x0 + 1.5, y, x0 + head, y + wing * 0.85, w, c);
+        }
+    }
+}
+
+fn draw_style_popup(
+    surface: &mut Surface<'_>,
+    session: &CaptureSession,
+    mb: PhysicalRect,
+    scale: f32,
+    texts: &mut Vec<TextRun>,
+) {
+    let Some(pop) = session.popup_layout() else {
+        return;
+    };
+    let radius = 10.0 * scale;
+
+    match pop {
+        PopupLayout::LineStyles { rect, items } => {
+            let local_pop =
+                PhysicalRect::new(rect.x - mb.x, rect.y - mb.y, rect.width, rect.height);
+            surface.draw_soft_shadow(local_pop, radius, (3.0 * scale).round() as i32);
+            surface.fill_rounded_rect(local_pop, radius, TOOLBAR_BG);
+            surface.stroke_rounded_rect(local_pop, radius, 1.0, TOOLBAR_BORDER);
+            for (style, gr) in items {
+                let lr = PhysicalRect::new(gr.x - mb.x, gr.y - mb.y, gr.width, gr.height);
+                let sel = session.canvas.line_style == style;
+                let lc = if sel {
+                    surface.fill_rounded_rect(lr, 6.0 * scale, ACCENT);
+                    WHITE
+                } else {
+                    TOOLBAR_ICON
+                };
+                draw_line_style_preview(
+                    surface,
+                    lr.x as f32 + 12.0 * scale,
+                    lr.right() as f32 - 12.0 * scale,
+                    lr.y as f32 + lr.height as f32 * 0.5,
+                    style,
+                    (1.8 * scale).max(1.6),
+                    lc,
+                );
+            }
+        }
+        PopupLayout::ArrowStyles { rect, items } => {
+            let local_pop =
+                PhysicalRect::new(rect.x - mb.x, rect.y - mb.y, rect.width, rect.height);
+            surface.draw_soft_shadow(local_pop, radius, (3.0 * scale).round() as i32);
+            surface.fill_rounded_rect(local_pop, radius, TOOLBAR_BG);
+            surface.stroke_rounded_rect(local_pop, radius, 1.0, TOOLBAR_BORDER);
+            for (style, gr) in items {
+                let lr = PhysicalRect::new(gr.x - mb.x, gr.y - mb.y, gr.width, gr.height);
+                let sel = session.canvas.arrow_style == style;
+                let lc = if sel {
+                    surface.fill_rounded_rect(lr, 6.0 * scale, ACCENT);
+                    WHITE
+                } else {
+                    TOOLBAR_ICON
+                };
+                draw_arrow_style_preview(
+                    surface,
+                    lr.x as f32 + 14.0 * scale,
+                    lr.right() as f32 - 14.0 * scale,
+                    lr.y as f32 + lr.height as f32 * 0.5,
+                    style,
+                    (1.7 * scale).max(1.5),
+                    lc,
+                );
+            }
+        }
+        PopupLayout::StepFormats { rect, items } => {
+            let local_pop =
+                PhysicalRect::new(rect.x - mb.x, rect.y - mb.y, rect.width, rect.height);
+            surface.draw_soft_shadow(local_pop, radius, (3.0 * scale).round() as i32);
+            surface.fill_rounded_rect(local_pop, radius, TOOLBAR_BG);
+            surface.stroke_rounded_rect(local_pop, radius, 1.0, TOOLBAR_BORDER);
+            for (fmt, gr) in items {
+                let lr = PhysicalRect::new(gr.x - mb.x, gr.y - mb.y, gr.width, gr.height);
+                let sel = session.canvas.step_format == fmt;
+                let tc = if sel {
+                    surface.fill_rounded_rect(lr, 6.0 * scale, ACCENT);
+                    WHITE
+                } else {
+                    TOOLBAR_ICON
+                };
+                texts.push(TextRun {
+                    x: lr.x + (10.0 * scale).round() as i32,
+                    y: lr.y,
+                    width: lr.width as i32 - (10.0 * scale).round() as i32,
+                    height: lr.height as i32,
+                    text: fmt.preview_label().into(),
+                    style: TextStyle::UiCaption,
+                    align: TextAlign::Left,
+                    color: tc,
+                });
+            }
+        }
+        PopupLayout::MosaicEffects { rect, items } => {
+            let local_pop =
+                PhysicalRect::new(rect.x - mb.x, rect.y - mb.y, rect.width, rect.height);
+            surface.draw_soft_shadow(local_pop, radius, (3.0 * scale).round() as i32);
+            surface.fill_rounded_rect(local_pop, radius, TOOLBAR_BG);
+            surface.stroke_rounded_rect(local_pop, radius, 1.0, TOOLBAR_BORDER);
+            for (ef, gr) in items {
+                let lr = PhysicalRect::new(gr.x - mb.x, gr.y - mb.y, gr.width, gr.height);
+                let sel = session.canvas.mosaic_effect == ef;
+                let tc = if sel {
+                    surface.fill_rounded_rect(lr, 6.0 * scale, ACCENT);
+                    WHITE
+                } else {
+                    TOOLBAR_ICON
+                };
+                texts.push(TextRun {
+                    x: lr.x + (10.0 * scale).round() as i32,
+                    y: lr.y,
+                    width: lr.width as i32 - (10.0 * scale).round() as i32,
+                    height: lr.height as i32,
+                    text: ef.label().into(),
+                    style: TextStyle::UiCaption,
+                    align: TextAlign::Left,
+                    color: tc,
+                });
+            }
+        }
+        PopupLayout::Slider {
+            rect,
+            label_rect,
+            track_rect,
+            value_rect,
+            hint_rect,
+            title,
+            min,
+            max,
+            value,
+            ..
+        } => {
+            let local_pop =
+                PhysicalRect::new(rect.x - mb.x, rect.y - mb.y, rect.width, rect.height);
+            surface.draw_soft_shadow(local_pop, radius, (3.0 * scale).round() as i32);
+            surface.fill_rounded_rect(local_pop, radius, TOOLBAR_BG);
+            surface.stroke_rounded_rect(local_pop, radius, 1.0, TOOLBAR_BORDER);
+
+            texts.push(TextRun {
+                x: label_rect.x - mb.x,
+                y: label_rect.y - mb.y,
+                width: label_rect.width as i32,
+                height: label_rect.height as i32,
+                text: title.into(),
+                style: TextStyle::UiCaption,
+                align: TextAlign::Left,
+                color: TOOLBAR_ICON,
+            });
+
+            let local_track = PhysicalRect::new(
+                track_rect.x - mb.x,
+                track_rect.y - mb.y,
+                track_rect.width,
+                track_rect.height,
+            );
+            draw_slider_track(surface, local_track, scale, min, max, value);
+
+            texts.push(TextRun {
+                x: value_rect.x - mb.x,
+                y: value_rect.y - mb.y,
+                width: value_rect.width as i32,
+                height: value_rect.height as i32,
+                text: format!("{value}"),
+                style: TextStyle::UiCaption,
+                align: TextAlign::Center,
+                color: TOOLBAR_ICON,
+            });
+            texts.push(TextRun {
+                x: hint_rect.x - mb.x,
+                y: hint_rect.y - mb.y,
+                width: hint_rect.width as i32,
+                height: hint_rect.height as i32,
+                text: "也可以用滚轮调整。".into(),
+                style: TextStyle::UiCaption,
+                align: TextAlign::Left,
+                color: TEXT_HINT,
+            });
+        }
+    }
+}
+
 fn draw_toolbar_icon(
     surface: &mut Surface<'_>,
     action: ToolbarAction,
@@ -489,23 +1396,36 @@ fn draw_toolbar_icon(
 ) {
     let w = (1.7 * s).max(1.4);
     match action {
-        ToolbarAction::Tool(ToolKind::Rect) => {
+        ToolbarAction::Tool(ToolKind::Shape) => {
             let r = PhysicalRect::new(
-                (cx - 6.2 * s).round() as i32,
-                (cy - 5.2 * s).round() as i32,
-                (12.4 * s).round() as u32,
-                (10.4 * s).round() as u32,
+                (cx - 6.0 * s).round() as i32,
+                (cy - 6.0 * s).round() as i32,
+                (12.0 * s).round() as u32,
+                (12.0 * s).round() as u32,
             );
-            surface.stroke_rounded_rect(r, 1.5 * s, w, c);
+            surface.stroke_rounded_rect(r, 1.8 * s, w, c);
         }
-        ToolbarAction::Tool(ToolKind::Ellipse) => {
-            surface.stroke_circle(cx, cy, 6.0 * s, w, c);
+        ToolbarAction::Tool(ToolKind::Text) => {
+            surface.draw_line_aa(cx - 5.2 * s, cy - 5.6 * s, cx + 5.2 * s, cy - 5.6 * s, w, c);
+            surface.draw_line_aa(cx, cy - 5.6 * s, cx, cy + 5.8 * s, w, c);
+            surface.draw_line_aa(cx - 2.2 * s, cy + 5.8 * s, cx + 2.2 * s, cy + 5.8 * s, w, c);
         }
         ToolbarAction::Tool(ToolKind::Pen) => {
-            surface.draw_line_aa(cx - 5.2 * s, cy + 5.2 * s, cx + 4.5 * s, cy - 4.5 * s, w, c);
-            surface.draw_line_aa(cx + 2.2 * s, cy - 6.0 * s, cx + 6.0 * s, cy - 2.2 * s, w, c);
-            surface.draw_line_aa(cx - 6.0 * s, cy + 6.0 * s, cx - 2.5 * s, cy + 5.2 * s, w, c);
-            surface.draw_line_aa(cx - 6.0 * s, cy + 6.0 * s, cx - 5.2 * s, cy + 2.5 * s, w, c);
+            // 45° 空心铅笔轮廓：双平行笔身、右上笔帽分隔线与左下三角笔尖。
+            let tip = (cx - 6.0 * s, cy + 6.0 * s);
+            let p_ul = (cx - 4.4 * s, cy + 1.4 * s);
+            let p_lr = (cx - 1.4 * s, cy + 4.4 * s);
+            let t_ul = (cx + 2.4 * s, cy - 5.4 * s);
+            let t_lr = (cx + 5.4 * s, cy - 2.4 * s);
+            let c_ul = (cx + 0.6 * s, cy - 3.6 * s);
+            let c_lr = (cx + 3.6 * s, cy - 0.6 * s);
+
+            surface.draw_line_aa(p_ul.0, p_ul.1, t_ul.0, t_ul.1, w, c);
+            surface.draw_line_aa(p_lr.0, p_lr.1, t_lr.0, t_lr.1, w, c);
+            surface.draw_line_aa(t_ul.0, t_ul.1, t_lr.0, t_lr.1, w, c);
+            surface.draw_line_aa(c_ul.0, c_ul.1, c_lr.0, c_lr.1, w, c);
+            surface.draw_line_aa(p_ul.0, p_ul.1, tip.0, tip.1, w, c);
+            surface.draw_line_aa(p_lr.0, p_lr.1, tip.0, tip.1, w, c);
         }
         ToolbarAction::Tool(ToolKind::Arrow) => {
             surface.draw_line_aa(cx - 5.5 * s, cy + 5.5 * s, cx + 5.5 * s, cy - 5.5 * s, w, c);
@@ -537,12 +1457,30 @@ fn draw_toolbar_icon(
             surface.draw_line_aa(cx - 5.5 * s, cy + 5.8 * s, cx + 5.5 * s, cy + 5.8 * s, w, c);
         }
         ToolbarAction::Undo => {
-            surface.draw_line_aa(cx - 5.5 * s, cy - 1.5 * s, cx + 2.5 * s, cy - 1.5 * s, w, c);
-            surface.draw_line_aa(cx - 5.5 * s, cy - 1.5 * s, cx - 2.0 * s, cy - 5.0 * s, w, c);
-            surface.draw_line_aa(cx - 5.5 * s, cy - 1.5 * s, cx - 2.0 * s, cy + 2.0 * s, w, c);
-            surface.draw_line_aa(cx + 2.5 * s, cy - 1.5 * s, cx + 5.0 * s, cy + 1.0 * s, w, c);
-            surface.draw_line_aa(cx + 5.0 * s, cy + 1.0 * s, cx + 5.0 * s, cy + 4.5 * s, w, c);
-            surface.draw_line_aa(cx + 5.0 * s, cy + 4.5 * s, cx - 1.0 * s, cy + 4.5 * s, w, c);
+            // 平滑圆弧回旋撤销图标：左侧水平引入 + 右侧 180° 抗锯齿半圆弧 + 左上箭头。
+            let tip_x = cx - 5.4 * s;
+            let tip_y = cy - 2.0 * s;
+            let arc_cx = cx + 1.4 * s;
+            let arc_cy = cy + 1.6 * s;
+            let arc_r = 3.6 * s;
+
+            surface.draw_line_aa(tip_x, tip_y, arc_cx, tip_y, w, c);
+            surface.draw_line_aa(tip_x, tip_y, tip_x + 3.0 * s, tip_y - 2.8 * s, w, c);
+            surface.draw_line_aa(tip_x, tip_y, tip_x + 3.0 * s, tip_y + 2.8 * s, w, c);
+
+            let steps = 12;
+            let mut prev_x = arc_cx;
+            let mut prev_y = arc_cy - arc_r;
+            for i in 1..=steps {
+                let angle =
+                    -std::f32::consts::FRAC_PI_2 + std::f32::consts::PI * (i as f32 / steps as f32);
+                let nx = arc_cx + angle.cos() * arc_r;
+                let ny = arc_cy + angle.sin() * arc_r;
+                surface.draw_line_aa(prev_x, prev_y, nx, ny, w, c);
+                prev_x = nx;
+                prev_y = ny;
+            }
+            surface.draw_line_aa(arc_cx, arc_cy + arc_r, cx - 3.6 * s, arc_cy + arc_r, w, c);
         }
         ToolbarAction::Pin => {
             surface.draw_line_aa(cx - 1.5 * s, cy - 6.0 * s, cx + 6.0 * s, cy + 1.5 * s, w, c);
