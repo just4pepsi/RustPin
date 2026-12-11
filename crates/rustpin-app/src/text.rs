@@ -11,6 +11,7 @@ use windows::Win32::Graphics::Gdi::{
 #[derive(Debug, Clone, Copy)]
 pub enum TextStyle {
     UiSemibold,
+    UiValue,
     UiCaption,
     MonoSemibold,
     MonoRegular,
@@ -36,6 +37,7 @@ pub struct TextRun {
 
 pub struct FontSet {
     ui_semibold: HFONT,
+    ui_value: HFONT,
     ui_caption: HFONT,
     mono_semibold: HFONT,
     mono_regular: HFONT,
@@ -47,6 +49,11 @@ impl FontSet {
             ui_semibold: create_font(
                 "Segoe UI",
                 (13.0 * scale).round() as i32,
+                FW_SEMIBOLD.0 as i32,
+            ),
+            ui_value: create_font(
+                "Segoe UI",
+                (15.5 * scale).round() as i32,
                 FW_SEMIBOLD.0 as i32,
             ),
             ui_caption: create_font(
@@ -76,6 +83,7 @@ impl FontSet {
             for run in runs {
                 let font = match run.style {
                     TextStyle::UiSemibold => self.ui_semibold,
+                    TextStyle::UiValue => self.ui_value,
                     TextStyle::UiCaption => self.ui_caption,
                     TextStyle::MonoSemibold => self.mono_semibold,
                     TextStyle::MonoRegular => self.mono_regular,
@@ -116,6 +124,7 @@ impl Drop for FontSet {
     fn drop(&mut self) {
         unsafe {
             let _ = DeleteObject(self.ui_semibold);
+            let _ = DeleteObject(self.ui_value);
             let _ = DeleteObject(self.ui_caption);
             let _ = DeleteObject(self.mono_semibold);
             let _ = DeleteObject(self.mono_regular);

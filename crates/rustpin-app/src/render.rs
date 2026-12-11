@@ -2,7 +2,8 @@ use rustpin_core::{CapturedFrame, MonitorInfo, PhysicalPoint, PhysicalRect, Rgba
 
 use crate::canvas::{ArrowStyle, LineStyle, ShapeKind, StrokeMode, ToolKind, COLOR_PALETTE};
 use crate::session::{
-    CaptureSession, PopupLayout, ResizeHandle, StylePopover, StyleWidget, ToolbarAction,
+    CaptureSession, PopupLayout, ResizeHandle, SliderTarget, StylePopover, StyleWidget,
+    ToolbarAction,
 };
 use crate::text::{TextAlign, TextRun, TextStyle};
 
@@ -507,28 +508,69 @@ fn draw_toolbar(
     }
 
     if let Some((action, btn_local)) = hovered_btn {
-        let tip = action.tooltip();
-        let tip_w = ((tip.chars().count() as f32 * 8.5 + 18.0) * scale).round() as i32;
-        let tip_h = (24.0 * scale).round() as i32;
+        let (label, keys) = action.tooltip_parts();
+        let pad_x = (10.0 * scale).round() as i32;
+        let gap = (5.0 * scale).round() as i32;
+        let tip_h = (30.0 * scale).round() as i32;
+        let key_h = (20.0 * scale).round() as i32;
+        let label_w = ((label.chars().count() as f32 * 13.5 + 4.0) * scale).round() as i32;
+
+        let mut key_widths = [0i32; 3];
+        let mut keys_total_w = 0i32;
+        for (i, key) in keys.iter().take(3).enumerate() {
+            let kw = (((key.chars().count() as f32 * 7.2 + 12.0).max(20.0)) * scale).round() as i32;
+            key_widths[i] = kw;
+            keys_total_w += gap + kw;
+        }
+
+        let tip_w = pad_x * 2 + label_w + keys_total_w;
         let tip_x = (btn_local.x + btn_local.width as i32 / 2 - tip_w / 2)
             .clamp(8, (mb.width as i32 - tip_w - 8).max(8));
-        let tip_y = if bar_local.bottom() + 6 + tip_h < mb.height as i32 {
-            bar_local.bottom() + 6
+        let tip_gap = (8.0 * scale).round() as i32;
+        let tip_y = if bar_local.y - tip_gap - tip_h >= 4 {
+            bar_local.y - tip_gap - tip_h
         } else {
-            (bar_local.y - 6 - tip_h).max(4)
+            (bar_local.bottom() + tip_gap).min((mb.height as i32 - tip_h - 4).max(4))
         };
+
         let tip_rect = PhysicalRect::new(tip_x, tip_y, tip_w as u32, tip_h as u32);
-        surface.fill_rounded_rect(tip_rect, 5.0 * scale, GLASS_BG);
+        let tip_radius = 9.0 * scale;
+        surface.draw_soft_shadow(tip_rect, tip_radius, (2.5 * scale).round() as i32);
+        surface.fill_rounded_rect(tip_rect, tip_radius, TOOLBAR_BG);
+        surface.stroke_rounded_rect(tip_rect, tip_radius, 1.0, TOOLBAR_BORDER);
+
+        let mut cx = tip_x + pad_x;
         texts.push(TextRun {
-            x: tip_x,
+            x: cx,
             y: tip_y,
-            width: tip_w,
+            width: label_w,
             height: tip_h,
-            text: tip.into(),
-            style: TextStyle::UiCaption,
+            text: label.into(),
+            style: TextStyle::UiSemibold,
             align: TextAlign::Center,
-            color: TEXT_PRIMARY,
+            color: TOOLBAR_ICON,
         });
+        cx += label_w;
+
+        let key_bg = Rgba::new(0xE2, 0xE4, 0xE9, 0xFF);
+        let key_y = tip_y + (tip_h - key_h) / 2;
+        for (i, key) in keys.iter().take(3).enumerate() {
+            cx += gap;
+            let kw = key_widths[i];
+            let krc = PhysicalRect::new(cx, key_y, kw as u32, key_h as u32);
+            surface.fill_rounded_rect(krc, 5.0 * scale, key_bg);
+            texts.push(TextRun {
+                x: krc.x,
+                y: krc.y,
+                width: kw,
+                height: key_h,
+                text: (*key).into(),
+                style: TextStyle::UiCaption,
+                align: TextAlign::Center,
+                color: TOOLBAR_ICON,
+            });
+            cx += kw;
+        }
     }
 }
 
@@ -576,6 +618,7 @@ fn draw_style_bar(
         );
         let cx = local.x as f32 + local.width as f32 * 0.5;
         let cy = local.y as f32 + local.height as f32 * 0.5;
+        let is_hovered = session.hovered_style == Some(item.widget);
 
         match item.widget {
             StyleWidget::ShapeRect => {
@@ -584,6 +627,9 @@ fn draw_style_bar(
                     surface.fill_rounded_rect(local, 6.0 * scale, TOOLBAR_ACTIVE);
                     ACCENT
                 } else {
+                    if is_hovered {
+                        surface.fill_rounded_rect(local, 6.0 * scale, TOOLBAR_HOVER);
+                    }
                     TOOLBAR_ICON
                 };
                 let r = PhysicalRect::new(
@@ -600,6 +646,9 @@ fn draw_style_bar(
                     surface.fill_rounded_rect(local, 6.0 * scale, TOOLBAR_ACTIVE);
                     ACCENT
                 } else {
+                    if is_hovered {
+                        surface.fill_rounded_rect(local, 6.0 * scale, TOOLBAR_HOVER);
+                    }
                     TOOLBAR_ICON
                 };
                 surface.stroke_circle(cx, cy, 6.6 * scale, w, c);
@@ -711,13 +760,13 @@ fn draw_style_bar(
                     TOOLBAR_ICON,
                 );
                 let vx = local.x + (23.0 * scale).round() as i32;
-                let vw = (local.width as i32 - (23.0 * scale).round() as i32).max(22);
+                let vw = (local.width as i32 - (23.0 * scale).round() as i32).max(26);
                 let vrc = PhysicalRect::new(vx, local.y, vw as u32, local.height);
-                let active = matches!(session.style_popover, StylePopover::Slider(_));
+                let active = session.style_popover == StylePopover::Slider(SliderTarget::MainSize);
                 surface.fill_rounded_rect(
                     vrc,
                     6.0 * scale,
-                    if active {
+                    if active || is_hovered {
                         TOOLBAR_ACTIVE
                     } else {
                         TOOLBAR_HOVER
@@ -729,9 +778,9 @@ fn draw_style_bar(
                     width: vrc.width as i32,
                     height: vrc.height as i32,
                     text: format!("{}", session.canvas.current_size_value()),
-                    style: TextStyle::UiCaption,
+                    style: TextStyle::UiValue,
                     align: TextAlign::Center,
-                    color: TOOLBAR_ICON,
+                    color: if active { ACCENT } else { TOOLBAR_ICON },
                 });
             }
             StyleWidget::CornerRadiusBtn => {
@@ -749,18 +798,28 @@ fn draw_style_bar(
                     TOOLBAR_ICON,
                 );
                 let vx = local.x + (23.0 * scale).round() as i32;
-                let vw = (local.width as i32 - (23.0 * scale).round() as i32).max(22);
+                let vw = (local.width as i32 - (23.0 * scale).round() as i32).max(26);
                 let vrc = PhysicalRect::new(vx, local.y, vw as u32, local.height);
-                surface.fill_rounded_rect(vrc, 6.0 * scale, TOOLBAR_HOVER);
+                let active =
+                    session.style_popover == StylePopover::Slider(SliderTarget::CornerRadius);
+                surface.fill_rounded_rect(
+                    vrc,
+                    6.0 * scale,
+                    if active || is_hovered {
+                        TOOLBAR_ACTIVE
+                    } else {
+                        TOOLBAR_HOVER
+                    },
+                );
                 texts.push(TextRun {
                     x: vrc.x,
                     y: vrc.y,
                     width: vrc.width as i32,
                     height: vrc.height as i32,
                     text: format!("{}", session.canvas.shape_corner_radius),
-                    style: TextStyle::UiCaption,
+                    style: TextStyle::UiValue,
                     align: TextAlign::Center,
-                    color: TOOLBAR_ICON,
+                    color: if active { ACCENT } else { TOOLBAR_ICON },
                 });
             }
             StyleWidget::TextBold => {
@@ -839,27 +898,36 @@ fn draw_style_bar(
                 );
             }
             StyleWidget::FontSizeBtn => {
-                surface.fill_rounded_rect(local, local.height as f32 * 0.5, TOOLBAR_HOVER);
+                let active = session.style_popover == StylePopover::Slider(SliderTarget::MainSize);
+                surface.fill_rounded_rect(
+                    local,
+                    local.height as f32 * 0.5,
+                    if active || is_hovered {
+                        TOOLBAR_ACTIVE
+                    } else {
+                        TOOLBAR_HOVER
+                    },
+                );
                 texts.push(TextRun {
                     x: local.x + (4.0 * scale).round() as i32,
                     y: local.y,
-                    width: (local.width as i32 - (22.0 * scale).round() as i32).max(20),
+                    width: (local.width as i32 - (22.0 * scale).round() as i32).max(24),
                     height: local.height as i32,
                     text: format!("{}", session.canvas.text_size),
-                    style: TextStyle::UiCaption,
+                    style: TextStyle::UiValue,
                     align: TextAlign::Center,
-                    color: TOOLBAR_ICON,
+                    color: if active { ACCENT } else { TOOLBAR_ICON },
                 });
                 draw_chevron(
                     surface,
                     local.right() as f32 - 11.0 * scale,
                     cy,
                     scale,
-                    matches!(session.style_popover, StylePopover::Slider(_)),
+                    active,
                 );
             }
             StyleWidget::StepPreview => {
-                surface.fill_circle(cx, cy, 11.5 * scale, TOOLBAR_ICON);
+                surface.fill_circle(cx, cy, 12.0 * scale, TOOLBAR_ICON);
                 texts.push(TextRun {
                     x: local.x,
                     y: local.y,
@@ -869,22 +937,41 @@ fn draw_style_bar(
                         .canvas
                         .step_format
                         .format_value(session.canvas.next_step),
-                    style: TextStyle::UiCaption,
+                    style: TextStyle::UiValue,
                     align: TextAlign::Center,
                     color: WHITE,
                 });
             }
-            StyleWidget::StepInc => draw_chevron(surface, cx, cy, scale, true),
-            StyleWidget::StepDec => draw_chevron(surface, cx, cy, scale, false),
+            StyleWidget::StepInc => {
+                if is_hovered {
+                    surface.fill_rounded_rect(local, 5.0 * scale, TOOLBAR_HOVER);
+                }
+                draw_chevron(surface, cx, cy, scale, true);
+            }
+            StyleWidget::StepDec => {
+                if is_hovered {
+                    surface.fill_rounded_rect(local, 5.0 * scale, TOOLBAR_HOVER);
+                }
+                draw_chevron(surface, cx, cy, scale, false);
+            }
             StyleWidget::StepFormatPill => {
-                surface.fill_rounded_rect(local, local.height as f32 * 0.5, TOOLBAR_HOVER);
+                let open = session.style_popover == StylePopover::StepFormat;
+                surface.fill_rounded_rect(
+                    local,
+                    local.height as f32 * 0.5,
+                    if open || is_hovered {
+                        TOOLBAR_ACTIVE
+                    } else {
+                        TOOLBAR_HOVER
+                    },
+                );
                 texts.push(TextRun {
                     x: local.x + (6.0 * scale).round() as i32,
                     y: local.y,
-                    width: (local.width as i32 - (22.0 * scale).round() as i32).max(24),
+                    width: (local.width as i32 - (22.0 * scale).round() as i32).max(28),
                     height: local.height as i32,
                     text: session.canvas.step_format.preview_label().into(),
-                    style: TextStyle::UiCaption,
+                    style: TextStyle::UiValue,
                     align: TextAlign::Center,
                     color: ACCENT,
                 });
@@ -893,37 +980,58 @@ fn draw_style_bar(
                     local.right() as f32 - 10.0 * scale,
                     cy,
                     scale,
-                    session.style_popover == StylePopover::StepFormat,
+                    open,
                 );
             }
             StyleWidget::StepSizeBtn => {
-                let lw = (32.0 * scale).round() as i32;
-                texts.push(TextRun {
-                    x: local.x,
-                    y: local.y,
-                    width: lw,
-                    height: local.height as i32,
-                    text: "大小".into(),
-                    style: TextStyle::UiCaption,
-                    align: TextAlign::Center,
-                    color: TOOLBAR_ICON,
-                });
-                let vrc = PhysicalRect::new(
-                    local.x + lw,
-                    local.y,
-                    (local.width as i32 - lw).max(24) as u32,
-                    local.height,
+                let icx = local.x as f32 + 11.0 * scale;
+                let half_w = 6.8 * scale;
+                surface.draw_line_aa(
+                    icx - half_w,
+                    cy - 5.0 * scale,
+                    icx + half_w,
+                    cy - 5.0 * scale,
+                    (1.4 * scale).max(1.2),
+                    TOOLBAR_ICON,
                 );
-                surface.fill_rounded_rect(vrc, 6.0 * scale, TOOLBAR_HOVER);
+                surface.draw_line_aa(
+                    icx - half_w,
+                    cy,
+                    icx + half_w,
+                    cy,
+                    (2.3 * scale).max(2.0),
+                    TOOLBAR_ICON,
+                );
+                surface.draw_line_aa(
+                    icx - half_w,
+                    cy + 5.4 * scale,
+                    icx + half_w,
+                    cy + 5.4 * scale,
+                    (3.4 * scale).max(2.8),
+                    TOOLBAR_ICON,
+                );
+                let vx = local.x + (23.0 * scale).round() as i32;
+                let vw = (local.width as i32 - (23.0 * scale).round() as i32).max(26);
+                let vrc = PhysicalRect::new(vx, local.y, vw as u32, local.height);
+                let active = session.style_popover == StylePopover::Slider(SliderTarget::MainSize);
+                surface.fill_rounded_rect(
+                    vrc,
+                    6.0 * scale,
+                    if active || is_hovered {
+                        TOOLBAR_ACTIVE
+                    } else {
+                        TOOLBAR_HOVER
+                    },
+                );
                 texts.push(TextRun {
                     x: vrc.x,
                     y: vrc.y,
                     width: vrc.width as i32,
                     height: vrc.height as i32,
                     text: format!("{}", session.canvas.step_size),
-                    style: TextStyle::UiCaption,
+                    style: TextStyle::UiValue,
                     align: TextAlign::Center,
-                    color: TOOLBAR_ICON,
+                    color: if active { ACCENT } else { TOOLBAR_ICON },
                 });
             }
             StyleWidget::ModeRect => {
@@ -1015,6 +1123,9 @@ fn draw_style_bar(
                 draw_slider_track(surface, local, scale, 4, 48, session.canvas.mosaic_strength);
             }
             StyleWidget::ClearAllBtn => {
+                if is_hovered {
+                    surface.fill_rounded_rect(local, 6.0 * scale, TOOLBAR_HOVER);
+                }
                 texts.push(TextRun {
                     x: local.x,
                     y: local.y,
@@ -1292,7 +1403,7 @@ fn draw_style_popup(
                     width: lr.width as i32 - (10.0 * scale).round() as i32,
                     height: lr.height as i32,
                     text: fmt.preview_label().into(),
-                    style: TextStyle::UiCaption,
+                    style: TextStyle::UiValue,
                     align: TextAlign::Left,
                     color: tc,
                 });
@@ -1368,7 +1479,7 @@ fn draw_style_popup(
                 width: value_rect.width as i32,
                 height: value_rect.height as i32,
                 text: format!("{value}"),
-                style: TextStyle::UiCaption,
+                style: TextStyle::UiValue,
                 align: TextAlign::Center,
                 color: TOOLBAR_ICON,
             });

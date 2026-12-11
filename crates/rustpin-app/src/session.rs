@@ -116,20 +116,20 @@ impl ToolbarAction {
         Self::Copy,
     ];
 
-    pub const fn tooltip(&self) -> &'static str {
+    pub const fn tooltip_parts(&self) -> (&'static str, &'static [&'static str]) {
         match self {
-            Self::Tool(ToolKind::Shape) => "形状",
-            Self::Tool(ToolKind::Pen) => "画笔",
-            Self::Tool(ToolKind::Arrow) => "箭头",
-            Self::Tool(ToolKind::Text) => "文字",
-            Self::Tool(ToolKind::Step) => "序号",
-            Self::Tool(ToolKind::Mosaic) => "马赛克/模糊",
-            Self::Tool(ToolKind::Eraser) => "橡皮擦",
-            Self::Undo => "撤销 (Ctrl+Z)",
-            Self::Pin => "贴图 (F3)",
-            Self::Save => "保存 (Ctrl+S)",
-            Self::Cancel => "取消 (Esc)",
-            Self::Copy => "复制 (Enter)",
+            Self::Tool(ToolKind::Shape) => ("形状", &[]),
+            Self::Tool(ToolKind::Pen) => ("画笔", &[]),
+            Self::Tool(ToolKind::Arrow) => ("箭头", &[]),
+            Self::Tool(ToolKind::Text) => ("文字", &[]),
+            Self::Tool(ToolKind::Step) => ("序列号", &[]),
+            Self::Tool(ToolKind::Mosaic) => ("马赛克", &[]),
+            Self::Tool(ToolKind::Eraser) => ("橡皮擦", &[]),
+            Self::Undo => ("撤销", &["Ctrl", "Z"]),
+            Self::Pin => ("贴图", &["F3"]),
+            Self::Save => ("保存", &["Ctrl", "S"]),
+            Self::Cancel => ("取消", &["Esc"]),
+            Self::Copy => ("复制", &["Enter"]),
         }
     }
 }
@@ -256,6 +256,7 @@ pub struct CaptureSession {
     pub drag: DragMode,
     pub color_format: ColorFormat,
     pub hovered_action: Option<ToolbarAction>,
+    pub hovered_style: Option<StyleWidget>,
     pub style_popover: StylePopover,
     pub canvas: AnnotationCanvas,
 }
@@ -277,6 +278,7 @@ impl CaptureSession {
             drag: DragMode::Idle,
             color_format: ColorFormat::Hex,
             hovered_action: None,
+            hovered_style: None,
             style_popover: StylePopover::None,
             canvas: AnnotationCanvas::default(),
         };
@@ -433,12 +435,12 @@ impl CaptureSession {
                 )));
                 specs.push(Some((
                     StyleWidget::ThicknessBtn,
-                    (58.0 * scale).round() as i32,
+                    (64.0 * scale).round() as i32,
                 )));
                 if self.canvas.shape_kind == ShapeKind::Rect {
                     specs.push(Some((
                         StyleWidget::CornerRadiusBtn,
-                        (58.0 * scale).round() as i32,
+                        (64.0 * scale).round() as i32,
                     )));
                 }
                 specs.push(None);
@@ -451,7 +453,7 @@ impl CaptureSession {
                 )));
                 specs.push(Some((
                     StyleWidget::ThicknessBtn,
-                    (58.0 * scale).round() as i32,
+                    (64.0 * scale).round() as i32,
                 )));
                 specs.push(None);
                 push_colors(&mut specs);
@@ -463,7 +465,7 @@ impl CaptureSession {
                 )));
                 specs.push(Some((
                     StyleWidget::ThicknessBtn,
-                    (58.0 * scale).round() as i32,
+                    (64.0 * scale).round() as i32,
                 )));
                 specs.push(None);
                 push_colors(&mut specs);
@@ -475,7 +477,7 @@ impl CaptureSession {
                 specs.push(None);
                 specs.push(Some((
                     StyleWidget::FontSizeBtn,
-                    (66.0 * scale).round() as i32,
+                    (72.0 * scale).round() as i32,
                 )));
                 specs.push(None);
                 push_colors(&mut specs);
@@ -487,11 +489,11 @@ impl CaptureSession {
                 specs.push(None);
                 specs.push(Some((
                     StyleWidget::StepFormatPill,
-                    (76.0 * scale).round() as i32,
+                    (88.0 * scale).round() as i32,
                 )));
                 specs.push(Some((
                     StyleWidget::StepSizeBtn,
-                    (72.0 * scale).round() as i32,
+                    (64.0 * scale).round() as i32,
                 )));
                 specs.push(None);
                 push_colors(&mut specs);
@@ -501,7 +503,7 @@ impl CaptureSession {
                 specs.push(Some((StyleWidget::ModeBrush, sq)));
                 specs.push(Some((
                     StyleWidget::ThicknessBtn,
-                    (58.0 * scale).round() as i32,
+                    (64.0 * scale).round() as i32,
                 )));
                 specs.push(None);
                 specs.push(Some((
@@ -518,7 +520,7 @@ impl CaptureSession {
                 specs.push(Some((StyleWidget::ModeBrush, sq)));
                 specs.push(Some((
                     StyleWidget::ThicknessBtn,
-                    (58.0 * scale).round() as i32,
+                    (64.0 * scale).round() as i32,
                 )));
                 specs.push(None);
                 specs.push(Some((
@@ -1056,6 +1058,72 @@ impl CaptureSession {
         }
     }
 
+    /// 更新二级样式条悬浮状态，并在悬浮到粗细/圆角/字号/大小按钮时自动弹出滑块，离开安全区后自动收起。
+    fn update_style_hover(&mut self, pt: PhysicalPoint) {
+        let Some(bar) = self.style_bar_layout() else {
+            self.hovered_style = None;
+            return;
+        };
+        let hovered = bar
+            .items
+            .iter()
+            .find(|it| it.rect.contains(pt))
+            .map(|it| it.widget);
+        self.hovered_style = hovered;
+
+        match hovered {
+            Some(
+                StyleWidget::ThicknessBtn | StyleWidget::FontSizeBtn | StyleWidget::StepSizeBtn,
+            ) => {
+                self.style_popover = StylePopover::Slider(SliderTarget::MainSize);
+                return;
+            }
+            Some(StyleWidget::CornerRadiusBtn) => {
+                self.style_popover = StylePopover::Slider(SliderTarget::CornerRadius);
+                return;
+            }
+            _ => {}
+        }
+
+        if let StylePopover::Slider(target) = self.style_popover {
+            let trigger_rect = bar.items.iter().find_map(|it| {
+                let matched = match target {
+                    SliderTarget::CornerRadius => it.widget == StyleWidget::CornerRadiusBtn,
+                    SliderTarget::MainSize => matches!(
+                        it.widget,
+                        StyleWidget::ThicknessBtn
+                            | StyleWidget::FontSizeBtn
+                            | StyleWidget::StepSizeBtn
+                    ),
+                    SliderTarget::MosaicStrength => it.widget == StyleWidget::InlineMosaicSlider,
+                };
+                matched.then_some(it.rect)
+            });
+
+            let keep_open =
+                if let Some(PopupLayout::Slider { rect: pop_rect, .. }) = self.popup_layout() {
+                    if pop_rect.contains(pt) {
+                        true
+                    } else if let Some(trig) = trigger_rect {
+                        // 连接按钮与弹层的垂直过渡区，避免鼠标从按钮移向滑块途中误关闭
+                        let bx0 = trig.x.min(pop_rect.x);
+                        let bx1 = trig.right().max(pop_rect.right());
+                        let by0 = trig.y.min(pop_rect.y);
+                        let by1 = trig.bottom().max(pop_rect.bottom());
+                        pt.x >= bx0 && pt.x < bx1 && pt.y >= by0 && pt.y < by1
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                };
+
+            if !keep_open {
+                self.style_popover = StylePopover::None;
+            }
+        }
+    }
+
     pub fn on_left_down(&mut self, pt: PhysicalPoint) {
         self.cursor = pt;
         match self.hit_test(pt) {
@@ -1097,9 +1165,11 @@ impl CaptureSession {
                 if self.selection.is_none() {
                     self.hovered_snap = self.find_snap_rect(pt);
                     self.hovered_action = None;
+                    self.hovered_style = None;
                 } else {
                     self.hovered_snap = None;
                     self.hovered_action = self.hit_toolbar(pt);
+                    self.update_style_hover(pt);
                 }
             }
             DragMode::Creating { anchor, .. } => {
