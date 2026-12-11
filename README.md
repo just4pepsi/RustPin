@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="assets/icon.png" alt="RustPin Logo" width="88" />
+
 # RustPin
 
 **极致轻量、毫秒级唤醒的 Windows 桌面截图、矢量标注、贴图、多引擎 OCR 翻译、长截图与区域录屏工具**
