@@ -64,7 +64,6 @@ pub struct ToolbarTheme {
     pub bar_radius: f32,
     pub btn_radius: f32,
     pub border_width: f32,
-    pub stroke_w: f32,
     /// 与主工具栏完全一致的图标绘制倍率（1.24x）
     pub icon_scale: f32,
     pub tooltip_h: i32,
@@ -106,7 +105,6 @@ impl ToolbarTheme {
             bar_radius: 10.0 * s,
             btn_radius: 6.0 * s,
             border_width: 1.0,
-            stroke_w: (1.7 * s).max(1.4),
             icon_scale: s * 1.24,
             tooltip_h: (30.0 * s).round() as i32,
             tooltip_radius: 9.0 * s,

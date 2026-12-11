@@ -35,6 +35,10 @@ use crate::floating_ui::{
     toolbar_icon_color, track_mouse_leave, window_scale_factor, CursorKind, FloatingTooltip,
     GlobalEscGuard, HollowFrameWindow, PopoverMenuSpec, PopoverPlacement, WM_MOUSELEAVE,
 };
+use crate::icons::{
+    draw_audio_icon, draw_keyboard_icon, draw_pause_toggle_icon, draw_record_toggle_icon,
+    toolbar_icon_box_px,
+};
 use crate::render::{draw_toolbar_icon, Surface};
 use crate::session::ToolbarAction;
 use crate::text::{FontSet, TextAlign, TextRun, TextStyle};
@@ -875,7 +879,6 @@ fn render_record_bar(state: &mut RecordSessionState, hdc: HDC) {
         for btn in state.layout.buttons {
             let hovered = state.hovered == Some(btn.kind);
             let is = m.icon_scale;
-            let iw = (1.7 * is).max(1.4);
             let bcx = btn.rect.x as f32 + btn.rect.width as f32 * 0.5;
             let bcy = btn.rect.y as f32 + btn.rect.height as f32 * 0.5;
 
@@ -992,130 +995,13 @@ fn render_record_bar(state: &mut RecordSessionState, hdc: HDC) {
                         m,
                     );
                     let ic = toolbar_icon_color(active || popup_open, disabled);
-                    // 扬声器轮廓
-                    surface.draw_line_aa(
-                        bcx - 6.0 * is,
-                        bcy - 2.4 * is,
-                        bcx - 3.2 * is,
-                        bcy - 2.4 * is,
-                        iw,
-                        ic,
-                    );
-                    surface.draw_line_aa(
-                        bcx - 6.0 * is,
-                        bcy + 2.4 * is,
-                        bcx - 3.2 * is,
-                        bcy + 2.4 * is,
-                        iw,
-                        ic,
-                    );
-                    surface.draw_line_aa(
-                        bcx - 6.0 * is,
-                        bcy - 2.4 * is,
-                        bcx - 6.0 * is,
-                        bcy + 2.4 * is,
-                        iw,
-                        ic,
-                    );
-                    surface.draw_line_aa(
-                        bcx - 3.2 * is,
-                        bcy - 2.4 * is,
-                        bcx + 0.6 * is,
-                        bcy - 5.6 * is,
-                        iw,
-                        ic,
-                    );
-                    surface.draw_line_aa(
-                        bcx - 3.2 * is,
-                        bcy + 2.4 * is,
-                        bcx + 0.6 * is,
-                        bcy + 5.6 * is,
-                        iw,
-                        ic,
-                    );
-                    surface.draw_line_aa(
-                        bcx + 0.6 * is,
-                        bcy - 5.6 * is,
-                        bcx + 0.6 * is,
-                        bcy + 5.6 * is,
-                        iw,
-                        ic,
-                    );
-                    if active {
-                        surface.draw_line_aa(
-                            bcx + 3.4 * is,
-                            bcy - 2.6 * is,
-                            bcx + 4.4 * is,
-                            bcy,
-                            iw * 0.9,
-                            ic,
-                        );
-                        surface.draw_line_aa(
-                            bcx + 4.4 * is,
-                            bcy,
-                            bcx + 3.4 * is,
-                            bcy + 2.6 * is,
-                            iw * 0.9,
-                            ic,
-                        );
-                        surface.draw_line_aa(
-                            bcx + 5.6 * is,
-                            bcy - 4.4 * is,
-                            bcx + 7.0 * is,
-                            bcy,
-                            iw * 0.9,
-                            ic,
-                        );
-                        surface.draw_line_aa(
-                            bcx + 7.0 * is,
-                            bcy,
-                            bcx + 5.6 * is,
-                            bcy + 4.4 * is,
-                            iw * 0.9,
-                            ic,
-                        );
-                    } else {
-                        // 静音斜杠
-                        surface.draw_line_aa(
-                            bcx + 3.0 * is,
-                            bcy - 2.8 * is,
-                            bcx + 7.0 * is,
-                            bcy + 2.8 * is,
-                            iw * 0.9,
-                            ic,
-                        );
-                        surface.draw_line_aa(
-                            bcx + 7.0 * is,
-                            bcy - 2.8 * is,
-                            bcx + 3.0 * is,
-                            bcy + 2.8 * is,
-                            iw * 0.9,
-                            ic,
-                        );
-                    }
+                    draw_audio_icon(&mut surface, bcx, bcy, is, active, ic);
                 }
                 RecordBtn::KeyMouseHud => {
                     let active = state.show_input_hud;
                     draw_toolbar_button_bg(&mut surface, btn.rect, active, hovered, false, m);
                     let ic = toolbar_icon_color(active, false);
-                    let kb_rc = PhysicalRect::new(
-                        (bcx - 7.0 * is).round() as i32,
-                        (bcy - 5.0 * is).round() as i32,
-                        (14.0 * is).round() as u32,
-                        (10.0 * is).round() as u32,
-                    );
-                    surface.stroke_rounded_rect(kb_rc, 2.2 * is, iw, ic);
-                    for dx in [-3.4, 0.0, 3.4] {
-                        surface.fill_circle(bcx + dx * is, bcy - 1.3 * is, 1.0 * is, ic);
-                    }
-                    surface.draw_line_aa(
-                        bcx - 3.6 * is,
-                        bcy + 2.0 * is,
-                        bcx + 3.6 * is,
-                        bcy + 2.0 * is,
-                        iw * 0.9,
-                        ic,
-                    );
+                    draw_keyboard_icon(&mut surface, bcx, bcy, toolbar_icon_box_px(is), ic);
                 }
                 RecordBtn::RecordToggle => {
                     let is_active =
@@ -1125,20 +1011,7 @@ fn render_record_bar(state: &mut RecordSessionState, hdc: HDC) {
                     } else {
                         draw_toolbar_button_bg(&mut surface, btn.rect, false, hovered, false, m);
                     }
-
-                    if is_active {
-                        let sq = (9.6 * is).round() as u32;
-                        let r = PhysicalRect::new(
-                            (bcx - sq as f32 * 0.5).round() as i32,
-                            (bcy - sq as f32 * 0.5).round() as i32,
-                            sq,
-                            sq,
-                        );
-                        surface.fill_rounded_rect(r, 2.2 * is, DANGER);
-                    } else {
-                        surface.stroke_circle(bcx, bcy, 7.2 * is, iw, DANGER);
-                        surface.fill_circle(bcx, bcy, 2.6 * is, DANGER);
-                    }
+                    draw_record_toggle_icon(&mut surface, bcx, bcy, is, is_active, DANGER);
                 }
                 RecordBtn::PauseToggle => {
                     let enabled =
@@ -1146,57 +1019,7 @@ fn render_record_bar(state: &mut RecordSessionState, hdc: HDC) {
                     let paused = state.phase == RecordPhase::Paused;
                     draw_toolbar_button_bg(&mut surface, btn.rect, paused, hovered, !enabled, m);
                     let icon_color = toolbar_icon_color(paused, !enabled);
-
-                    let box_r = PhysicalRect::new(
-                        (bcx - 6.6 * is).round() as i32,
-                        (bcy - 6.6 * is).round() as i32,
-                        (13.2 * is).round() as u32,
-                        (13.2 * is).round() as u32,
-                    );
-                    surface.stroke_rounded_rect(box_r, 2.8 * is, iw, icon_color);
-                    if paused {
-                        surface.draw_line_aa(
-                            bcx - 2.0 * is,
-                            bcy - 3.2 * is,
-                            bcx - 2.0 * is,
-                            bcy + 3.2 * is,
-                            iw,
-                            icon_color,
-                        );
-                        surface.draw_line_aa(
-                            bcx - 2.0 * is,
-                            bcy - 3.2 * is,
-                            bcx + 3.4 * is,
-                            bcy,
-                            iw,
-                            icon_color,
-                        );
-                        surface.draw_line_aa(
-                            bcx - 2.0 * is,
-                            bcy + 3.2 * is,
-                            bcx + 3.4 * is,
-                            bcy,
-                            iw,
-                            icon_color,
-                        );
-                    } else {
-                        surface.draw_line_aa(
-                            bcx - 2.1 * is,
-                            bcy - 3.1 * is,
-                            bcx - 2.1 * is,
-                            bcy + 3.1 * is,
-                            iw,
-                            icon_color,
-                        );
-                        surface.draw_line_aa(
-                            bcx + 2.1 * is,
-                            bcy - 3.1 * is,
-                            bcx + 2.1 * is,
-                            bcy + 3.1 * is,
-                            iw,
-                            icon_color,
-                        );
-                    }
+                    draw_pause_toggle_icon(&mut surface, bcx, bcy, is, paused, icon_color);
                 }
                 RecordBtn::Cancel => {
                     draw_toolbar_button_bg(&mut surface, btn.rect, false, hovered, false, m);

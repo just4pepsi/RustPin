@@ -1,7 +1,7 @@
 use std::cell::RefCell;
 
 use rustpin_capture::gdi::capture_gdi;
-use rustpin_core::{CapturedFrame, PhysicalPoint, PhysicalRect, Rgba};
+use rustpin_core::{CapturedFrame, PhysicalPoint, PhysicalRect};
 use rustpin_platform::{save_png_with_dialog, write_image_to_clipboard, PlatformError};
 use rustpin_stitch::{ScrollStitcher, StitchUpdate};
 use tracing::{error, info};
@@ -24,6 +24,7 @@ use crate::floating_ui::{
     mouse_point, toolbar_icon_color, track_mouse_leave, window_scale_factor, CursorKind,
     FloatingTooltip, GlobalEscGuard, HollowFrameWindow, WM_MOUSELEAVE,
 };
+use crate::icons::{draw_autoscroll_icon, draw_vertical_resize_icon};
 use crate::pin;
 use crate::render::{draw_chevron, draw_toolbar_icon, Surface};
 use crate::session::ToolbarAction;
@@ -500,39 +501,7 @@ fn render_stitch_bar(state: &mut StitchSessionState, hdc: HDC) {
         });
 
         let ax = state.layout.arrow_cx;
-        surface.draw_line_aa(ax, cy - 6.5 * s, ax, cy + 6.5 * s, m.stroke_w, TOOLBAR_ICON);
-        surface.draw_line_aa(
-            ax,
-            cy - 6.5 * s,
-            ax - 3.0 * s,
-            cy - 3.3 * s,
-            m.stroke_w,
-            TOOLBAR_ICON,
-        );
-        surface.draw_line_aa(
-            ax,
-            cy - 6.5 * s,
-            ax + 3.0 * s,
-            cy - 3.3 * s,
-            m.stroke_w,
-            TOOLBAR_ICON,
-        );
-        surface.draw_line_aa(
-            ax,
-            cy + 6.5 * s,
-            ax - 3.0 * s,
-            cy + 3.3 * s,
-            m.stroke_w,
-            TOOLBAR_ICON,
-        );
-        surface.draw_line_aa(
-            ax,
-            cy + 6.5 * s,
-            ax + 3.0 * s,
-            cy + 3.3 * s,
-            m.stroke_w,
-            TOOLBAR_ICON,
-        );
+        draw_vertical_resize_icon(&mut surface, ax, cy, s, TOOLBAR_ICON);
 
         draw_toolbar_divider(&mut surface, state.layout.divider_x, h, s);
 
@@ -556,70 +525,18 @@ fn render_stitch_bar(state: &mut StitchSessionState, hdc: HDC) {
             draw_toolbar_button_bg(&mut surface, btn.rect, active, hovered, false, m);
             let icon_color = toolbar_icon_color(active, false);
             let is = m.icon_scale;
-            let iw = (1.7 * is).max(1.4);
             let bcx = btn.rect.x as f32 + btn.rect.width as f32 * 0.5;
             let bcy = btn.rect.y as f32 + btn.rect.height as f32 * 0.5;
             match btn.kind {
                 StitchBtn::AutoScroll => {
-                    let r = PhysicalRect::new(
-                        (bcx - 5.2 * is).round() as i32,
-                        (bcy - 6.6 * is).round() as i32,
-                        (10.4 * is).round() as u32,
-                        (13.2 * is).round() as u32,
+                    draw_autoscroll_icon(
+                        &mut surface,
+                        bcx,
+                        bcy,
+                        is,
+                        active.then_some(state.scroll_anim_phase),
+                        icon_color,
                     );
-                    surface.stroke_rounded_rect(r, 5.0 * is, iw, icon_color);
-                    if active {
-                        // 自动滚动激活态：柔和向下循环滑移的双箭头流动动画
-                        for wave in [0.0f32, 0.5] {
-                            let t = (state.scroll_anim_phase + wave) % 1.0;
-                            let alpha = ((t * std::f32::consts::PI).sin() * 255.0)
-                                .round()
-                                .clamp(0.0, 255.0) as u8;
-                            let c = Rgba::new(ACCENT.r, ACCENT.g, ACCENT.b, alpha);
-                            let ay = bcy + (t - 0.5) * 5.8 * is;
-                            surface.draw_line_aa(
-                                bcx - 2.4 * is,
-                                ay - 1.3 * is,
-                                bcx,
-                                ay + 1.3 * is,
-                                iw,
-                                c,
-                            );
-                            surface.draw_line_aa(
-                                bcx + 2.4 * is,
-                                ay - 1.3 * is,
-                                bcx,
-                                ay + 1.3 * is,
-                                iw,
-                                c,
-                            );
-                        }
-                    } else {
-                        surface.draw_line_aa(
-                            bcx,
-                            bcy - 3.0 * is,
-                            bcx,
-                            bcy + 3.2 * is,
-                            iw,
-                            icon_color,
-                        );
-                        surface.draw_line_aa(
-                            bcx,
-                            bcy + 3.2 * is,
-                            bcx - 2.4 * is,
-                            bcy + 0.8 * is,
-                            iw,
-                            icon_color,
-                        );
-                        surface.draw_line_aa(
-                            bcx,
-                            bcy + 3.2 * is,
-                            bcx + 2.4 * is,
-                            bcy + 0.8 * is,
-                            iw,
-                            icon_color,
-                        );
-                    }
                 }
                 StitchBtn::Pin => {
                     draw_toolbar_icon(&mut surface, ToolbarAction::Pin, bcx, bcy, is, icon_color)

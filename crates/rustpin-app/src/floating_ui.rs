@@ -34,6 +34,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
+use crate::icons::draw_checkmark_icon;
 use crate::render::{draw_chevron, draw_toolbar_grip, Surface};
 use crate::text::{FontSet, TextAlign, TextRun, TextStyle};
 use crate::theme::{
@@ -318,23 +319,7 @@ pub(crate) fn draw_modern_checkbox(
         surface.fill_rounded_rect(r, radius, if hovered { ACCENT_HOVER } else { ACCENT });
         let cx = r.x as f32 + sz as f32 * 0.5;
         let cyf = r.y as f32 + sz as f32 * 0.5;
-        let sw = (1.9 * pt.scale).max(1.6);
-        surface.draw_line_aa(
-            cx - 4.2 * pt.scale,
-            cyf + 0.2 * pt.scale,
-            cx - 1.1 * pt.scale,
-            cyf + 3.4 * pt.scale,
-            sw,
-            WHITE,
-        );
-        surface.draw_line_aa(
-            cx - 1.1 * pt.scale,
-            cyf + 3.4 * pt.scale,
-            cx + 4.4 * pt.scale,
-            cyf - 3.2 * pt.scale,
-            sw,
-            WHITE,
-        );
+        draw_checkmark_icon(surface, cx, cyf, sz as f32 * 0.85, WHITE);
     } else {
         surface.fill_rounded_rect(r, radius, WHITE);
         surface.stroke_rounded_rect(

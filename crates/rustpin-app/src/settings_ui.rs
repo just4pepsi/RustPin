@@ -34,6 +34,7 @@ use crate::floating_ui::{
     draw_modern_checkbox, draw_modern_dropdown, draw_modern_input, draw_panel_card, mouse_point,
     track_mouse_leave, window_scale_factor, ButtonStyle, ButtonVariant, CursorKind, WM_MOUSELEAVE,
 };
+use crate::icons::{draw_settings_icon, SettingsIconKind};
 use crate::render::Surface;
 use crate::text::{FontSet, TextAlign, TextRun, TextStyle};
 use crate::theme::{
@@ -395,85 +396,15 @@ fn persist_config(st: &mut SettingsState, notice: &str, sync_autostart: bool) {
 }
 
 fn draw_tab_icon(surface: &mut Surface<'_>, tab: SettingsTab, cx: f32, cy: f32, s: f32, c: Rgba) {
-    let w = (1.65 * s).max(1.4);
-    match tab {
-        SettingsTab::System => {
-            for (dy, kx) in [(-4.2, -2.5), (0.0, 2.5), (4.2, -1.0)] {
-                let y = cy + dy * s;
-                surface.draw_line_aa(cx - 7.0 * s, y, cx + 7.0 * s, y, w * 0.9, c);
-                surface.fill_circle(cx + kx * s, y, 2.1 * s, c);
-            }
-        }
-        SettingsTab::Capture => {
-            let r = 6.5 * s;
-            let seg = 3.2 * s;
-            // 四角取景框
-            surface.draw_line_aa(cx - r, cy - r, cx - r + seg, cy - r, w, c);
-            surface.draw_line_aa(cx - r, cy - r, cx - r, cy - r + seg, w, c);
-            surface.draw_line_aa(cx + r, cy - r, cx + r - seg, cy - r, w, c);
-            surface.draw_line_aa(cx + r, cy - r, cx + r, cy - r + seg, w, c);
-            surface.draw_line_aa(cx - r, cy + r, cx - r + seg, cy + r, w, c);
-            surface.draw_line_aa(cx - r, cy + r, cx - r, cy + r - seg, w, c);
-            surface.draw_line_aa(cx + r, cy + r, cx + r - seg, cy + r, w, c);
-            surface.draw_line_aa(cx + r, cy + r, cx + r, cy + r - seg, w, c);
-        }
-        SettingsTab::Save => {
-            surface.draw_line_aa(cx, cy - 6.2 * s, cx, cy + 2.2 * s, w, c);
-            surface.draw_line_aa(cx - 3.6 * s, cy - 1.2 * s, cx, cy + 2.4 * s, w, c);
-            surface.draw_line_aa(cx + 3.6 * s, cy - 1.2 * s, cx, cy + 2.4 * s, w, c);
-            surface.draw_line_aa(cx - 6.0 * s, cy + 3.2 * s, cx - 6.0 * s, cy + 6.0 * s, w, c);
-            surface.draw_line_aa(cx - 6.0 * s, cy + 6.0 * s, cx + 6.0 * s, cy + 6.0 * s, w, c);
-            surface.draw_line_aa(cx + 6.0 * s, cy + 3.2 * s, cx + 6.0 * s, cy + 6.0 * s, w, c);
-        }
-        SettingsTab::Ocr => {
-            let r = 6.6 * s;
-            let seg = 2.8 * s;
-            surface.draw_line_aa(cx - r, cy - r, cx - r + seg, cy - r, w * 0.9, c);
-            surface.draw_line_aa(cx - r, cy - r, cx - r, cy - r + seg, w * 0.9, c);
-            surface.draw_line_aa(cx + r, cy - r, cx + r - seg, cy - r, w * 0.9, c);
-            surface.draw_line_aa(cx + r, cy - r, cx + r, cy - r + seg, w * 0.9, c);
-            surface.draw_line_aa(cx - r, cy + r, cx - r + seg, cy + r, w * 0.9, c);
-            surface.draw_line_aa(cx - r, cy + r, cx - r, cy + r - seg, w * 0.9, c);
-            surface.draw_line_aa(cx + r, cy + r, cx + r - seg, cy + r, w * 0.9, c);
-            surface.draw_line_aa(cx + r, cy + r, cx + r, cy + r - seg, w * 0.9, c);
-            // 中间 A 字轮廓
-            surface.draw_line_aa(cx, cy - 3.8 * s, cx - 3.0 * s, cy + 3.6 * s, w, c);
-            surface.draw_line_aa(cx, cy - 3.8 * s, cx + 3.0 * s, cy + 3.6 * s, w, c);
-            surface.draw_line_aa(
-                cx - 1.8 * s,
-                cy + 1.2 * s,
-                cx + 1.8 * s,
-                cy + 1.2 * s,
-                w * 0.9,
-                c,
-            );
-        }
-        SettingsTab::Shortcuts => {
-            let box_r = PhysicalRect::new(
-                (cx - 7.0 * s).round() as i32,
-                (cy - 5.2 * s).round() as i32,
-                (14.0 * s).round() as u32,
-                (10.4 * s).round() as u32,
-            );
-            surface.stroke_rounded_rect(box_r, 2.2 * s, w, c);
-            for dx in [-3.5, 0.0, 3.5] {
-                surface.fill_circle(cx + dx * s, cy - 1.4 * s, 1.0 * s, c);
-            }
-            surface.draw_line_aa(
-                cx - 3.5 * s,
-                cy + 2.2 * s,
-                cx + 3.5 * s,
-                cy + 2.2 * s,
-                w * 0.9,
-                c,
-            );
-        }
-        SettingsTab::About => {
-            surface.stroke_circle(cx, cy, 6.8 * s, w, c);
-            surface.fill_circle(cx, cy - 3.0 * s, 1.1 * s, c);
-            surface.draw_line_aa(cx, cy - 0.5 * s, cx, cy + 3.6 * s, w, c);
-        }
-    }
+    let kind = match tab {
+        SettingsTab::System => SettingsIconKind::System,
+        SettingsTab::Capture => SettingsIconKind::Capture,
+        SettingsTab::Save => SettingsIconKind::Save,
+        SettingsTab::Ocr => SettingsIconKind::Ocr,
+        SettingsTab::Shortcuts => SettingsIconKind::Shortcuts,
+        SettingsTab::About => SettingsIconKind::About,
+    };
+    draw_settings_icon(surface, kind, cx, cy, s, c);
 }
 
 fn render_settings(st: &mut SettingsState, hdc: HDC) {

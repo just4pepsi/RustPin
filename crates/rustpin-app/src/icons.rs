@@ -1,0 +1,1124 @@
+use std::f32::consts::{FRAC_1_SQRT_2, FRAC_PI_2, PI};
+
+use rustpin_core::Rgba;
+
+use crate::canvas::ToolKind;
+use crate::render::Surface;
+use crate::session::ToolbarAction;
+
+/// 所有工具栏图标共享的标准 24×24 坐标系下的主描边宽度。
+const SW: f32 = 1.80;
+/// 内部细节较密集图标（如「文/A」、圆圈序号内数字）的轻量化描边宽度，保证视觉灰度一致。
+const SW_DETAIL: f32 = 1.62;
+
+/// 工具栏图标尺寸换算：将 `ToolbarTheme::icon_scale` 映射到 24×24 图标盒物理像素边长。
+#[inline]
+pub(crate) fn toolbar_icon_box_px(icon_scale: f32) -> f32 {
+    20.0 * icon_scale
+}
+
+/// 二级样式条与设置侧边栏图标尺寸换算（基于 `scale` 映射到 24×24 图标盒）。
+#[inline]
+pub(crate) fn ui_icon_box_px(scale: f32) -> f32 {
+    20.5 * scale
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Vec2 {
+    x: f32,
+    y: f32,
+}
+
+impl Vec2 {
+    #[inline]
+    const fn new(x: f32, y: f32) -> Self {
+        Self { x, y }
+    }
+
+    #[inline]
+    fn sub(self, o: Self) -> Self {
+        Self::new(self.x - o.x, self.y - o.y)
+    }
+
+    #[inline]
+    fn dot(self, o: Self) -> f32 {
+        self.x * o.x + self.y * o.y
+    }
+
+    #[inline]
+    fn len(self) -> f32 {
+        self.x.hypot(self.y)
+    }
+
+    /// 变换到 45° 局部坐标系：`+u` 指向右上 `(+1,-1)/√2`，`+v` 指向右下 `(+1,+1)/√2`。
+    #[inline]
+    fn to_diag45(self, origin: Self) -> Self {
+        let dx = self.x - origin.x;
+        let dy = self.y - origin.y;
+        Self::new((dx - dy) * FRAC_1_SQRT_2, (dx + dy) * FRAC_1_SQRT_2)
+    }
+}
+
+#[inline]
+fn stroke_half(box_px: f32, units: f32) -> f32 {
+    let unit = (box_px / 24.0).max(0.25);
+    let min_units = 1.55 / unit;
+    units.max(min_units) * 0.5
+}
+
+#[inline]
+fn sd_segment(p: Vec2, a: Vec2, b: Vec2) -> f32 {
+    let pa = p.sub(a);
+    let ba = b.sub(a);
+    let denom = ba.dot(ba).max(1e-8);
+    let h = (pa.dot(ba) / denom).clamp(0.0, 1.0);
+    Vec2::new(pa.x - ba.x * h, pa.y - ba.y * h).len()
+}
+
+#[inline]
+fn sd_rounded_box(p: Vec2, c: Vec2, hw: f32, hh: f32, r: f32) -> f32 {
+    let r = r.min(hw).min(hh).max(0.0);
+    let qx = (p.x - c.x).abs() - (hw - r);
+    let qy = (p.y - c.y).abs() - (hh - r);
+    let outside = qx.max(0.0).hypot(qy.max(0.0));
+    let inside = qx.max(qy).min(0.0);
+    outside + inside - r
+}
+
+#[inline]
+fn sd_circle(p: Vec2, c: Vec2, r: f32) -> f32 {
+    p.sub(c).len() - r
+}
+
+/// 精确圆弧距离场（屏幕坐标系：`0` 为右侧 3 点钟方向，`+π/2` 为下方 6 点钟方向，正 `sweep` 顺时针）。
+#[inline]
+fn sd_arc(p: Vec2, c: Vec2, r: f32, start: f32, sweep: f32) -> f32 {
+    let (start, sweep) = if sweep >= 0.0 {
+        (start, sweep)
+    } else {
+        (start + sweep, -sweep)
+    };
+    let half = sweep * 0.5;
+    let mid = start + half;
+    let (sa, ca) = mid.sin_cos();
+    let d = p.sub(c);
+    let lx = d.x * ca + d.y * sa;
+    let ly = (-d.x * sa + d.y * ca).abs();
+    let (sh, ch) = half.sin_cos();
+    if ly * ch <= lx * sh {
+        (lx.hypot(ly) - r).abs()
+    } else {
+        (lx - r * ch).hypot(ly - r * sh)
+    }
+}
+
+/// 二次贝塞尔曲线距离场：在同一 SDF 内合并 8 段折线，接头完全平滑无二次叠加黑斑。
+#[inline]
+fn sd_quad_bezier(p: Vec2, p0: Vec2, p1: Vec2, p2: Vec2) -> f32 {
+    const SEGS: usize = 8;
+    let mut best = f32::INFINITY;
+    let mut prev = p0;
+    for i in 1..=SEGS {
+        let t = i as f32 / SEGS as f32;
+        let inv = 1.0 - t;
+        let cur = Vec2::new(
+            inv * inv * p0.x + 2.0 * inv * t * p1.x + t * t * p2.x,
+            inv * inv * p0.y + 2.0 * inv * t * p1.y + t * t * p2.y,
+        );
+        best = best.min(sd_segment(p, prev, cur));
+        prev = cur;
+    }
+    best
+}
+
+/// 实心三角形有符号距离（`< 0` 表示三角形内部），减去 `round` 可获得圆角实心三角。
+#[inline]
+fn sd_triangle_filled(p: Vec2, a: Vec2, b: Vec2, c: Vec2) -> f32 {
+    let e0 = b.sub(a);
+    let v0 = p.sub(a);
+    let e1 = c.sub(b);
+    let v1 = p.sub(b);
+    let e2 = a.sub(c);
+    let v2 = p.sub(c);
+
+    let t0 = (v0.dot(e0) / e0.dot(e0).max(1e-8)).clamp(0.0, 1.0);
+    let t1 = (v1.dot(e1) / e1.dot(e1).max(1e-8)).clamp(0.0, 1.0);
+    let t2 = (v2.dot(e2) / e2.dot(e2).max(1e-8)).clamp(0.0, 1.0);
+
+    let pq0 = Vec2::new(v0.x - e0.x * t0, v0.y - e0.y * t0);
+    let pq1 = Vec2::new(v1.x - e1.x * t1, v1.y - e1.y * t1);
+    let pq2 = Vec2::new(v2.x - e2.x * t2, v2.y - e2.y * t2);
+
+    let s = (e0.x * e2.y - e0.y * e2.x).signum();
+    let d_sq = pq0.dot(pq0).min(pq1.dot(pq1)).min(pq2.dot(pq2));
+    let side = (s * (v0.x * e0.y - v0.y * e0.x))
+        .min(s * (v1.x * e1.y - v1.y * e1.x))
+        .min(s * (v2.x * e2.y - v2.y * e2.x));
+    let dist = d_sq.sqrt();
+    if side > 0.0 {
+        -dist
+    } else {
+        dist
+    }
+}
+
+/// 光栅化任意 24×24 坐标系 SDF 图标：整个图标单次抗锯齿合成，彻底消除线段接头重影与像素抖动。
+#[inline]
+fn rasterize_sdf<F>(surface: &mut Surface<'_>, cx: f32, cy: f32, box_px: f32, color: Rgba, eval: F)
+where
+    F: Fn(Vec2) -> f32,
+{
+    let unit = (box_px / 24.0).max(0.25);
+    let half_px = box_px * 0.5 + 2.0;
+    let x0 = (cx - half_px).floor().max(0.0) as i32;
+    let y0 = (cy - half_px).floor().max(0.0) as i32;
+    let x1 = (cx + half_px).ceil().min(surface.width() as f32) as i32;
+    let y1 = (cy + half_px).ceil().min(surface.height() as f32) as i32;
+    if x1 <= x0 || y1 <= y0 {
+        return;
+    }
+
+    let inv_unit = 1.0 / unit;
+    for py in y0..y1 {
+        let uy = (py as f32 + 0.5 - cy) * inv_unit + 12.0;
+        for px in x0..x1 {
+            let ux = (px as f32 + 0.5 - cx) * inv_unit + 12.0;
+            let d_px = eval(Vec2::new(ux, uy)) * unit;
+            let cov = (0.5 - d_px).clamp(0.0, 1.0);
+            if cov > 0.0 {
+                surface.blend_pixel(px, py, color, cov);
+            }
+        }
+    }
+}
+
+/// 统一绘制四角圆角取景框轮廓（供矩形选区模式、设置-截图、设置-OCR 复用）。
+#[inline]
+fn sd_viewfinder_corners(p: Vec2, half: f32, arm: f32, r: f32) -> f32 {
+    let lo = 12.0 - half;
+    let hi = 12.0 + half;
+    let c_lo = lo + r;
+    let c_hi = hi - r;
+
+    let mut d = f32::INFINITY;
+    // 左上
+    d = d.min(sd_arc(p, Vec2::new(c_lo, c_lo), r, PI, FRAC_PI_2));
+    d = d.min(sd_segment(p, Vec2::new(c_lo, lo), Vec2::new(lo + arm, lo)));
+    d = d.min(sd_segment(p, Vec2::new(lo, c_lo), Vec2::new(lo, lo + arm)));
+    // 右上
+    d = d.min(sd_arc(p, Vec2::new(c_hi, c_lo), r, -FRAC_PI_2, FRAC_PI_2));
+    d = d.min(sd_segment(p, Vec2::new(hi - arm, lo), Vec2::new(c_hi, lo)));
+    d = d.min(sd_segment(p, Vec2::new(hi, c_lo), Vec2::new(hi, lo + arm)));
+    // 右下
+    d = d.min(sd_arc(p, Vec2::new(c_hi, c_hi), r, 0.0, FRAC_PI_2));
+    d = d.min(sd_segment(p, Vec2::new(hi - arm, hi), Vec2::new(c_hi, hi)));
+    d = d.min(sd_segment(p, Vec2::new(hi, hi - arm), Vec2::new(hi, c_hi)));
+    // 左下
+    d = d.min(sd_arc(p, Vec2::new(c_lo, c_hi), r, FRAC_PI_2, FRAC_PI_2));
+    d = d.min(sd_segment(p, Vec2::new(c_lo, hi), Vec2::new(lo + arm, hi)));
+    d = d.min(sd_segment(p, Vec2::new(lo, hi - arm), Vec2::new(lo, c_hi)));
+    d
+}
+
+// ============================================================================
+// 主工具栏图标（15 个统一视觉规范图标）
+// ============================================================================
+
+pub(crate) fn draw_toolbar_icon(
+    surface: &mut Surface<'_>,
+    action: ToolbarAction,
+    cx: f32,
+    cy: f32,
+    icon_scale: f32,
+    color: Rgba,
+) {
+    let box_px = toolbar_icon_box_px(icon_scale);
+    draw_toolbar_icon_sized(surface, action, cx, cy, box_px, color);
+}
+
+pub(crate) fn draw_toolbar_icon_sized(
+    surface: &mut Surface<'_>,
+    action: ToolbarAction,
+    cx: f32,
+    cy: f32,
+    box_px: f32,
+    color: Rgba,
+) {
+    let hs = stroke_half(box_px, SW);
+    let hs_d = stroke_half(box_px, SW_DETAIL);
+    let center = Vec2::new(12.0, 12.0);
+
+    match action {
+        ToolbarAction::Tool(ToolKind::Shape) => {
+            rasterize_sdf(surface, cx, cy, box_px, color, |p| {
+                sd_rounded_box(p, center, 7.5, 7.5, 2.5).abs() - hs
+            });
+        }
+        ToolbarAction::Tool(ToolKind::Pen) => {
+            // 45° 圆帽铅笔：局部坐标系下严格对称、平滑笔帽圆角 + 笔帽分隔线 + 清晰三角笔尖。
+            let origin = Vec2::new(12.3, 11.7);
+            rasterize_sdf(surface, cx, cy, box_px, color, |p| {
+                let q = p.to_diag45(origin);
+                let mut d = f32::INFINITY;
+                // 平行笔身
+                d = d.min(sd_segment(q, Vec2::new(-4.5, -2.75), Vec2::new(7.2, -2.75)));
+                d = d.min(sd_segment(q, Vec2::new(-4.5, 2.75), Vec2::new(7.2, 2.75)));
+                // 右上圆角笔帽
+                d = d.min(sd_arc(q, Vec2::new(7.2, -1.25), 1.5, -FRAC_PI_2, FRAC_PI_2));
+                d = d.min(sd_segment(q, Vec2::new(8.7, -1.25), Vec2::new(8.7, 1.25)));
+                d = d.min(sd_arc(q, Vec2::new(7.2, 1.25), 1.5, 0.0, FRAC_PI_2));
+                // 笔帽分隔环
+                d = d.min(sd_segment(q, Vec2::new(4.4, -2.75), Vec2::new(4.4, 2.75)));
+                // 笔尖锥体
+                d = d.min(sd_segment(q, Vec2::new(-4.5, -2.75), Vec2::new(-10.3, 0.0)));
+                d = d.min(sd_segment(q, Vec2::new(-4.5, 2.75), Vec2::new(-10.3, 0.0)));
+                d - hs
+            });
+        }
+        ToolbarAction::Tool(ToolKind::Arrow) => {
+            // 简洁 45° 右上箭头，SDF 合并消除尖端节点凸起。
+            rasterize_sdf(surface, cx, cy, box_px, color, |p| {
+                let tip = Vec2::new(18.5, 5.5);
+                let mut d = sd_segment(p, Vec2::new(5.5, 18.5), tip);
+                d = d.min(sd_segment(p, Vec2::new(10.5, 5.5), tip));
+                d = d.min(sd_segment(p, Vec2::new(18.5, 13.5), tip));
+                d - hs
+            });
+        }
+        ToolbarAction::Tool(ToolKind::Text) => {
+            // 精致衬线 T：顶部微折翼 + 垂直主干 + 底部基线，与方形图标同视觉体量。
+            rasterize_sdf(surface, cx, cy, box_px, color, |p| {
+                let mut d = sd_segment(p, Vec2::new(5.2, 5.0), Vec2::new(18.8, 5.0));
+                d = d.min(sd_segment(p, Vec2::new(5.2, 5.0), Vec2::new(5.2, 7.2)));
+                d = d.min(sd_segment(p, Vec2::new(18.8, 5.0), Vec2::new(18.8, 7.2)));
+                d = d.min(sd_segment(p, Vec2::new(12.0, 5.0), Vec2::new(12.0, 19.0)));
+                d = d.min(sd_segment(p, Vec2::new(9.2, 19.0), Vec2::new(14.8, 19.0)));
+                d - hs
+            });
+        }
+        ToolbarAction::Tool(ToolKind::Step) => {
+            // 视觉补偿圆形 ①（直径 16.4 与 15.0 方框视觉等大）+ 视觉居中的清晰数字 1。
+            rasterize_sdf(surface, cx, cy, box_px, color, |p| {
+                let ring = sd_circle(p, center, 8.2).abs() - hs;
+                let mut one = sd_segment(p, Vec2::new(12.3, 8.0), Vec2::new(12.3, 15.9));
+                one = one.min(sd_segment(p, Vec2::new(10.2, 9.7), Vec2::new(12.3, 8.0)));
+                one = one.min(sd_segment(p, Vec2::new(10.6, 15.9), Vec2::new(14.0, 15.9)));
+                ring.min(one - hs_d)
+            });
+        }
+        ToolbarAction::Tool(ToolKind::Mosaic) => {
+            // 圆角外框（与形状图标同款 15×15 r=2.5）+ 内腔等分 3×3 棋盘格（5 黑 4 白面积严格均衡）。
+            rasterize_sdf(surface, cx, cy, box_px, color, |p| {
+                let outer_box = sd_rounded_box(p, center, 7.5, 7.5, 2.5);
+                let frame = outer_box.abs() - hs;
+
+                // 内腔 [5.4..18.6] 三等分：中心块 [9.8..14.2]，四角块向外延伸贴紧外框中心线再由 outer_box 裁切。
+                let mut tiles = sd_rounded_box(p, center, 2.2, 2.2, 0.15);
+                for &(cx_t, cy_t) in &[(7.15, 7.15), (16.85, 7.15), (7.15, 16.85), (16.85, 16.85)] {
+                    tiles = tiles.min(sd_rounded_box(p, Vec2::new(cx_t, cy_t), 2.65, 2.65, 0.15));
+                }
+                let clipped_tiles = tiles.max(outer_box);
+                frame.min(clipped_tiles)
+            });
+        }
+        ToolbarAction::Tool(ToolKind::Eraser) => {
+            // 严格 45° 圆角矩形橡皮本体 + 中缝分隔线 + 严丝合缝贴合底角的右侧基准线。
+            let origin = Vec2::new(12.0, 12.1);
+            rasterize_sdf(surface, cx, cy, box_px, color, |p| {
+                let q = p.to_diag45(origin);
+                let body = sd_rounded_box(q, Vec2::new(0.0, 0.0), 6.4, 3.65, 1.6).abs();
+                let seam = sd_segment(q, Vec2::new(-1.1, -3.65), Vec2::new(-1.1, 3.65));
+                let ground = sd_segment(p, Vec2::new(9.8, 18.55), Vec2::new(19.4, 18.55));
+                body.min(seam).min(ground) - hs
+            });
+        }
+        ToolbarAction::Undo => {
+            // 精确半圆弧回旋撤销图标：左向箭头 + 水平上臂 + 180° 圆弧 + 底部回折尾。
+            rasterize_sdf(surface, cx, cy, box_px, color, |p| {
+                let tip = Vec2::new(4.8, 9.2);
+                let mut d = sd_segment(p, tip, Vec2::new(14.2, 9.2));
+                d = d.min(sd_segment(p, Vec2::new(8.8, 5.2), tip));
+                d = d.min(sd_segment(p, Vec2::new(8.8, 13.2), tip));
+                d = d.min(sd_arc(p, Vec2::new(14.2, 13.9), 4.7, -FRAC_PI_2, PI));
+                d = d.min(sd_segment(p, Vec2::new(14.2, 18.6), Vec2::new(8.2, 18.6)));
+                d - hs
+            });
+        }
+        ToolbarAction::LongScreenshot => {
+            // 顶部圆角敞口画幅框 + 两侧延展虚点 + 独立通透的向下滚动箭头，高低 DPI 皆清晰利落。
+            rasterize_sdf(surface, cx, cy, box_px, color, |p| {
+                let r = 2.3;
+                let mut d = f32::INFINITY;
+                // 上半敞口圆角外框
+                d = d.min(sd_segment(p, Vec2::new(7.1, 4.4), Vec2::new(16.9, 4.4)));
+                d = d.min(sd_arc(p, Vec2::new(7.1, 6.7), r, PI, FRAC_PI_2));
+                d = d.min(sd_arc(p, Vec2::new(16.9, 6.7), r, -FRAC_PI_2, FRAC_PI_2));
+                d = d.min(sd_segment(p, Vec2::new(4.8, 6.7), Vec2::new(4.8, 13.4)));
+                d = d.min(sd_segment(p, Vec2::new(19.2, 6.7), Vec2::new(19.2, 13.4)));
+                // 中央向下延展滚动箭头（与外框留出充足呼吸空间）
+                d = d.min(sd_segment(p, Vec2::new(12.0, 9.0), Vec2::new(12.0, 19.6)));
+                d = d.min(sd_segment(p, Vec2::new(8.6, 16.2), Vec2::new(12.0, 19.6)));
+                d = d.min(sd_segment(p, Vec2::new(15.4, 16.2), Vec2::new(12.0, 19.6)));
+                // 两侧向下延展微圆点，强化“长图向下续接”语义
+                let dots = sd_circle(p, Vec2::new(4.8, 17.0), 1.05).min(sd_circle(
+                    p,
+                    Vec2::new(19.2, 17.0),
+                    1.05,
+                ));
+                (d - hs).min(dots)
+            });
+        }
+        ToolbarAction::RecordScreen => {
+            // 圆角摄像机身 + 圆润收口镜头梯形。
+            rasterize_sdf(surface, cx, cy, box_px, color, |p| {
+                let body = sd_rounded_box(p, Vec2::new(9.2, 12.0), 5.6, 5.4, 2.3).abs();
+                let mut lens = sd_segment(p, Vec2::new(14.8, 10.1), Vec2::new(19.8, 7.2));
+                lens = lens.min(sd_segment(p, Vec2::new(19.8, 7.2), Vec2::new(20.4, 7.7)));
+                lens = lens.min(sd_segment(p, Vec2::new(20.4, 7.7), Vec2::new(20.4, 16.3)));
+                lens = lens.min(sd_segment(p, Vec2::new(20.4, 16.3), Vec2::new(19.8, 16.8)));
+                lens = lens.min(sd_segment(p, Vec2::new(19.8, 16.8), Vec2::new(14.8, 13.9)));
+                body.min(lens) - hs
+            });
+        }
+        ToolbarAction::Translate => {
+            // 左上精致曲线「文」+ 右下几何「A」，采用轻量字重避免与简单几何图标对比过重。
+            rasterize_sdf(surface, cx, cy, box_px, color, |p| {
+                let mut d = f32::INFINITY;
+                // 「文」
+                d = d.min(sd_segment(p, Vec2::new(8.4, 3.8), Vec2::new(8.4, 5.8)));
+                d = d.min(sd_segment(p, Vec2::new(4.1, 6.5), Vec2::new(12.7, 6.5)));
+                d = d.min(sd_quad_bezier(
+                    p,
+                    Vec2::new(11.1, 6.5),
+                    Vec2::new(9.8, 10.6),
+                    Vec2::new(4.5, 13.2),
+                ));
+                d = d.min(sd_quad_bezier(
+                    p,
+                    Vec2::new(6.0, 8.3),
+                    Vec2::new(8.1, 10.6),
+                    Vec2::new(11.2, 12.4),
+                ));
+                // 「A」
+                d = d.min(sd_segment(p, Vec2::new(15.8, 11.4), Vec2::new(12.2, 19.8)));
+                d = d.min(sd_segment(p, Vec2::new(15.8, 11.4), Vec2::new(19.4, 19.8)));
+                d = d.min(sd_segment(p, Vec2::new(13.4, 17.0), Vec2::new(18.2, 17.0)));
+                d - hs_d
+            });
+        }
+        ToolbarAction::Pin => {
+            // 对称 45° 现代图钉：局部坐标系统一 SDF 合成，平顶帽 + 收腰钉身 + 宽挡盘 + 细针尖。
+            let origin = Vec2::new(11.8, 12.2);
+            rasterize_sdf(surface, cx, cy, box_px, color, |p| {
+                let q = p.to_diag45(origin);
+                let mut d = f32::INFINITY;
+                d = d.min(sd_segment(q, Vec2::new(7.6, -3.5), Vec2::new(7.6, 3.5)));
+                d = d.min(sd_segment(q, Vec2::new(7.6, -2.4), Vec2::new(1.8, -2.1)));
+                d = d.min(sd_segment(q, Vec2::new(7.6, 2.4), Vec2::new(1.8, 2.1)));
+                d = d.min(sd_segment(q, Vec2::new(1.8, -2.1), Vec2::new(-0.7, -4.8)));
+                d = d.min(sd_segment(q, Vec2::new(1.8, 2.1), Vec2::new(-0.7, 4.8)));
+                d = d.min(sd_segment(q, Vec2::new(-0.7, -4.8), Vec2::new(-0.7, 4.8)));
+                d = d.min(sd_segment(q, Vec2::new(-0.7, 0.0), Vec2::new(-9.1, 0.0)));
+                d - hs
+            });
+        }
+        ToolbarAction::Save => {
+            // 下载箭头 + 圆角底托盘。
+            rasterize_sdf(surface, cx, cy, box_px, color, |p| {
+                let r = 2.2;
+                let mut d = f32::INFINITY;
+                // 向下箭头
+                d = d.min(sd_segment(p, Vec2::new(12.0, 4.2), Vec2::new(12.0, 14.4)));
+                d = d.min(sd_segment(p, Vec2::new(8.0, 10.4), Vec2::new(12.0, 14.4)));
+                d = d.min(sd_segment(p, Vec2::new(16.0, 10.4), Vec2::new(12.0, 14.4)));
+                // 圆角 U 形托盘
+                d = d.min(sd_segment(p, Vec2::new(4.5, 14.8), Vec2::new(4.5, 17.4)));
+                d = d.min(sd_arc(p, Vec2::new(6.7, 17.4), r, FRAC_PI_2, FRAC_PI_2));
+                d = d.min(sd_segment(p, Vec2::new(6.7, 19.6), Vec2::new(17.3, 19.6)));
+                d = d.min(sd_arc(p, Vec2::new(17.3, 17.4), r, 0.0, FRAC_PI_2));
+                d = d.min(sd_segment(p, Vec2::new(19.5, 17.4), Vec2::new(19.5, 14.8)));
+                d - hs
+            });
+        }
+        ToolbarAction::Cancel => {
+            // 视觉平衡的对称 ×。
+            rasterize_sdf(surface, cx, cy, box_px, color, |p| {
+                let d1 = sd_segment(p, Vec2::new(6.0, 6.0), Vec2::new(18.0, 18.0));
+                let d2 = sd_segment(p, Vec2::new(18.0, 6.0), Vec2::new(6.0, 18.0));
+                d1.min(d2) - hs
+            });
+        }
+        ToolbarAction::Copy => {
+            // 双层叠放卡片：通过 SDF 差集自动遮挡后卡片被前卡片盖住的部分，内部 100% 透明适配悬停灰底。
+            rasterize_sdf(surface, cx, cy, box_px, color, |p| {
+                let front_box = sd_rounded_box(p, Vec2::new(14.4, 14.4), 5.2, 5.2, 2.0);
+                let back_box = sd_rounded_box(p, Vec2::new(9.6, 9.6), 5.2, 5.2, 2.0);
+                let front_stroke = front_box.abs() - hs;
+                let back_stroke = (back_box.abs() - hs).max(-front_box);
+                front_stroke.min(back_stroke)
+            });
+        }
+    }
+}
+
+// ============================================================================
+// 二级样式条、长截图栏与录屏栏复用图标
+// ============================================================================
+
+/// 二级样式条：圆角矩形图标。
+pub(crate) fn draw_shape_rect_icon(
+    surface: &mut Surface<'_>,
+    cx: f32,
+    cy: f32,
+    scale: f32,
+    color: Rgba,
+) {
+    draw_toolbar_icon_sized(
+        surface,
+        ToolbarAction::Tool(ToolKind::Shape),
+        cx,
+        cy,
+        ui_icon_box_px(scale),
+        color,
+    );
+}
+
+/// 二级样式条：圆形/椭圆图标。
+pub(crate) fn draw_shape_ellipse_icon(
+    surface: &mut Surface<'_>,
+    cx: f32,
+    cy: f32,
+    scale: f32,
+    color: Rgba,
+) {
+    let box_px = ui_icon_box_px(scale);
+    let hs = stroke_half(box_px, SW);
+    rasterize_sdf(surface, cx, cy, box_px, color, |p| {
+        sd_circle(p, Vec2::new(12.0, 12.0), 8.0).abs() - hs
+    });
+}
+
+/// 二级样式条：圆角调整图标（右上精确圆弧 + 三边均匀精致圆点）。
+pub(crate) fn draw_corner_radius_icon(
+    surface: &mut Surface<'_>,
+    cx: f32,
+    cy: f32,
+    scale: f32,
+    color: Rgba,
+) {
+    let box_px = ui_icon_box_px(scale);
+    let hs = stroke_half(box_px, SW * 1.05);
+    let dot_r = 1.05;
+    rasterize_sdf(surface, cx, cy, box_px, color, |p| {
+        // 1. 右上角精确 90° 实线圆弧及短切线
+        let arc_r = 6.2;
+        let ac = Vec2::new(19.4 - arc_r, 4.6 + arc_r);
+        let mut d = sd_arc(p, ac, arc_r, -FRAC_PI_2, FRAC_PI_2);
+        d = d.min(sd_segment(
+            p,
+            Vec2::new(ac.x - 2.6, 4.6),
+            Vec2::new(ac.x, 4.6),
+        ));
+        d = d.min(sd_segment(
+            p,
+            Vec2::new(19.4, ac.y),
+            Vec2::new(19.4, ac.y + 2.6),
+        ));
+        let stroke = d - hs;
+
+        // 2. 其余三边等距精致圆点
+        let mut dots = f32::INFINITY;
+        let x0 = 4.6;
+        let y0 = 4.6;
+        let span = 14.8;
+        let step = span / 4.0;
+        for i in 0..=4 {
+            dots = dots.min(sd_circle(p, Vec2::new(x0, y0 + step * i as f32), dot_r));
+        }
+        for i in 1..=4 {
+            dots = dots.min(sd_circle(
+                p,
+                Vec2::new(x0 + step * i as f32, y0 + span),
+                dot_r,
+            ));
+        }
+        dots = dots.min(sd_circle(p, Vec2::new(x0 + 3.2, y0), dot_r));
+        dots = dots.min(sd_circle(p, Vec2::new(x0 + span, y0 + span - 3.2), dot_r));
+
+        stroke.min(dots)
+    });
+}
+
+/// 二级样式条：粗细 / 大小图标（3 条由细到粗的圆头横杠）。
+pub(crate) fn draw_thickness_icon(
+    surface: &mut Surface<'_>,
+    cx: f32,
+    cy: f32,
+    scale: f32,
+    color: Rgba,
+) {
+    let box_px = ui_icon_box_px(scale);
+    rasterize_sdf(surface, cx, cy, box_px, color, |p| {
+        let d1 = sd_segment(p, Vec2::new(4.2, 6.2), Vec2::new(19.8, 6.2)) - 0.75;
+        let d2 = sd_segment(p, Vec2::new(4.2, 12.0), Vec2::new(19.8, 12.0)) - 1.25;
+        let d3 = sd_segment(p, Vec2::new(4.2, 18.2), Vec2::new(19.8, 18.2)) - 1.85;
+        d1.min(d2).min(d3)
+    });
+}
+
+/// 二级样式条：加粗 `B` 矢量图标（与斜体、描边保持完全统一尺寸与基线）。
+pub(crate) fn draw_text_bold_icon(
+    surface: &mut Surface<'_>,
+    cx: f32,
+    cy: f32,
+    scale: f32,
+    color: Rgba,
+) {
+    let box_px = ui_icon_box_px(scale);
+    let hs = stroke_half(box_px, 2.2);
+    rasterize_sdf(surface, cx, cy, box_px, color, |p| {
+        let mut d = sd_segment(p, Vec2::new(7.2, 5.2), Vec2::new(7.2, 18.8));
+        d = d.min(sd_segment(p, Vec2::new(7.2, 5.2), Vec2::new(12.6, 5.2)));
+        d = d.min(sd_arc(p, Vec2::new(12.6, 8.45), 3.25, -FRAC_PI_2, PI));
+        d = d.min(sd_segment(p, Vec2::new(7.2, 11.7), Vec2::new(13.4, 11.7)));
+        d = d.min(sd_arc(p, Vec2::new(13.4, 15.25), 3.55, -FRAC_PI_2, PI));
+        d = d.min(sd_segment(p, Vec2::new(7.2, 18.8), Vec2::new(13.4, 18.8)));
+        d - hs
+    });
+}
+
+/// 二级样式条：斜体 `I` 矢量图标。
+pub(crate) fn draw_text_italic_icon(
+    surface: &mut Surface<'_>,
+    cx: f32,
+    cy: f32,
+    scale: f32,
+    color: Rgba,
+) {
+    let box_px = ui_icon_box_px(scale);
+    let hs = stroke_half(box_px, SW);
+    rasterize_sdf(surface, cx, cy, box_px, color, |p| {
+        let mut d = sd_segment(p, Vec2::new(9.6, 5.2), Vec2::new(16.6, 5.2));
+        d = d.min(sd_segment(p, Vec2::new(7.4, 18.8), Vec2::new(14.4, 18.8)));
+        d = d.min(sd_segment(p, Vec2::new(13.1, 5.2), Vec2::new(10.9, 18.8)));
+        d - hs
+    });
+}
+
+/// 二级样式条：文字描边/阴影图标（双层重影 `T`，清晰区分于普通文字工具）。
+pub(crate) fn draw_text_outline_icon(
+    surface: &mut Surface<'_>,
+    cx: f32,
+    cy: f32,
+    scale: f32,
+    color: Rgba,
+) {
+    let box_px = ui_icon_box_px(scale);
+    let hs = stroke_half(box_px, SW);
+    let echo = Rgba::new(
+        color.r,
+        color.g,
+        color.b,
+        (color.a as f32 * 0.36).round() as u8,
+    );
+    // 右下偏移重影层
+    rasterize_sdf(surface, cx, cy, box_px, echo, |p| {
+        let mut d = sd_segment(p, Vec2::new(7.8, 7.6), Vec2::new(19.4, 7.6));
+        d = d.min(sd_segment(p, Vec2::new(13.6, 7.6), Vec2::new(13.6, 19.6)));
+        d = d.min(sd_segment(p, Vec2::new(11.0, 19.6), Vec2::new(16.2, 19.6)));
+        d - hs
+    });
+    // 主前景 T
+    rasterize_sdf(surface, cx, cy, box_px, color, |p| {
+        let mut d = sd_segment(p, Vec2::new(4.8, 5.0), Vec2::new(16.6, 5.0));
+        d = d.min(sd_segment(p, Vec2::new(10.7, 5.0), Vec2::new(10.7, 17.4)));
+        d = d.min(sd_segment(p, Vec2::new(8.2, 17.4), Vec2::new(13.2, 17.4)));
+        d - hs
+    });
+}
+
+/// 二级样式条：矩形框选模式图标（四角圆角取景框 + 居中虚线短边）。
+pub(crate) fn draw_mode_rect_icon(
+    surface: &mut Surface<'_>,
+    cx: f32,
+    cy: f32,
+    scale: f32,
+    color: Rgba,
+) {
+    let box_px = ui_icon_box_px(scale);
+    let hs = stroke_half(box_px, SW);
+    rasterize_sdf(surface, cx, cy, box_px, color, |p| {
+        let mut d = sd_viewfinder_corners(p, 7.4, 4.2, 2.0);
+        // 四边中点微短点，强化“区域框选”语义
+        d = d.min(sd_segment(p, Vec2::new(11.3, 4.6), Vec2::new(12.7, 4.6)));
+        d = d.min(sd_segment(p, Vec2::new(11.3, 19.4), Vec2::new(12.7, 19.4)));
+        d = d.min(sd_segment(p, Vec2::new(4.6, 11.3), Vec2::new(4.6, 12.7)));
+        d = d.min(sd_segment(p, Vec2::new(19.4, 11.3), Vec2::new(19.4, 12.7)));
+        d - hs
+    });
+}
+
+/// 二级样式条：自由笔刷涂抹模式图标（柔和流畅的 S 形贝塞尔笔迹）。
+pub(crate) fn draw_mode_brush_icon(
+    surface: &mut Surface<'_>,
+    cx: f32,
+    cy: f32,
+    scale: f32,
+    color: Rgba,
+) {
+    let box_px = ui_icon_box_px(scale);
+    let hs = stroke_half(box_px, SW * 1.05);
+    rasterize_sdf(surface, cx, cy, box_px, color, |p| {
+        let d1 = sd_quad_bezier(
+            p,
+            Vec2::new(4.2, 16.2),
+            Vec2::new(7.4, 4.4),
+            Vec2::new(12.0, 12.0),
+        );
+        let d2 = sd_quad_bezier(
+            p,
+            Vec2::new(12.0, 12.0),
+            Vec2::new(16.6, 19.6),
+            Vec2::new(19.8, 7.8),
+        );
+        d1.min(d2) - hs
+    });
+}
+
+/// 统一勾选图标（复选框内使用）。
+pub(crate) fn draw_checkmark_icon(
+    surface: &mut Surface<'_>,
+    cx: f32,
+    cy: f32,
+    box_px: f32,
+    color: Rgba,
+) {
+    let hs = stroke_half(box_px, 2.3);
+    rasterize_sdf(surface, cx, cy, box_px, color, |p| {
+        let d1 = sd_segment(p, Vec2::new(5.5, 12.4), Vec2::new(10.0, 16.8));
+        let d2 = sd_segment(p, Vec2::new(10.0, 16.8), Vec2::new(18.6, 7.6));
+        d1.min(d2) - hs
+    });
+}
+
+/// 统一下拉/收起小箭头（消除顶点叠色黑块）。
+pub(crate) fn draw_chevron_icon(
+    surface: &mut Surface<'_>,
+    cx: f32,
+    cy: f32,
+    scale: f32,
+    up: bool,
+    color: Rgba,
+) {
+    let box_px = 12.0 * scale;
+    let hs = stroke_half(box_px, 2.7);
+    let (y_edge, y_tip) = if up { (14.6, 9.2) } else { (9.4, 14.8) };
+    rasterize_sdf(surface, cx, cy, box_px, color, |p| {
+        let d1 = sd_segment(p, Vec2::new(5.6, y_edge), Vec2::new(12.0, y_tip));
+        let d2 = sd_segment(p, Vec2::new(12.0, y_tip), Vec2::new(18.4, y_edge));
+        d1.min(d2) - hs
+    });
+}
+
+/// 长截图工具栏：纵向双箭头尺寸指示图标。
+pub(crate) fn draw_vertical_resize_icon(
+    surface: &mut Surface<'_>,
+    cx: f32,
+    cy: f32,
+    scale: f32,
+    color: Rgba,
+) {
+    let box_px = ui_icon_box_px(scale);
+    let hs = stroke_half(box_px, SW);
+    rasterize_sdf(surface, cx, cy, box_px, color, |p| {
+        let mut d = sd_segment(p, Vec2::new(12.0, 4.4), Vec2::new(12.0, 19.6));
+        d = d.min(sd_segment(p, Vec2::new(8.4, 8.0), Vec2::new(12.0, 4.4)));
+        d = d.min(sd_segment(p, Vec2::new(15.6, 8.0), Vec2::new(12.0, 4.4)));
+        d = d.min(sd_segment(p, Vec2::new(8.4, 16.0), Vec2::new(12.0, 19.6)));
+        d = d.min(sd_segment(p, Vec2::new(15.6, 16.0), Vec2::new(12.0, 19.6)));
+        d - hs
+    });
+}
+
+/// 长截图工具栏：自动滚动胶囊/鼠标图标（`anim_phase` 为 `Some` 时呈现激活态双波浪流动动画）。
+pub(crate) fn draw_autoscroll_icon(
+    surface: &mut Surface<'_>,
+    cx: f32,
+    cy: f32,
+    icon_scale: f32,
+    anim_phase: Option<f32>,
+    color: Rgba,
+) {
+    let box_px = toolbar_icon_box_px(icon_scale);
+    let hs = stroke_half(box_px, SW);
+    let hs_d = stroke_half(box_px, SW_DETAIL);
+
+    let Some(phase) = anim_phase else {
+        rasterize_sdf(surface, cx, cy, box_px, color, |p| {
+            let pill = sd_rounded_box(p, Vec2::new(12.0, 12.0), 6.0, 8.0, 6.0).abs() - hs;
+            let mut arrow = sd_segment(p, Vec2::new(12.0, 8.2), Vec2::new(12.0, 15.6));
+            arrow = arrow.min(sd_segment(p, Vec2::new(9.2, 12.8), Vec2::new(12.0, 15.6)));
+            arrow = arrow.min(sd_segment(p, Vec2::new(14.8, 12.8), Vec2::new(12.0, 15.6)));
+            pill.min(arrow - hs_d)
+        });
+        return;
+    };
+
+    // 外框固定清晰绘制
+    rasterize_sdf(surface, cx, cy, box_px, color, |p| {
+        sd_rounded_box(p, Vec2::new(12.0, 12.0), 6.0, 8.0, 6.0).abs() - hs
+    });
+    // 内部柔和双波浪下移箭头
+    for wave in [0.0f32, 0.5] {
+        let t = (phase + wave) % 1.0;
+        let alpha = ((t * PI).sin() * 255.0).round().clamp(0.0, 255.0) as u8;
+        let c = Rgba::new(color.r, color.g, color.b, alpha);
+        let ay = 12.0 + (t - 0.5) * 7.2;
+        rasterize_sdf(surface, cx, cy, box_px, c, |p| {
+            let d1 = sd_segment(p, Vec2::new(9.2, ay - 1.4), Vec2::new(12.0, ay + 1.4));
+            let d2 = sd_segment(p, Vec2::new(14.8, ay - 1.4), Vec2::new(12.0, ay + 1.4));
+            d1.min(d2) - hs_d
+        });
+    }
+}
+
+/// 录屏工具栏：扬声器声音图标（开启态为真正平滑同心圆弧声波，静音态为清晰 ×）。
+pub(crate) fn draw_audio_icon(
+    surface: &mut Surface<'_>,
+    cx: f32,
+    cy: f32,
+    icon_scale: f32,
+    active: bool,
+    color: Rgba,
+) {
+    let box_px = toolbar_icon_box_px(icon_scale);
+    let hs = stroke_half(box_px, SW);
+    let hs_d = stroke_half(box_px, SW_DETAIL);
+    rasterize_sdf(surface, cx, cy, box_px, color, |p| {
+        // 左侧扬声器本体（统一圆角衔接）
+        let mut body = sd_segment(p, Vec2::new(3.6, 9.2), Vec2::new(6.8, 9.2));
+        body = body.min(sd_segment(p, Vec2::new(3.6, 14.8), Vec2::new(6.8, 14.8)));
+        body = body.min(sd_segment(p, Vec2::new(3.6, 9.2), Vec2::new(3.6, 14.8)));
+        body = body.min(sd_segment(p, Vec2::new(6.8, 9.2), Vec2::new(11.4, 5.4)));
+        body = body.min(sd_segment(p, Vec2::new(6.8, 14.8), Vec2::new(11.4, 18.6)));
+        body = body.min(sd_segment(p, Vec2::new(11.4, 5.4), Vec2::new(11.4, 18.6)));
+        let speaker = body - hs;
+
+        if active {
+            let w1 = sd_arc(p, Vec2::new(12.2, 12.0), 4.0, -0.68, 1.36);
+            let w2 = sd_arc(p, Vec2::new(12.2, 12.0), 7.4, -0.80, 1.60);
+            speaker.min(w1.min(w2) - hs_d)
+        } else {
+            let x1 = sd_segment(p, Vec2::new(15.0, 9.3), Vec2::new(20.4, 14.7));
+            let x2 = sd_segment(p, Vec2::new(20.4, 9.3), Vec2::new(15.0, 14.7));
+            speaker.min(x1.min(x2) - hs_d)
+        }
+    });
+}
+
+/// 录屏工具栏 & 设置快捷键导航共用的精致键盘图标。
+pub(crate) fn draw_keyboard_icon(
+    surface: &mut Surface<'_>,
+    cx: f32,
+    cy: f32,
+    box_px: f32,
+    color: Rgba,
+) {
+    let hs = stroke_half(box_px, SW);
+    let hs_d = stroke_half(box_px, SW_DETAIL);
+    rasterize_sdf(surface, cx, cy, box_px, color, |p| {
+        let frame = sd_rounded_box(p, Vec2::new(12.0, 12.0), 8.2, 5.8, 2.3).abs() - hs;
+        let mut keys = f32::INFINITY;
+        for kx in [7.2, 10.4, 13.6, 16.8] {
+            keys = keys.min(sd_circle(p, Vec2::new(kx, 10.1), 0.95));
+        }
+        let space = sd_segment(p, Vec2::new(8.2, 14.2), Vec2::new(15.8, 14.2)) - hs_d;
+        frame.min(keys).min(space)
+    });
+}
+
+/// 录屏工具栏：开始 / 停止录制图标（与同排圆角框图标同视觉尺寸）。
+pub(crate) fn draw_record_toggle_icon(
+    surface: &mut Surface<'_>,
+    cx: f32,
+    cy: f32,
+    icon_scale: f32,
+    recording: bool,
+    color: Rgba,
+) {
+    let box_px = toolbar_icon_box_px(icon_scale);
+    let hs = stroke_half(box_px, SW);
+    rasterize_sdf(surface, cx, cy, box_px, color, |p| {
+        let c = Vec2::new(12.0, 12.0);
+        if recording {
+            sd_rounded_box(p, c, 5.4, 5.4, 2.2)
+        } else {
+            let ring = sd_circle(p, c, 8.2).abs() - hs;
+            let dot = sd_circle(p, c, 3.6);
+            ring.min(dot)
+        }
+    });
+}
+
+/// 录屏工具栏：暂停 / 继续录制图标（圆角方框 + 双竖杠 / 实心圆角播放三角）。
+pub(crate) fn draw_pause_toggle_icon(
+    surface: &mut Surface<'_>,
+    cx: f32,
+    cy: f32,
+    icon_scale: f32,
+    paused: bool,
+    color: Rgba,
+) {
+    let box_px = toolbar_icon_box_px(icon_scale);
+    let hs = stroke_half(box_px, SW);
+    rasterize_sdf(surface, cx, cy, box_px, color, |p| {
+        let frame = sd_rounded_box(p, Vec2::new(12.0, 12.0), 7.5, 7.5, 2.8).abs() - hs;
+        let inner = if paused {
+            sd_triangle_filled(
+                p,
+                Vec2::new(9.8, 8.3),
+                Vec2::new(9.8, 15.7),
+                Vec2::new(15.8, 12.0),
+            ) - 0.55
+        } else {
+            let b1 = sd_segment(p, Vec2::new(9.6, 8.6), Vec2::new(9.6, 15.4));
+            let b2 = sd_segment(p, Vec2::new(14.4, 8.6), Vec2::new(14.4, 15.4));
+            b1.min(b2) - hs
+        };
+        frame.min(inner)
+    });
+}
+
+// ============================================================================
+// 设置中心侧边栏导航图标（与工具栏共享同一套 24×24 SDF 图标语言）
+// ============================================================================
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SettingsIconKind {
+    System,
+    Capture,
+    Save,
+    Ocr,
+    Shortcuts,
+    About,
+}
+
+pub(crate) fn draw_settings_icon(
+    surface: &mut Surface<'_>,
+    kind: SettingsIconKind,
+    cx: f32,
+    cy: f32,
+    scale: f32,
+    color: Rgba,
+) {
+    let box_px = ui_icon_box_px(scale);
+    let hs = stroke_half(box_px, SW);
+    let hs_d = stroke_half(box_px, SW_DETAIL);
+
+    match kind {
+        SettingsIconKind::System => {
+            // 三条滑动调节轨 + 空心圆环旋钮（SDF 自动挖空旋钮内部轨道，精致通透）。
+            rasterize_sdf(surface, cx, cy, box_px, color, |p| {
+                let mut d = f32::INFINITY;
+                for (y, kx) in [(6.4, 9.2), (12.0, 15.2), (17.6, 10.6)] {
+                    let knob_inner = sd_circle(p, Vec2::new(kx, y), 2.2);
+                    let knob_ring = knob_inner.abs() - hs_d;
+                    let track = (sd_segment(p, Vec2::new(4.2, y), Vec2::new(19.8, y)) - hs_d)
+                        .max(-knob_inner);
+                    d = d.min(knob_ring).min(track);
+                }
+                d
+            });
+        }
+        SettingsIconKind::Capture => {
+            rasterize_sdf(surface, cx, cy, box_px, color, |p| {
+                sd_viewfinder_corners(p, 7.6, 4.6, 2.2) - hs
+            });
+        }
+        SettingsIconKind::Save => {
+            draw_toolbar_icon_sized(surface, ToolbarAction::Save, cx, cy, box_px, color);
+        }
+        SettingsIconKind::Ocr => {
+            rasterize_sdf(surface, cx, cy, box_px, color, |p| {
+                let corners = sd_viewfinder_corners(p, 7.8, 4.0, 2.0) - hs_d;
+                let mut a = sd_segment(p, Vec2::new(12.0, 7.6), Vec2::new(8.6, 16.4));
+                a = a.min(sd_segment(p, Vec2::new(12.0, 7.6), Vec2::new(15.4, 16.4)));
+                a = a.min(sd_segment(p, Vec2::new(9.8, 13.8), Vec2::new(14.2, 13.8)));
+                corners.min(a - hs_d)
+            });
+        }
+        SettingsIconKind::Shortcuts => {
+            draw_keyboard_icon(surface, cx, cy, box_px, color);
+        }
+        SettingsIconKind::About => {
+            rasterize_sdf(surface, cx, cy, box_px, color, |p| {
+                let ring = sd_circle(p, Vec2::new(12.0, 12.0), 8.2).abs() - hs;
+                let dot = sd_circle(p, Vec2::new(12.0, 8.2), 1.15);
+                let stem = sd_segment(p, Vec2::new(12.0, 11.4), Vec2::new(12.0, 16.2)) - hs;
+                ring.min(dot).min(stem)
+            });
+        }
+    }
+}
+
+/// 实心抗锯齿三角形（供二级样式条实心箭头/锥形箭头预览使用）。
+pub(crate) fn fill_triangle_aa(
+    surface: &mut Surface<'_>,
+    a: (f32, f32),
+    b: (f32, f32),
+    c: (f32, f32),
+    round: f32,
+    color: Rgba,
+) {
+    let va = Vec2::new(a.0, a.1);
+    let vb = Vec2::new(b.0, b.1);
+    let vc = Vec2::new(c.0, c.1);
+    let pad = round + 1.5;
+    let x0 = (a.0.min(b.0).min(c.0) - pad).floor().max(0.0) as i32;
+    let y0 = (a.1.min(b.1).min(c.1) - pad).floor().max(0.0) as i32;
+    let x1 = (a.0.max(b.0).max(c.0) + pad)
+        .ceil()
+        .min(surface.width() as f32) as i32;
+    let y1 = (a.1.max(b.1).max(c.1) + pad)
+        .ceil()
+        .min(surface.height() as f32) as i32;
+    for py in y0..y1 {
+        let fy = py as f32 + 0.5;
+        for px in x0..x1 {
+            let fx = px as f32 + 0.5;
+            let d = sd_triangle_filled(Vec2::new(fx, fy), va, vb, vc) - round;
+            let cov = (0.5 - d).clamp(0.0, 1.0);
+            if cov > 0.0 {
+                surface.blend_pixel(px, py, color, cov);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::theme::{ACCENT, DANGER, TOOLBAR_HOVER, TOOLBAR_ICON, WHITE};
+
+    #[test]
+    fn all_toolbar_icons_render_visible_pixels_and_centered_balance() {
+        for &action in &ToolbarAction::ALL {
+            let mut buf = vec![0u8; 48 * 48 * 4];
+            let mut surface = Surface::new(48, 48, &mut buf);
+            surface.fill_rect(0, 0, 48, 48, WHITE);
+            draw_toolbar_icon(&mut surface, action, 24.0, 24.0, 1.24, TOOLBAR_ICON);
+
+            let mut count = 0usize;
+            let mut min_x = 48usize;
+            let mut max_x = 0usize;
+            let mut min_y = 48usize;
+            let mut max_y = 0usize;
+            for y in 0..48 {
+                for x in 0..48 {
+                    let idx = (y * 48 + x) * 4;
+                    if buf[idx] < 245 || buf[idx + 1] < 245 || buf[idx + 2] < 245 {
+                        count += 1;
+                        min_x = min_x.min(x);
+                        max_x = max_x.max(x);
+                        min_y = min_y.min(y);
+                        max_y = max_y.max(y);
+                    }
+                }
+            }
+            assert!(count > 30, "{action:?} rendered too few pixels: {count}");
+            let w = max_x - min_x + 1;
+            let h = max_y - min_y + 1;
+            assert!(
+                (14..=24).contains(&w) && (12..=24).contains(&h),
+                "{action:?} optical bbox out of unified range: {w}x{h} ({min_x}..={max_x}, {min_y}..={max_y})"
+            );
+        }
+    }
+
+    #[test]
+    fn copy_icon_stays_transparent_on_hover_background() {
+        let mut buf = vec![0u8; 48 * 48 * 4];
+        let mut surface = Surface::new(48, 48, &mut buf);
+        surface.fill_rect(0, 0, 48, 48, TOOLBAR_HOVER);
+        draw_toolbar_icon(
+            &mut surface,
+            ToolbarAction::Copy,
+            24.0,
+            24.0,
+            1.24,
+            TOOLBAR_ICON,
+        );
+        // 前卡片内部中心 (26, 26) 必须保持 TOOLBAR_HOVER，而不能被硬编码白底污染。
+        let idx = (26 * 48 + 26) * 4;
+        assert_eq!(
+            [buf[idx + 2], buf[idx + 1], buf[idx]],
+            [TOOLBAR_HOVER.r, TOOLBAR_HOVER.g, TOOLBAR_HOVER.b]
+        );
+    }
+
+    #[test]
+    fn secondary_and_settings_icons_render_cleanly() {
+        type IconDrawFn = fn(&mut Surface<'_>);
+        let mut buf = vec![0u8; 48 * 48 * 4];
+        let draw_fns: [(&str, IconDrawFn); 14] = [
+            ("shape_rect", |s| {
+                draw_shape_rect_icon(s, 24.0, 24.0, 1.5, TOOLBAR_ICON)
+            }),
+            ("shape_ellipse", |s| {
+                draw_shape_ellipse_icon(s, 24.0, 24.0, 1.5, TOOLBAR_ICON)
+            }),
+            ("corner_radius", |s| {
+                draw_corner_radius_icon(s, 24.0, 24.0, 1.5, TOOLBAR_ICON)
+            }),
+            ("thickness", |s| {
+                draw_thickness_icon(s, 24.0, 24.0, 1.5, TOOLBAR_ICON)
+            }),
+            ("text_bold", |s| {
+                draw_text_bold_icon(s, 24.0, 24.0, 1.5, TOOLBAR_ICON)
+            }),
+            ("text_italic", |s| {
+                draw_text_italic_icon(s, 24.0, 24.0, 1.5, TOOLBAR_ICON)
+            }),
+            ("text_outline", |s| {
+                draw_text_outline_icon(s, 24.0, 24.0, 1.5, ACCENT)
+            }),
+            ("mode_rect", |s| {
+                draw_mode_rect_icon(s, 24.0, 24.0, 1.5, TOOLBAR_ICON)
+            }),
+            ("mode_brush", |s| {
+                draw_mode_brush_icon(s, 24.0, 24.0, 1.5, ACCENT)
+            }),
+            ("autoscroll", |s| {
+                draw_autoscroll_icon(s, 24.0, 24.0, 1.24, None, TOOLBAR_ICON)
+            }),
+            ("audio_on", |s| {
+                draw_audio_icon(s, 24.0, 24.0, 1.24, true, ACCENT)
+            }),
+            ("audio_off", |s| {
+                draw_audio_icon(s, 24.0, 24.0, 1.24, false, TOOLBAR_ICON)
+            }),
+            ("record_toggle", |s| {
+                draw_record_toggle_icon(s, 24.0, 24.0, 1.24, false, DANGER)
+            }),
+            ("pause_toggle", |s| {
+                draw_pause_toggle_icon(s, 24.0, 24.0, 1.24, true, ACCENT)
+            }),
+        ];
+
+        for (name, draw_fn) in draw_fns {
+            buf.fill(255);
+            let mut surface = Surface::new(48, 48, &mut buf);
+            draw_fn(&mut surface);
+            let painted = buf
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .filter(|px| px[0] < 245 || px[1] < 245 || px[2] < 245)
+                .count();
+            assert!(
+                painted > 25,
+                "icon {name} rendered too few pixels: {painted}"
+            );
+        }
+    }
+}

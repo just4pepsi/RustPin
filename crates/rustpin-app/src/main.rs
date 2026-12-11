@@ -5,6 +5,7 @@ mod config;
 mod floating_ui;
 mod history;
 mod history_ui;
+mod icons;
 mod overlay;
 mod pin;
 mod record_ui;
