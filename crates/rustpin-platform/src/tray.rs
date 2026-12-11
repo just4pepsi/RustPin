@@ -2,17 +2,19 @@ use std::mem::size_of;
 use std::ptr::null_mut;
 
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
+use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     CreateBitmap, CreateDIBSection, DeleteObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
     DIB_RGB_COLORS, HDC,
 };
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Shell::{
     Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreateIconIndirect, CreatePopupMenu, DestroyIcon, DestroyMenu, GetCursorPos,
-    PostMessageW, SetForegroundWindow, TrackPopupMenu, HICON, ICONINFO, MF_SEPARATOR, MF_STRING,
+    GetSystemMetrics, LoadImageW, PostMessageW, SetForegroundWindow, TrackPopupMenu, HICON,
+    ICONINFO, IMAGE_ICON, LR_DEFAULTCOLOR, MF_SEPARATOR, MF_STRING, SM_CXSMICON, SM_CYSMICON,
     TPM_BOTTOMALIGN, TPM_LEFTALIGN, WM_NULL, WM_USER,
 };
 
@@ -135,8 +137,39 @@ impl Drop for TrayIcon {
     }
 }
 
-/// 程序化绘制 32x32 ARGB 托盘图标，无需随安装包分发外部 .ico 文件。
+/// 优先从可执行文件内嵌资源（ID=1）按当前系统托盘 DPI 尺寸加载图标；
+/// 若资源缺失（例如单元测试环境）则无缝回退至程序化绘制的 32x32 图标。
 fn create_app_icon() -> Result<HICON, PlatformError> {
+    if let Some(icon) = load_embedded_tray_icon() {
+        return Ok(icon);
+    }
+    create_fallback_icon()
+}
+
+fn load_embedded_tray_icon() -> Option<HICON> {
+    const APP_ICON_RES_ID: usize = 1;
+    unsafe {
+        let hinst: HINSTANCE = GetModuleHandleW(None).ok()?.into();
+        let cx = GetSystemMetrics(SM_CXSMICON).max(16);
+        let cy = GetSystemMetrics(SM_CYSMICON).max(16);
+        let handle = LoadImageW(
+            Some(&hinst),
+            PCWSTR(APP_ICON_RES_ID as *const u16),
+            IMAGE_ICON,
+            cx,
+            cy,
+            LR_DEFAULTCOLOR,
+        )
+        .ok()?;
+        if handle.is_invalid() {
+            return None;
+        }
+        Some(HICON(handle.0))
+    }
+}
+
+/// 程序化绘制 32x32 ARGB 兜底托盘图标。
+fn create_fallback_icon() -> Result<HICON, PlatformError> {
     const SIZE: i32 = 32;
     let bmi = BITMAPINFO {
         bmiHeader: BITMAPINFOHEADER {
