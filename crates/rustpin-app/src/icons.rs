@@ -819,25 +819,53 @@ pub(crate) fn draw_vertical_resize_icon(
     });
 }
 
-/// 长截图工具栏：自动滚动胶囊/鼠标图标（`anim_phase` 为 `Some` 时呈现激活态双波浪流动动画）。
+/// 长截图工具栏：横向双箭头尺寸指示图标。
+pub(crate) fn draw_horizontal_resize_icon(
+    surface: &mut Surface<'_>,
+    cx: f32,
+    cy: f32,
+    scale: f32,
+    color: Rgba,
+) {
+    let box_px = ui_icon_box_px(scale);
+    let hs = stroke_half(box_px, SW);
+    rasterize_sdf(surface, cx, cy, box_px, color, |p| {
+        let mut d = sd_segment(p, Vec2::new(4.4, 12.0), Vec2::new(19.6, 12.0));
+        d = d.min(sd_segment(p, Vec2::new(8.0, 8.4), Vec2::new(4.4, 12.0)));
+        d = d.min(sd_segment(p, Vec2::new(8.0, 15.6), Vec2::new(4.4, 12.0)));
+        d = d.min(sd_segment(p, Vec2::new(16.0, 8.4), Vec2::new(19.6, 12.0)));
+        d = d.min(sd_segment(p, Vec2::new(16.0, 15.6), Vec2::new(19.6, 12.0)));
+        d - hs
+    });
+}
+
+/// 长截图工具栏：自动滚动胶囊/鼠标图标（支持纵向向下 / 横向向右，`anim_phase` 为 `Some` 时呈现双波浪流动动画）。
 pub(crate) fn draw_autoscroll_icon(
     surface: &mut Surface<'_>,
     cx: f32,
     cy: f32,
     icon_scale: f32,
+    horizontal: bool,
     anim_phase: Option<f32>,
     color: Rgba,
 ) {
     let box_px = toolbar_icon_box_px(icon_scale);
     let hs = stroke_half(box_px, SW);
     let hs_d = stroke_half(box_px, SW_DETAIL);
+    let (rx, ry) = if horizontal { (8.0, 6.0) } else { (6.0, 8.0) };
 
     let Some(phase) = anim_phase else {
         rasterize_sdf(surface, cx, cy, box_px, color, |p| {
-            let pill = sd_rounded_box(p, Vec2::new(12.0, 12.0), 6.0, 8.0, 6.0).abs() - hs;
-            let mut arrow = sd_segment(p, Vec2::new(12.0, 8.2), Vec2::new(12.0, 15.6));
-            arrow = arrow.min(sd_segment(p, Vec2::new(9.2, 12.8), Vec2::new(12.0, 15.6)));
-            arrow = arrow.min(sd_segment(p, Vec2::new(14.8, 12.8), Vec2::new(12.0, 15.6)));
+            let pill = sd_rounded_box(p, Vec2::new(12.0, 12.0), rx, ry, 6.0).abs() - hs;
+            let arrow = if horizontal {
+                let mut a = sd_segment(p, Vec2::new(8.2, 12.0), Vec2::new(15.6, 12.0));
+                a = a.min(sd_segment(p, Vec2::new(12.8, 9.2), Vec2::new(15.6, 12.0)));
+                a.min(sd_segment(p, Vec2::new(12.8, 14.8), Vec2::new(15.6, 12.0)))
+            } else {
+                let mut a = sd_segment(p, Vec2::new(12.0, 8.2), Vec2::new(12.0, 15.6));
+                a = a.min(sd_segment(p, Vec2::new(9.2, 12.8), Vec2::new(12.0, 15.6)));
+                a.min(sd_segment(p, Vec2::new(14.8, 12.8), Vec2::new(12.0, 15.6)))
+            };
             pill.min(arrow - hs_d)
         });
         return;
@@ -845,18 +873,26 @@ pub(crate) fn draw_autoscroll_icon(
 
     // 外框固定清晰绘制
     rasterize_sdf(surface, cx, cy, box_px, color, |p| {
-        sd_rounded_box(p, Vec2::new(12.0, 12.0), 6.0, 8.0, 6.0).abs() - hs
+        sd_rounded_box(p, Vec2::new(12.0, 12.0), rx, ry, 6.0).abs() - hs
     });
-    // 内部柔和双波浪下移箭头
+    // 内部柔和双波浪箭头（纵向向下 / 横向向右）
     for wave in [0.0f32, 0.5] {
         let t = (phase + wave) % 1.0;
         let alpha = ((t * PI).sin() * 255.0).round().clamp(0.0, 255.0) as u8;
         let c = Rgba::new(color.r, color.g, color.b, alpha);
-        let ay = 12.0 + (t - 0.5) * 7.2;
+        let offset = (t - 0.5) * 7.2;
         rasterize_sdf(surface, cx, cy, box_px, c, |p| {
-            let d1 = sd_segment(p, Vec2::new(9.2, ay - 1.4), Vec2::new(12.0, ay + 1.4));
-            let d2 = sd_segment(p, Vec2::new(14.8, ay - 1.4), Vec2::new(12.0, ay + 1.4));
-            d1.min(d2) - hs_d
+            if horizontal {
+                let ax = 12.0 + offset;
+                let d1 = sd_segment(p, Vec2::new(ax - 1.4, 9.2), Vec2::new(ax + 1.4, 12.0));
+                let d2 = sd_segment(p, Vec2::new(ax - 1.4, 14.8), Vec2::new(ax + 1.4, 12.0));
+                d1.min(d2) - hs_d
+            } else {
+                let ay = 12.0 + offset;
+                let d1 = sd_segment(p, Vec2::new(9.2, ay - 1.4), Vec2::new(12.0, ay + 1.4));
+                let d2 = sd_segment(p, Vec2::new(14.8, ay - 1.4), Vec2::new(12.0, ay + 1.4));
+                d1.min(d2) - hs_d
+            }
         });
     }
 }
@@ -1181,7 +1217,7 @@ mod tests {
     fn secondary_and_settings_icons_render_cleanly() {
         type IconDrawFn = fn(&mut Surface<'_>);
         let mut buf = vec![0u8; 48 * 48 * 4];
-        let draw_fns: [(&str, IconDrawFn); 21] = [
+        let draw_fns: &[(&str, IconDrawFn)] = &[
             ("eye_open", |s| {
                 draw_eye_icon(s, 24.0, 24.0, 1.5, true, ACCENT)
             }),
@@ -1251,8 +1287,17 @@ mod tests {
             ("mode_brush", |s| {
                 draw_mode_brush_icon(s, 24.0, 24.0, 1.5, ACCENT)
             }),
-            ("autoscroll", |s| {
-                draw_autoscroll_icon(s, 24.0, 24.0, 1.24, None, TOOLBAR_ICON)
+            ("vertical_resize", |s| {
+                draw_vertical_resize_icon(s, 24.0, 24.0, 1.5, TOOLBAR_ICON)
+            }),
+            ("horizontal_resize", |s| {
+                draw_horizontal_resize_icon(s, 24.0, 24.0, 1.5, TOOLBAR_ICON)
+            }),
+            ("autoscroll_v", |s| {
+                draw_autoscroll_icon(s, 24.0, 24.0, 1.24, false, None, TOOLBAR_ICON)
+            }),
+            ("autoscroll_h", |s| {
+                draw_autoscroll_icon(s, 24.0, 24.0, 1.24, true, Some(0.25), ACCENT)
             }),
             ("audio_on", |s| {
                 draw_audio_icon(s, 24.0, 24.0, 1.24, true, ACCENT)
