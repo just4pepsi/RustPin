@@ -17,7 +17,6 @@ rustpin-stitch.workspace = true
 rustpin-recorder.workspace = true
 png.workspace = true
 tracing.workspace = true
-tracing-subscriber.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows = { workspace = true, features = [

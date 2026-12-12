@@ -40,10 +40,12 @@ use self::toolbar::{
     collect_active_shape_bounds, collect_polyline_handle_bounds, collect_style_bar_bounds,
     collect_toolbar_bounds, draw_active_shape_handles, draw_style_bar, draw_toolbar,
 };
-/// 预计算单块显示器的原图与压暗底图，使每帧重绘退化为纯 memcpy，避免高刷屏拖拽掉帧。
+/// 预计算单块显示器的压暗底图，原始高亮像素直接从 `session.snapshot` 零拷贝读取，
+/// 兼顾高刷屏拖拽纯 memcpy 流畅度与较低截屏峰值内存（省去一整份全屏原图副本）。
 pub struct MonitorCache {
-    raw_bgra: Vec<u8>,
     veiled_bgra: Vec<u8>,
+    src_x0: usize,
+    src_y0: usize,
 }
 
 impl MonitorCache {
@@ -55,7 +57,6 @@ impl MonitorCache {
         let src_y0 = (mb.y - snapshot.bounds.y).max(0) as usize;
         let byte_len = w * h * 4;
 
-        let mut raw_bgra = vec![0u8; byte_len];
         let mut veiled_bgra = vec![0u8; byte_len];
 
         for y in 0..h {
@@ -64,7 +65,6 @@ impl MonitorCache {
             };
             let src_slice = &src_row[src_x0 * 4..(src_x0 + w) * 4];
             let dst_range = y * w * 4..(y + 1) * w * 4;
-            raw_bgra[dst_range.clone()].copy_from_slice(src_slice);
             for (&[b, g, r, _], d) in src_slice
                 .as_chunks::<4>()
                 .0
@@ -81,8 +81,9 @@ impl MonitorCache {
         }
 
         Self {
-            raw_bgra,
             veiled_bgra,
+            src_x0,
+            src_y0,
         }
     }
 }
@@ -660,12 +661,12 @@ pub fn render_monitor_incremental(
         copy_rect_from_slice(dst_bgra, &cache.veiled_bgra, w, r);
     }
     for &r in &to_raw[..to_raw_len] {
-        copy_rect_from_slice(dst_bgra, &cache.raw_bgra, w, r);
+        copy_rect_from_snapshot(dst_bgra, &session.snapshot, cache, w, r);
     }
     for i in 0..LAYER_COUNT {
         if redraw[i] {
             for &r in &state.prev_rects[i] {
-                restore_base_rect(dst_bgra, cache, w, curr_highlight, r);
+                restore_base_rect(dst_bgra, &session.snapshot, cache, w, curr_highlight, r);
             }
         }
     }
@@ -816,8 +817,33 @@ fn rect_subtract_stack(a: PhysicalRect, b: PhysicalRect, out: &mut [PhysicalRect
     n
 }
 
+#[inline]
+fn copy_rect_from_snapshot(
+    dst: &mut [u8],
+    snapshot: &CapturedFrame,
+    cache: &MonitorCache,
+    dst_width_px: usize,
+    r: PhysicalRect,
+) {
+    if r.width == 0 || r.height == 0 {
+        return;
+    }
+    let dst_stride = dst_width_px * 4;
+    let src_stride = snapshot.width() as usize * 4;
+    let dst_x0 = r.x as usize * 4;
+    let src_x0 = (cache.src_x0 + r.x as usize) * 4;
+    let row_bytes = r.width as usize * 4;
+    for y in r.y as usize..r.bottom() as usize {
+        let dst_off = y * dst_stride + dst_x0;
+        let src_off = (cache.src_y0 + y) * src_stride + src_x0;
+        dst[dst_off..dst_off + row_bytes]
+            .copy_from_slice(&snapshot.bgra[src_off..src_off + row_bytes]);
+    }
+}
+
 fn restore_base_rect(
     dst: &mut [u8],
+    snapshot: &CapturedFrame,
     cache: &MonitorCache,
     width_px: usize,
     curr_highlight: Option<PhysicalRect>,
@@ -825,7 +851,7 @@ fn restore_base_rect(
 ) {
     if let Some(hl) = curr_highlight {
         if let Some(inter) = r.intersect(&hl) {
-            copy_rect_from_slice(dst, &cache.raw_bgra, width_px, inter);
+            copy_rect_from_snapshot(dst, snapshot, cache, width_px, inter);
         }
         let mut strips = [PhysicalRect::default(); 4];
         let n = rect_subtract_stack(r, hl, &mut strips);
@@ -913,17 +939,8 @@ fn blit_cached_background(
         return;
     };
 
-    let stride = mb.width as usize * 4;
-    let sx0 = (sel.x - mb.x) as usize * 4;
-    let sx1 = (sel.right() - mb.x) as usize * 4;
-    let sy0 = (sel.y - mb.y) as usize;
-    let sy1 = (sel.bottom() - mb.y) as usize;
-
-    for y in sy0..sy1 {
-        let row_start = y * stride + sx0;
-        let row_end = y * stride + sx1;
-        dst_bgra[row_start..row_end].copy_from_slice(&cache.raw_bgra[row_start..row_end]);
-    }
+    let local = PhysicalRect::new(sel.x - mb.x, sel.y - mb.y, sel.width, sel.height);
+    copy_rect_from_snapshot(dst_bgra, &session.snapshot, cache, mb.width as usize, local);
 }
 
 #[cfg(test)]

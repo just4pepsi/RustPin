@@ -13,7 +13,7 @@ use std::ptr::null_mut;
 use std::sync::atomic::{AtomicIsize, Ordering};
 use std::sync::Once;
 
-use rustpin_core::{CapturedFrame, PhysicalRect, Rgba};
+use rustpin_core::{CapturedFrame, PhysicalPoint, PhysicalRect, Rgba};
 use rustpin_platform::{
     read_clipboard_content, save_png_with_dialog, write_image_to_clipboard, ClipboardContent,
 };
@@ -220,11 +220,22 @@ pub fn replace_pin_frame(hwnd: HWND, new_frame: CapturedFrame) -> bool {
     }
 }
 
+/// 已关闭贴图的 PNG 压缩归档（较未压缩 BGRA 节省 10×–30× 常驻内存）。
+struct ArchivedPin {
+    origin: PhysicalPoint,
+    png_bytes: Vec<u8>,
+}
+
 thread_local! {
     static ACTIVE_PINS: RefCell<Vec<HWND>> = const { RefCell::new(Vec::new()) };
-    static CLOSED_HISTORY: RefCell<Vec<CapturedFrame>> = const { RefCell::new(Vec::new()) };
+    static CLOSED_HISTORY: RefCell<Vec<ArchivedPin>> = const { RefCell::new(Vec::new()) };
     static CLICK_THROUGH_HWNDS: RefCell<Vec<HWND>> = const { RefCell::new(Vec::new()) };
     static PIN_PREFS: RefCell<PinPrefs> = RefCell::new(PinPrefs::default());
+}
+
+/// 返回当前处于打开状态的贴图窗口数量（供空闲内存回收判断）。
+pub fn active_pin_count() -> usize {
+    ACTIVE_PINS.with(|v| v.borrow().len())
 }
 
 struct PinState {
@@ -367,7 +378,7 @@ pub fn pin_from_clipboard() -> Result<bool, windows::core::Error> {
 /// 恢复最近一次关闭的贴图窗口。
 pub fn restore_last_pin() -> Result<bool, windows::core::Error> {
     let last = CLOSED_HISTORY.with(|h| h.borrow_mut().pop());
-    match last {
+    match last.and_then(|a| CapturedFrame::decode_png(a.origin, &a.png_bytes)) {
         Some(frame) => {
             spawn_pin_window(frame)?;
             Ok(true)
@@ -566,19 +577,25 @@ unsafe extern "system" fn pin_wnd_proc(
                 state.frame.bounds.x = rc.left + m.img_offset_x();
                 state.frame.bounds.y = rc.top + m.img_offset_y();
             }
-            let archived = state.frame.clone();
-            CLOSED_HISTORY.with(|h| {
-                let mut hist = h.borrow_mut();
-                if hist.len() >= MAX_HISTORY {
-                    hist.remove(0);
-                }
-                hist.push(archived);
-            });
+            if let Ok(png_bytes) = state.frame.encode_png() {
+                let archived = ArchivedPin {
+                    origin: PhysicalPoint::new(state.frame.bounds.x, state.frame.bounds.y),
+                    png_bytes,
+                };
+                CLOSED_HISTORY.with(|h| {
+                    let mut hist = h.borrow_mut();
+                    if hist.len() >= MAX_HISTORY {
+                        hist.remove(0);
+                    }
+                    hist.push(archived);
+                });
+            }
             ACTIVE_PINS.with(|v| v.borrow_mut().retain(|&h| h != hwnd));
             CLICK_THROUGH_HWNDS.with(|v| v.borrow_mut().retain(|&h| h != hwnd));
 
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
             drop(Box::from_raw(ptr));
+            crate::memory::reclaim_after_transient_close();
             LRESULT(0)
         }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),

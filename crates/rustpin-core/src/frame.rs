@@ -96,4 +96,42 @@ impl CapturedFrame {
         }
         Ok(out)
     }
+
+    /// 从内存中的 PNG 字节流解码还原为自顶向下 32 位 BGRA 帧（供历史记录与贴图压缩归档复用）。
+    pub fn decode_png(origin: PhysicalPoint, png_bytes: &[u8]) -> Option<Self> {
+        let decoder = png::Decoder::new(std::io::Cursor::new(png_bytes));
+        let mut reader = decoder.read_info().ok()?;
+        let mut buf = vec![0u8; reader.output_buffer_size()?];
+        let info = reader.next_frame(&mut buf).ok()?;
+        let bytes = &buf[..info.buffer_size()];
+        let w = info.width;
+        let h = info.height;
+        let mut bgra = vec![0u8; (w as usize).checked_mul(h as usize)?.checked_mul(4)?];
+
+        match info.color_type {
+            png::ColorType::Rgba => {
+                for (src, dst) in bytes
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .zip(bgra.as_chunks_mut::<4>().0.iter_mut())
+                {
+                    *dst = [src[2], src[1], src[0], src[3]];
+                }
+            }
+            png::ColorType::Rgb => {
+                for (src, dst) in bytes
+                    .as_chunks::<3>()
+                    .0
+                    .iter()
+                    .zip(bgra.as_chunks_mut::<4>().0.iter_mut())
+                {
+                    *dst = [src[2], src[1], src[0], 255];
+                }
+            }
+            _ => return None,
+        }
+
+        Self::new(PhysicalRect::new(origin.x, origin.y, w, h), bgra).ok()
+    }
 }

@@ -7,6 +7,8 @@ mod floating_ui;
 mod history;
 mod history_ui;
 mod icons;
+mod logging;
+mod memory;
 mod overlay;
 mod pin;
 mod record_ui;
@@ -16,6 +18,7 @@ mod settings_ui;
 mod stitch_ui;
 mod text;
 mod theme;
+mod toast;
 mod translate_ui;
 mod updater;
 
@@ -33,16 +36,18 @@ use rustpin_platform::{
     HOTKEY_CAPTURE_ID, HOTKEY_PIN_ID, HOTKEY_TOGGLE_PINS_ID, WM_TRAY_ICON,
 };
 use tracing::{error, info, warn};
-use tracing_subscriber::EnvFilter;
 use windows::core::w;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
-    GetWindowLongPtrW, PostQuitMessage, RegisterClassW, SetWindowLongPtrW, TranslateMessage,
-    GWLP_USERDATA, MSG, WM_COMMAND, WM_HOTKEY, WM_LBUTTONDBLCLK, WM_RBUTTONUP, WNDCLASSW,
-    WS_EX_TOOLWINDOW, WS_POPUP,
+    GetWindowLongPtrW, KillTimer, PostQuitMessage, RegisterClassW, SetTimer, SetWindowLongPtrW,
+    TranslateMessage, GWLP_USERDATA, MSG, WM_COMMAND, WM_HOTKEY, WM_LBUTTONDBLCLK, WM_RBUTTONUP,
+    WM_TIMER, WNDCLASSW, WS_EX_TOOLWINDOW, WS_POPUP,
 };
+
+const TIMER_IDLE_MAINTENANCE: usize = 0x4101;
+const IDLE_MAINTENANCE_MS: u32 = 60_000;
 
 use crate::config::AppConfig;
 use crate::history::HistoryStore;
@@ -280,10 +285,19 @@ impl AppController {
                 warn!("failed to persist annotation prefs: {err}");
             }
         }
-        let Some(outcome) = outcome else {
-            return;
-        };
+        if let Some(outcome) = outcome {
+            self.handle_capture_outcome(&snapshot, outcome, editing_pin);
+        }
+        drop(snapshot);
+        memory::reclaim_with_overlay_state(false);
+    }
 
+    fn handle_capture_outcome(
+        &mut self,
+        snapshot: &CapturedFrame,
+        outcome: CaptureOutcome,
+        editing_pin: Option<HWND>,
+    ) {
         match outcome {
             CaptureOutcome::Cancelled => info!("capture cancelled"),
             CaptureOutcome::OpenHistory => {
@@ -373,7 +387,7 @@ impl AppController {
 }
 
 fn main() {
-    init_logging();
+    logging::init_logging();
     enable_per_monitor_v2();
 
     let _instance = match SingleInstance::acquire() {
@@ -391,11 +405,6 @@ fn main() {
     if let Err(err) = run_app() {
         error!("fatal error: {err}");
     }
-}
-
-fn init_logging() {
-    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
-    tracing_subscriber::fmt().with_env_filter(filter).init();
 }
 
 fn run_app() -> Result<(), PlatformError> {
@@ -463,10 +472,14 @@ fn run_app() -> Result<(), PlatformError> {
         history: HistoryStore::open_default(),
     }));
     pin::set_controller_hwnd(hwnd);
+    record_ui::set_controller_hwnd(hwnd);
     let controller_ptr = Box::into_raw(controller);
     unsafe {
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, controller_ptr as isize);
+        SetTimer(hwnd, TIMER_IDLE_MAINTENANCE, IDLE_MAINTENANCE_MS, None);
     }
+    // 启动完成进入静默托盘后立即修剪初始工作集，压低常驻内存基线。
+    rustpin_platform::trim_working_set();
 
     let mut msg = MSG::default();
     unsafe {
@@ -475,6 +488,7 @@ fn run_app() -> Result<(), PlatformError> {
             DispatchMessageW(&msg);
         }
 
+        let _ = KillTimer(hwnd, TIMER_IDLE_MAINTENANCE);
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
         let _ = DestroyWindow(hwnd);
         drop(Box::from_raw(controller_ptr));
@@ -524,6 +538,19 @@ unsafe extern "system" fn controller_wnd_proc(
                 let (pin_hwnd, frame) = *payload;
                 controller.borrow_mut().start_pin_annotate(pin_hwnd, frame);
             }
+            LRESULT(0)
+        }
+        record_ui::WM_RECORD_FINISHED => {
+            if lparam.0 != 0 {
+                let notice = Box::from_raw(lparam.0 as *mut record_ui::RecordFinishNotice);
+                toast::show_toast(notice.title, notice.subtitle, notice.saved_path);
+                memory::reclaim_after_transient_close();
+            }
+            LRESULT(0)
+        }
+        WM_TIMER if wparam.0 == TIMER_IDLE_MAINTENANCE => {
+            let has_overlay = controller.borrow().overlay.is_some();
+            memory::periodic_idle_maintenance(has_overlay);
             LRESULT(0)
         }
         WM_TRAY_ICON => {

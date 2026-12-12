@@ -333,6 +333,11 @@ thread_local! {
     static ACTIVE_STITCH: RefCell<Option<StitchSessionState>> = const { RefCell::new(None) };
 }
 
+/// 当前是否存在正在运行的长截图会话。
+pub fn is_active() -> bool {
+    ACTIVE_STITCH.with(|slot| slot.borrow().is_some())
+}
+
 /// 启动长截图悬浮框、侧边实时缩略图预览窗与自绘白底圆角工具栏
 pub fn spawn_stitch_session(rect: PhysicalRect) -> Result<(), PlatformError> {
     close_active_stitch();
@@ -495,6 +500,7 @@ fn close_active_stitch() {
             let _ = DestroyWindow(state.preview_hwnd);
             let _ = DestroyWindow(state.bar_hwnd);
         }
+        crate::memory::reclaim_after_transient_close();
     }
 }
 

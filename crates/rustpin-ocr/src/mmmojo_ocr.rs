@@ -182,6 +182,7 @@ struct MojoOcrSession {
     env: *mut c_void,
     shared: Arc<SessionShared>,
     raw_user_data: *mut c_void,
+    last_used: Instant,
 }
 
 // 仅在全局互斥锁保护下访问环境句柄
@@ -240,8 +241,9 @@ pub fn recognize_image_native(
     }
 
     let session = guard
-        .as_ref()
+        .as_mut()
         .ok_or_else(|| OcrError::Failed("本地 OCR 会话初始化失败".into()))?;
+    session.last_used = Instant::now();
 
     wait_ready(&session.shared, Duration::from_secs(6))?;
 
@@ -261,6 +263,9 @@ pub fn recognize_image_native(
     let result = wait_task_result(&session.shared, task_id, Duration::from_secs(12));
     match result {
         Ok(mut ocr) => {
+            if let Some(s) = guard.as_mut() {
+                s.last_used = Instant::now();
+            }
             normalize_bounds(&mut ocr, img_width, img_height);
             Ok(ocr)
         }
@@ -270,6 +275,25 @@ pub fn recognize_image_native(
             }
             Err(OcrError::Failed(err))
         }
+    }
+}
+
+/// 若本地 OCR 长驻子进程已闲置超过 `max_idle`，主动断开并释放后台内存；返回是否执行了释放。
+pub fn shutdown_idle_session(max_idle: Duration) -> bool {
+    let Some(session_lock) = GLOBAL_SESSION.get() else {
+        return false;
+    };
+    let Ok(mut guard) = session_lock.try_lock() else {
+        return false;
+    };
+    let expired = guard
+        .as_ref()
+        .is_some_and(|s| s.last_used.elapsed() >= max_idle);
+    if expired {
+        *guard = None;
+        true
+    } else {
+        false
     }
 }
 
@@ -404,6 +428,7 @@ fn start_session(
         env,
         shared,
         raw_user_data,
+        last_used: Instant::now(),
     })
 }
 

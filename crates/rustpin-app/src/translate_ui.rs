@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Once;
 
 use rustpin_core::{CapturedFrame, PhysicalPoint, PhysicalRect, Rgba};
@@ -44,6 +45,12 @@ const WM_OCR_DONE: u32 = WM_USER + 41;
 const WM_TRANS_READY: u32 = WM_USER + 42;
 
 static REGISTER_CLASS: Once = Once::new();
+static ACTIVE_TRANSLATE_COUNT: AtomicUsize = AtomicUsize::new(0);
+
+/// 返回当前处于打开状态的文字识别/翻译窗口数量。
+pub fn active_count() -> usize {
+    ACTIVE_TRANSLATE_COUNT.load(Ordering::Relaxed)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BtnId {
@@ -433,6 +440,7 @@ pub fn spawn_translate_window(
 
     unsafe {
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, Box::into_raw(state) as isize);
+        ACTIVE_TRANSLATE_COUNT.fetch_add(1, Ordering::Relaxed);
         let _ = ShowWindow(hwnd, SW_SHOW);
         let _ = InvalidateRect(hwnd, None, false);
     }
@@ -1262,6 +1270,8 @@ unsafe extern "system" fn translate_wnd_proc(
                 let st = Box::from_raw(ptr);
                 let _ = DeleteObject(st.edit_font);
                 SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+                ACTIVE_TRANSLATE_COUNT.fetch_sub(1, Ordering::Relaxed);
+                crate::memory::reclaim_after_transient_close();
             }
             LRESULT(0)
         }

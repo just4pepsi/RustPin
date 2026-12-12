@@ -1,9 +1,8 @@
-use std::fs::{self, File};
-use std::io::BufReader;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use rustpin_core::{CapturedFrame, PhysicalRect};
+use rustpin_core::{CapturedFrame, PhysicalPoint};
 
 use crate::config::AppConfig;
 
@@ -151,47 +150,15 @@ impl HistoryStore {
 
     /// 从历史 PNG 解码还原为 BGRA `CapturedFrame`（用于一键重新贴图/复制）。
     pub fn load_frame(path: &Path) -> Option<CapturedFrame> {
-        let file = File::open(path).ok()?;
-        let decoder = png::Decoder::new(BufReader::new(file));
-        let mut reader = decoder.read_info().ok()?;
-        let mut buf = vec![0u8; reader.output_buffer_size()?];
-        let info = reader.next_frame(&mut buf).ok()?;
-        let bytes = &buf[..info.buffer_size()];
-        let w = info.width;
-        let h = info.height;
-        let mut bgra = vec![0u8; (w as usize) * (h as usize) * 4];
-
-        match info.color_type {
-            png::ColorType::Rgba => {
-                for (src, dst) in bytes
-                    .as_chunks::<4>()
-                    .0
-                    .iter()
-                    .zip(bgra.as_chunks_mut::<4>().0.iter_mut())
-                {
-                    *dst = [src[2], src[1], src[0], src[3]];
-                }
-            }
-            png::ColorType::Rgb => {
-                for (src, dst) in bytes
-                    .as_chunks::<3>()
-                    .0
-                    .iter()
-                    .zip(bgra.as_chunks_mut::<4>().0.iter_mut())
-                {
-                    *dst = [src[2], src[1], src[0], 255];
-                }
-            }
-            _ => return None,
-        }
-
-        CapturedFrame::new(PhysicalRect::new(0, 0, w, h), bgra).ok()
+        let bytes = fs::read(path).ok()?;
+        CapturedFrame::decode_png(PhysicalPoint::new(0, 0), &bytes)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rustpin_core::PhysicalRect;
 
     #[test]
     fn history_record_trim_and_reload_frame() {

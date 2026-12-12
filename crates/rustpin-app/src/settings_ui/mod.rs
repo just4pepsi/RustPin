@@ -350,6 +350,11 @@ thread_local! {
     static SETTINGS_WIN: RefCell<Option<SettingsState>> = const { RefCell::new(None) };
 }
 
+/// 当前设置中心窗口是否处于打开状态。
+pub fn is_open() -> bool {
+    SETTINGS_WIN.with(|slot| slot.borrow().is_some())
+}
+
 /// 当前设置中心是否正在录制全局快捷键。
 pub fn is_recording_hotkey() -> bool {
     SETTINGS_WIN.with(|slot| {
@@ -1493,6 +1498,7 @@ unsafe extern "system" fn settings_wnd_proc(
             if let Some(f) = font {
                 let _ = DeleteObject(f);
             }
+            crate::memory::reclaim_after_transient_close();
             LRESULT(0)
         }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),

@@ -3,6 +3,7 @@ pub mod dpi;
 pub mod error;
 pub mod hotkey;
 pub mod instance;
+pub mod memory;
 pub mod monitor;
 pub mod save;
 pub mod tray;
@@ -18,6 +19,7 @@ pub use hotkey::{
     HOTKEY_PIN_ID, HOTKEY_TOGGLE_PINS_ID,
 };
 pub use instance::SingleInstance;
+pub use memory::trim_working_set;
 pub use monitor::enumerate_monitors;
 pub use save::{
     local_datetime_stamp, pick_file_dialog, pick_folder_dialog, save_file_dialog,

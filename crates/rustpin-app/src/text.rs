@@ -331,6 +331,14 @@ thread_local! {
     static DWRITE_ENGINE: RefCell<Option<Option<DwriteEngine>>> = const { RefCell::new(None) };
 }
 
+/// 在应用进入托盘空闲状态时释放线程级 Direct2D / DirectWrite 渲染目标与字宽缓存，
+/// 下次打开任意 UI 时自动按需重建。
+pub fn release_dwrite_cache() {
+    DWRITE_ENGINE.with(|cell| {
+        *cell.borrow_mut() = None;
+    });
+}
+
 fn with_dwrite<R>(f: impl FnOnce(&mut DwriteEngine) -> R) -> Option<R> {
     DWRITE_ENGINE.with(|cell| {
         let mut slot = cell.borrow_mut();

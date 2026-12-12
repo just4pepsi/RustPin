@@ -18,6 +18,25 @@ fn main() {
             println!("cargo:rustc-link-arg=/MANIFEST:EMBED");
             println!("cargo:rustc-link-arg=/MANIFESTINPUT:{}", manifest.display());
 
+            // 将按需使用的重型图形、多媒体、网络与对话框系统 DLL 设为延迟加载，
+            // 降低静默常驻托盘时的初始内存占用与冷启动时间。
+            const DELAYLOAD_DLLS: &[&str] = &[
+                "d2d1.dll",
+                "d3d11.dll",
+                "dxgi.dll",
+                "dwrite.dll",
+                "mfplat.dll",
+                "mfreadwrite.dll",
+                "winhttp.dll",
+                "comdlg32.dll",
+                "imm32.dll",
+            ];
+            println!("cargo:rustc-link-lib=delayimp");
+            println!("cargo:rustc-link-arg-bin=rustpin=/IGNORE:4199");
+            for dll in DELAYLOAD_DLLS {
+                println!("cargo:rustc-link-arg-bin=rustpin=/DELAYLOAD:{dll}");
+            }
+
             if rc_file.exists() && icon_file.exists() {
                 embed_icon_resource(&rc_file);
             }

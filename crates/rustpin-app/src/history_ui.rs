@@ -76,6 +76,11 @@ thread_local! {
     static HISTORY_WIN: RefCell<Option<HistoryWinState>> = const { RefCell::new(None) };
 }
 
+/// 当前历史记录窗口是否处于打开状态。
+pub fn is_open() -> bool {
+    HISTORY_WIN.with(|slot| slot.borrow().is_some())
+}
+
 fn build_thumbnail(frame: &CapturedFrame, max_w: usize, max_h: usize) -> ThumbImage {
     let sw = frame.width() as usize;
     let sh = frame.height() as usize;
@@ -856,6 +861,7 @@ unsafe extern "system" fn history_wnd_proc(
             HISTORY_WIN.with(|slot| {
                 slot.borrow_mut().take();
             });
+            crate::memory::reclaim_after_transient_close();
             LRESULT(0)
         }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
