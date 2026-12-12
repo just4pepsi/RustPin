@@ -12,6 +12,7 @@ mod pages;
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::process::Command;
+use std::sync::mpsc::{self, Receiver};
 
 use rustpin_core::{PhysicalPoint, PhysicalRect, Rgba};
 use rustpin_ocr::{detect_local_ocr_paths, AiVisionOcrEngine};
@@ -35,13 +36,13 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::WindowsAndMessaging::{
     CallWindowProcW, CreateWindowExW, DefWindowProcW, GetClientRect, GetParent, GetSystemMetrics,
     GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW, KillTimer, MoveWindow, PostMessageW,
-    RegisterClassW, SendMessageW, SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowTextW,
-    ShowWindow, CS_HREDRAW, CS_VREDRAW, EN_CHANGE, EN_KILLFOCUS, ES_AUTOHSCROLL, GWLP_USERDATA,
-    GWLP_WNDPROC, HTCLIENT, MINMAXINFO, SM_CXSCREEN, SM_CYSCREEN, SW_HIDE, SW_SHOW, WM_CHAR,
-    WM_COMMAND, WM_CTLCOLOREDIT, WM_DESTROY, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KEYDOWN,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_SETCURSOR, WM_SETFONT,
-    WM_SIZE, WM_SYSKEYDOWN, WM_TIMER, WM_USER, WNDCLASSW, WNDPROC, WS_CHILD, WS_CLIPCHILDREN,
-    WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+    PostQuitMessage, RegisterClassW, SendMessageW, SetForegroundWindow, SetTimer,
+    SetWindowLongPtrW, SetWindowTextW, ShowWindow, CS_HREDRAW, CS_VREDRAW, EN_CHANGE, EN_KILLFOCUS,
+    ES_AUTOHSCROLL, GWLP_USERDATA, GWLP_WNDPROC, HTCLIENT, MINMAXINFO, SM_CXSCREEN, SM_CYSCREEN,
+    SW_HIDE, SW_SHOW, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT, WM_DESTROY, WM_ERASEBKGND,
+    WM_GETMINMAXINFO, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+    WM_PAINT, WM_SETCURSOR, WM_SETFONT, WM_SIZE, WM_SYSKEYDOWN, WM_TIMER, WM_USER, WNDCLASSW,
+    WNDPROC, WS_CHILD, WS_CLIPCHILDREN, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
 };
 
 use crate::canvas::COLOR_PALETTE;
@@ -57,20 +58,32 @@ use crate::text::{FontSet, TextAlign, TextRun, TextStyle};
 use crate::theme::{
     PanelTheme, ACCENT, PANEL_CANVAS_BG, TOOLBAR_BORDER, TOOLBAR_HOVER, TOOLBAR_ICON, WHITE,
 };
-use crate::updater::{check_github_latest_release, UpdateCheckResult};
+use crate::updater::{
+    check_latest_release, download_and_install, DownloadProgress, UpdateCheckResult, UpdateSource,
+    UpdateSourcePref,
+};
 
 use self::controls::{draw_overlay_layer, OverlaySnapshot, PageCtx};
 use self::pages::{render_active_tab, TabView};
 
 const SETTINGS_CLASS: windows::core::PCWSTR = w!("RustPin.SettingsWindow");
 const WM_AI_TEST_DONE: u32 = WM_USER + 61;
-const WM_UPDATE_CHECK_DONE: u32 = WM_USER + 62;
+const TIMER_UPDATE: usize = 103;
 const EM_SETSEL: u32 = 0x00B1;
 const EM_SETPASSWORDCHAR: u32 = 0x00CC;
 const TIMER_NOTICE_HIDE: usize = 101;
 const TIMER_RESET_CONFIRM: usize = 102;
 const NOTICE_DURATION_MS: u32 = 3500;
 const RESET_CONFIRM_DURATION_MS: u32 = 3500;
+
+pub(super) const UPDATE_SOURCE_OPTIONS: [(&str, &str); 2] =
+    [("cnb", "CNB 国内源"), ("github", "GitHub")];
+
+enum UpdateEvent {
+    Checked(UpdateCheckResult),
+    Progress(DownloadProgress),
+    Installed(Result<(), String>),
+}
 
 pub(super) const AI_PROTOCOL_OPTIONS: [(&str, &str); 3] = [
     ("openai", "OpenAI 兼容协议（/chat/completions）"),
@@ -193,6 +206,7 @@ impl SettingsTab {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum DropdownId {
+    UpdateSource,
     HistoryLimit,
     SnapMode,
     PinCardStyle,
@@ -266,7 +280,7 @@ pub(super) enum ControlId {
     AutoDetectLocalOcr,
     TestAiOcr,
     CheckUpdate,
-    OpenReleaseUrl,
+    InstallUpdate,
     ScrollbarTrack,
     ScrollbarThumb,
 }
@@ -342,6 +356,10 @@ struct SettingsState {
     ai_test_status: Option<(bool, String)>,
     update_checking: bool,
     update_status: Option<(bool, String, Option<String>)>,
+    update_available: Option<(String, UpdateSource)>,
+    update_installing: bool,
+    download_progress: Option<DownloadProgress>,
+    update_events: Option<Receiver<UpdateEvent>>,
     hits: Vec<HitItem>,
     on_saved: Box<dyn Fn(AppConfig) -> (ActiveHotkeys, Option<String>)>,
 }
@@ -512,6 +530,10 @@ pub fn open_settings_window(
             ai_test_status: None,
             update_checking: false,
             update_status: None,
+            update_available: None,
+            update_installing: false,
+            download_progress: None,
+            update_events: None,
             hits: Vec::with_capacity(36),
             on_saved: Box::new(on_saved),
         });
@@ -699,6 +721,9 @@ fn render_settings(st: &mut SettingsState, hdc: HDC) {
             ai_testing: st.ai_testing,
             ai_test_status: st.ai_test_status.as_ref(),
             update_checking: st.update_checking,
+            update_installing: st.update_installing,
+            update_available: st.update_available.is_some(),
+            download_progress: st.download_progress,
             update_status: st.update_status.as_ref(),
         };
         let cy = {
@@ -951,6 +976,9 @@ unsafe extern "system" fn settings_wnd_proc(
         }
         WM_TIMER => {
             let timer_id = wparam.0;
+            if timer_id == TIMER_UPDATE {
+                return poll_update_events(hwnd);
+            }
             SETTINGS_WIN.with(|slot| {
                 if let Some(st) = slot.borrow_mut().as_mut() {
                     if timer_id == TIMER_NOTICE_HIDE {
@@ -999,36 +1027,13 @@ unsafe extern "system" fn settings_wnd_proc(
             }
             LRESULT(0)
         }
-        WM_UPDATE_CHECK_DONE => {
-            if lparam.0 != 0 {
-                let res = Box::from_raw(lparam.0 as *mut UpdateCheckResult);
-                SETTINGS_WIN.with(|slot| {
-                    if let Some(st) = slot.borrow_mut().as_mut() {
-                        st.update_checking = false;
-                        st.update_status = Some(match *res {
-                            UpdateCheckResult::UpToDate { current } => {
-                                (true, format!("✓ 当前已是最新版本 (v{current})"), None)
-                            }
-                            UpdateCheckResult::UpdateAvailable {
-                                current,
-                                latest,
-                                url,
-                            } => (
-                                true,
-                                format!("发现新版本 {latest}（当前 v{current}）"),
-                                Some(url),
-                            ),
-                            UpdateCheckResult::NoReleasePublished { current } => (
-                                true,
-                                format!("暂未发布线上 Release（当前 v{current}）"),
-                                None,
-                            ),
-                            UpdateCheckResult::Failed(err) => (false, format!("✗ {err}"), None),
-                        });
-                        let _ = InvalidateRect(hwnd, None, false);
-                    }
-                });
-            }
+        WM_CLOSE
+            if SETTINGS_WIN.with(|slot| {
+                slot.borrow()
+                    .as_ref()
+                    .is_some_and(|st| st.update_installing)
+            }) =>
+        {
             LRESULT(0)
         }
         WM_SETCURSOR => {
@@ -1298,32 +1303,39 @@ unsafe extern "system" fn settings_wnd_proc(
                         }
                         Some((ControlId::CheckUpdate, _)) => {
                             st.open_dropdown = None;
-                            if !st.update_checking {
+                            if !st.update_checking && !st.update_installing {
                                 st.update_checking = true;
                                 st.update_status = None;
-                                let hwnd_raw = hwnd.0 as isize;
+                                st.update_available = None;
+                                st.download_progress = None;
+                                let (tx, rx) = mpsc::channel();
+                                st.update_events = Some(rx);
+                                let pref = UpdateSourcePref::from_key(&st.config.update_source);
+                                let _ = SetTimer(hwnd, TIMER_UPDATE, 150, None);
                                 std::thread::spawn(move || {
-                                    let res = check_github_latest_release();
-                                    let payload = Box::into_raw(Box::new(res));
-                                    unsafe {
-                                        let _ = PostMessageW(
-                                            HWND(hwnd_raw as *mut _),
-                                            WM_UPDATE_CHECK_DONE,
-                                            WPARAM(0),
-                                            LPARAM(payload as isize),
-                                        );
-                                    }
+                                    let _ =
+                                        tx.send(UpdateEvent::Checked(check_latest_release(pref)));
                                 });
                             }
                         }
-                        Some((ControlId::OpenReleaseUrl, _)) => {
+                        Some((ControlId::InstallUpdate, _)) => {
                             st.open_dropdown = None;
-                            if let Some((_, _, Some(url))) = &st.update_status {
-                                use std::os::windows::process::CommandExt;
-                                let _ = Command::new("cmd")
-                                    .args(["/C", "start", "", url])
-                                    .creation_flags(0x0800_0000)
-                                    .spawn();
+                            if !st.update_installing {
+                                if let Some((tag, source)) = st.update_available.clone() {
+                                    st.update_installing = true;
+                                    st.download_progress = None;
+                                    st.update_status =
+                                        Some((true, "正在下载并校验安装包...".into(), None));
+                                    let (tx, rx) = mpsc::channel();
+                                    st.update_events = Some(rx);
+                                    let _ = SetTimer(hwnd, TIMER_UPDATE, 150, None);
+                                    std::thread::spawn(move || {
+                                        let result = download_and_install(&tag, source, &mut |p| {
+                                            let _ = tx.send(UpdateEvent::Progress(p));
+                                        });
+                                        let _ = tx.send(UpdateEvent::Installed(result));
+                                    });
+                                }
                             }
                         }
                         Some((ControlId::OpenConfigDir, _)) => {
@@ -1491,6 +1503,7 @@ unsafe extern "system" fn settings_wnd_proc(
             }
         }
         WM_DESTROY => {
+            let _ = KillTimer(hwnd, TIMER_UPDATE);
             let _ = KillTimer(hwnd, TIMER_NOTICE_HIDE);
             let _ = KillTimer(hwnd, TIMER_RESET_CONFIRM);
             let font =
@@ -1503,6 +1516,92 @@ unsafe extern "system" fn settings_wnd_proc(
         }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
     }
+}
+
+unsafe fn poll_update_events(hwnd: HWND) -> LRESULT {
+    let mut installed = false;
+    SETTINGS_WIN.with(|slot| {
+        if let Some(st) = slot.borrow_mut().as_mut() {
+            let mut finished = false;
+            if let Some(rx) = &st.update_events {
+                for event in rx.try_iter() {
+                    match event {
+                        UpdateEvent::Checked(res) => {
+                            finished = true;
+                            st.update_checking = false;
+                            st.update_available = match &res {
+                                UpdateCheckResult::UpdateAvailable { latest, source, .. } => {
+                                    Some((latest.clone(), *source))
+                                }
+                                _ => None,
+                            };
+                            st.update_status = Some(match res {
+                                UpdateCheckResult::UpToDate { current, source } => (
+                                    true,
+                                    format!("✓ 当前已是最新版本 (v{current} · {})", source.label()),
+                                    None,
+                                ),
+                                UpdateCheckResult::UpdateAvailable {
+                                    current,
+                                    latest,
+                                    url,
+                                    source,
+                                } => (
+                                    true,
+                                    format!(
+                                        "发现新版本 {latest}（当前 v{current} · {}）",
+                                        source.label()
+                                    ),
+                                    Some(url),
+                                ),
+                                UpdateCheckResult::NoReleasePublished { current } => (
+                                    true,
+                                    format!("暂未发布线上 Release（当前 v{current}）"),
+                                    None,
+                                ),
+                                UpdateCheckResult::Failed(err) => (false, format!("✗ {err}"), None),
+                            });
+                        }
+                        UpdateEvent::Progress(p) => {
+                            st.download_progress = Some(p);
+                            let message = match p.total {
+                                Some(total) => format!(
+                                    "正在下载并校验：{}%",
+                                    (p.received.saturating_mul(100) / total.max(1)).min(100)
+                                ),
+                                None => {
+                                    format!("正在下载并校验：{} MB", p.received / (1024 * 1024))
+                                }
+                            };
+                            st.update_status = Some((
+                                true,
+                                message,
+                                st.update_status.as_ref().and_then(|s| s.2.clone()),
+                            ));
+                        }
+                        UpdateEvent::Installed(Ok(())) => {
+                            installed = true;
+                            finished = true;
+                        }
+                        UpdateEvent::Installed(Err(err)) => {
+                            st.update_status = Some((false, format!("更新失败：{err}"), None));
+                            finished = true;
+                        }
+                    }
+                }
+            }
+            if finished {
+                st.update_installing = false;
+                st.update_events = None;
+                let _ = KillTimer(hwnd, TIMER_UPDATE);
+            }
+            let _ = InvalidateRect(hwnd, None, false);
+        }
+    });
+    if installed {
+        PostQuitMessage(0);
+    }
+    LRESULT(0)
 }
 
 fn apply_dropdown_choice(st: &mut SettingsState, dd_id: DropdownId, idx: usize) {
@@ -1578,6 +1677,17 @@ fn apply_dropdown_choice(st: &mut SettingsState, dd_id: DropdownId, idx: usize) 
                 st.config.ai_ocr_protocol = k.to_string();
                 st.ai_test_status = None;
                 persist_config(st, "接口协议已保存", false);
+            }
+        }
+        DropdownId::UpdateSource => {
+            if st.update_checking || st.update_installing {
+                return;
+            }
+            if let Some(&(key, _)) = UPDATE_SOURCE_OPTIONS.get(idx) {
+                st.config.update_source = key.to_string();
+                st.update_available = None;
+                st.update_status = None;
+                persist_config(st, "更新源已保存", false);
             }
         }
     }

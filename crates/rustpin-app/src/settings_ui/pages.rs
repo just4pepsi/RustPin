@@ -29,8 +29,8 @@ use super::{
     ActiveHotkeys, ControlId, DropdownId, HitItem, HotkeyTarget, InputId, SettingsTab,
     AI_PROTOCOL_OPTIONS, ANNO_CORNER_RADIUS_OPTIONS, ANNO_TEXT_SIZE_OPTIONS,
     ANNO_THICKNESS_OPTIONS, HISTORY_LIMIT_OPTIONS, OCR_OPTIONS, PIN_CARD_STYLE_OPTIONS,
-    PIN_DBLCLK_OPTIONS, SAVE_NAME_FORMAT_OPTIONS, SNAP_MODE_OPTIONS, WATERMARK_ANGLE_OPTIONS,
-    WATERMARK_OPACITY_OPTIONS,
+    PIN_DBLCLK_OPTIONS, SAVE_NAME_FORMAT_OPTIONS, SNAP_MODE_OPTIONS, UPDATE_SOURCE_OPTIONS,
+    WATERMARK_ANGLE_OPTIONS, WATERMARK_OPACITY_OPTIONS,
 };
 
 /// 供分页绘制只读访问的运行时状态视图（解耦对 `SettingsState` 内部可变字段的借用冲突）。
@@ -42,6 +42,9 @@ pub(super) struct TabView<'a> {
     pub ai_testing: bool,
     pub ai_test_status: Option<&'a (bool, String)>,
     pub update_checking: bool,
+    pub update_installing: bool,
+    pub update_available: bool,
+    pub download_progress: Option<crate::updater::DownloadProgress>,
     pub update_status: Option<&'a (bool, String, Option<String>)>,
 }
 
@@ -1477,7 +1480,7 @@ fn render_about_tab(ctx: &mut PageCtx<'_, '_>, view: &TabView<'_>, cy: i32) -> i
     let s = ctx.scale();
     let ix = ctx.inner_x();
 
-    let card_h = pt.card_pad_y * 2 + pt.row_h * 5;
+    let card_h = pt.card_pad_y * 2 + pt.row_h * 6;
     draw_panel_card(
         ctx.surface,
         PhysicalRect::new(ctx.content_x, cy, ctx.content_w as u32, card_h as u32),
@@ -1502,6 +1505,19 @@ fn render_about_tab(ctx: &mut PageCtx<'_, '_>, view: &TabView<'_>, cy: i32) -> i
     );
     ry += pt.row_h;
 
+    ctx.dropdown_row(
+        ry,
+        "检测更新源",
+        UPDATE_SOURCE_OPTIONS
+            .iter()
+            .find(|(key, _)| *key == view.config.update_source)
+            .map(|(_, label)| *label)
+            .unwrap_or(UPDATE_SOURCE_OPTIONS[0].1),
+        DropdownId::UpdateSource,
+        true,
+    );
+    ry += pt.row_h;
+
     // 检查更新行
     let upd_w = (128.0 * s).round() as i32;
     let upd_rc = PhysicalRect::new(
@@ -1522,7 +1538,7 @@ fn render_about_tab(ctx: &mut PageCtx<'_, '_>, view: &TabView<'_>, cy: i32) -> i
         ButtonStyle {
             variant: ButtonVariant::Primary,
             hovered: ctx.hovered == Some(ControlId::CheckUpdate),
-            disabled: view.update_checking,
+            disabled: view.update_checking || view.update_installing,
         },
         pt,
         ctx.texts,
@@ -1533,23 +1549,27 @@ fn render_about_tab(ctx: &mut PageCtx<'_, '_>, view: &TabView<'_>, cy: i32) -> i
     });
 
     let mut status_left = upd_rc.right() + (12.0 * s).round() as i32;
-    if let Some((_, _, Some(_))) = view.update_status {
+    if view.update_available {
         let dl_w = (96.0 * s).round() as i32;
         let dl_rc = PhysicalRect::new(status_left, upd_rc.y, dl_w as u32, pt.btn_h as u32);
         draw_modern_button(
             ctx.surface,
             dl_rc,
-            "前往下载",
+            if view.update_installing {
+                "正在更新..."
+            } else {
+                "立即更新"
+            },
             ButtonStyle {
                 variant: ButtonVariant::Secondary,
-                hovered: ctx.hovered == Some(ControlId::OpenReleaseUrl),
-                disabled: false,
+                hovered: ctx.hovered == Some(ControlId::InstallUpdate),
+                disabled: view.update_installing,
             },
             pt,
             ctx.texts,
         );
         ctx.hits.push(HitItem {
-            id: ControlId::OpenReleaseUrl,
+            id: ControlId::InstallUpdate,
             rect: dl_rc,
         });
         status_left = dl_rc.right() + (12.0 * s).round() as i32;
@@ -1557,14 +1577,26 @@ fn render_about_tab(ctx: &mut PageCtx<'_, '_>, view: &TabView<'_>, cy: i32) -> i
 
     let (upd_msg, upd_color) = if view.update_checking {
         (
-            "正在查询 GitHub Releases 最新版本...".to_string(),
+            if view.update_installing {
+                "正在下载并校验安装包..."
+            } else {
+                "正在检查更新..."
+            }
+            .to_string(),
             TEXT_HINT,
         )
     } else if let Some((ok, msg, _)) = view.update_status {
         (msg.clone(), if *ok { SUCCESS_TEXT } else { DANGER })
     } else {
         (
-            "通过 GitHub Releases 检查便携版新版本".to_string(),
+            format!(
+                "通过 {} 检查和下载更新",
+                if view.config.update_source == "github" {
+                    "GitHub"
+                } else {
+                    "CNB 国内源"
+                }
+            ),
             TEXT_HINT,
         )
     };
@@ -1578,6 +1610,39 @@ fn render_about_tab(ctx: &mut PageCtx<'_, '_>, view: &TabView<'_>, cy: i32) -> i
         align: TextAlign::LeftEllipsis,
         color: upd_color,
     });
+    if view.update_installing {
+        let bar_width = (ctx.content_x + ctx.content_w - pt.card_pad_x - status_left).max(24);
+        let bar_y = ry + pt.row_h - (5.0 * s).round() as i32;
+        let bar_h = (3.0 * s).round().max(2.0) as i32;
+        ctx.surface.fill_rounded_rect(
+            PhysicalRect::new(status_left, bar_y, bar_width as u32, bar_h as u32),
+            bar_h as f32 / 2.0,
+            PANEL_DIVIDER,
+        );
+        if let Some(progress) = view.download_progress {
+            if let Some(total) = progress.total {
+                let filled =
+                    (bar_width as u64 * progress.received.min(total) / total.max(1)) as i32;
+                if filled > 0 {
+                    ctx.surface.fill_rounded_rect(
+                        PhysicalRect::new(status_left, bar_y, filled as u32, bar_h as u32),
+                        bar_h as f32 / 2.0,
+                        ACCENT,
+                    );
+                }
+            } else {
+                let moving_width = (bar_width / 4).max(18);
+                let travel = (bar_width - moving_width).max(1) as u64;
+                let phase = progress.received / (64 * 1024) % (travel * 2);
+                let moving_x = status_left + phase.min(travel).min(travel * 2 - phase) as i32;
+                ctx.surface.fill_rounded_rect(
+                    PhysicalRect::new(moving_x, bar_y, moving_width as u32, bar_h as u32),
+                    bar_h as f32 / 2.0,
+                    ACCENT,
+                );
+            }
+        }
+    }
     ctx.draw_row_divider(ry, pt.row_h);
     ry += pt.row_h;
 

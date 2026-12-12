@@ -15,6 +15,7 @@ mod record_ui;
 mod render;
 mod session;
 mod settings_ui;
+mod sha256;
 mod stitch_ui;
 mod text;
 mod theme;
@@ -402,6 +403,7 @@ fn main() {
         }
     };
 
+    updater::cleanup_stale_update_files();
     if let Err(err) = run_app() {
         error!("fatal error: {err}");
     }

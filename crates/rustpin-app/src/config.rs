@@ -109,6 +109,8 @@ pub struct AppConfig {
     pub ai_ocr_model: String,
     pub ai_ocr_api_key: String,
     pub auto_start: bool,
+    /// 检查更新源：`auto`（CNB 优先，失败降级 GitHub）/ `cnb` / `github`。
+    pub update_source: String,
     pub show_shortcut_guide: bool,
     pub default_window_snap: bool,
     pub history_limit: usize,
@@ -142,6 +144,7 @@ impl Default for AppConfig {
             ai_ocr_model: String::new(),
             ai_ocr_api_key: String::new(),
             auto_start: false,
+            update_source: "cnb".into(),
             show_shortcut_guide: true,
             default_window_snap: false,
             history_limit: 50,
@@ -335,6 +338,10 @@ impl AppConfig {
             escape_toml(&self.ai_ocr_api_key)
         ));
         out.push_str(&format!("auto_start = {}\n", self.auto_start));
+        out.push_str(&format!(
+            "update_source = \"{}\"\n",
+            escape_toml(&self.update_source)
+        ));
         out.push_str(&format!(
             "show_shortcut_guide = {}\n",
             self.show_shortcut_guide
@@ -539,6 +546,12 @@ impl AppConfig {
                     let s = unescape_toml(val);
                     if matches!(s.as_str(), "openai" | "ollama" | "anthropic") {
                         cfg.ai_ocr_protocol = s;
+                    }
+                }
+                "update_source" => {
+                    let s = unescape_toml(val);
+                    if matches!(s.as_str(), "auto" | "cnb" | "github") {
+                        cfg.update_source = if s == "auto" { "cnb".into() } else { s };
                     }
                 }
                 "ai_ocr_endpoint" => cfg.ai_ocr_endpoint = unescape_toml(val),
@@ -924,6 +937,7 @@ mod tests {
             ai_ocr_model: "gpt-4o-mini".into(),
             ai_ocr_api_key: "sk-test-123".into(),
             auto_start: true,
+            update_source: "github".into(),
             show_shortcut_guide: false,
             default_window_snap: true,
             history_limit: 80,

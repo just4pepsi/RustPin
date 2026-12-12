@@ -1,31 +1,139 @@
+//! 在线更新：多源版本检测（CNB / GitHub）+ 应用内一键热更新（下载 → SHA-256 校验 → 原子替换 → 自动重启）。
+
 use std::ffi::c_void;
+use std::fs::{self, File};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use windows::core::{HSTRING, PCWSTR};
 use windows::Win32::Networking::WinHttp::{
     WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryDataAvailable,
     WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest,
-    WinHttpSetTimeouts, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_FLAG_SECURE,
-    WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE,
+    WinHttpSetOption, WinHttpSetTimeouts, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+    WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_DISABLE_REDIRECTS, WINHTTP_FLAG_SECURE,
+    WINHTTP_OPTION_DISABLE_FEATURE, WINHTTP_QUERY_CONTENT_LENGTH, WINHTTP_QUERY_FLAG_NUMBER,
+    WINHTTP_QUERY_LOCATION, WINHTTP_QUERY_STATUS_CODE,
 };
 
+use crate::sha256::{parse_sha256_text, Sha256};
+
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
-const RELEASES_PAGE_URL: &str = "https://github.com/just4pepsi/RustPin/releases";
+/// 热更新后新进程的启动参数：等待旧进程释放单实例锁后再接管。
+pub const AFTER_UPDATE_ARG: &str = "--after-update";
+
+const CNB_HOST: &str = "cnb.cool";
+const CNB_API_HOST: &str = "api.cnb.cool";
+const CNB_REPO: &str = "rustpin.cnb/RustPin";
+
+const GITHUB_HOST: &str = "github.com";
+const GITHUB_API_HOST: &str = "api.github.com";
+const GITHUB_REPO: &str = "just4pepsi/RustPin";
+
+const ASSET_NAME: &str = "rustpin.exe";
+const CHECKSUM_ASSET_NAME: &str = "rustpin.exe.sha256";
+const MIN_EXE_SIZE: u64 = 64 * 1024;
+const MAX_EXE_SIZE: u64 = 256 * 1024 * 1024;
+
+static INSTALL_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
+
+/// 单个更新源。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UpdateSource {
+    Cnb,
+    GitHub,
+}
+
+impl UpdateSource {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Cnb => "CNB 国内源",
+            Self::GitHub => "GitHub",
+        }
+    }
+
+    fn release_page_url(self, tag: &str) -> String {
+        match self {
+            Self::Cnb => format!("https://{CNB_HOST}/{CNB_REPO}/-/releases/tag/{tag}"),
+            Self::GitHub => format!("https://{GITHUB_HOST}/{GITHUB_REPO}/releases/tag/{tag}"),
+        }
+    }
+
+    fn asset_url(self, tag: &str, name: &str) -> String {
+        match self {
+            Self::Cnb => format!("https://{CNB_HOST}/{CNB_REPO}/-/releases/download/{tag}/{name}"),
+            Self::GitHub => {
+                format!("https://{GITHUB_HOST}/{GITHUB_REPO}/releases/download/{tag}/{name}")
+            }
+        }
+    }
+}
+
+/// 用户在设置中选择的更新源策略。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UpdateSourcePref {
+    Cnb,
+    GitHub,
+}
+
+impl UpdateSourcePref {
+    pub fn from_key(key: &str) -> Self {
+        match key {
+            "cnb" => Self::Cnb,
+            "github" => Self::GitHub,
+            _ => Self::Cnb,
+        }
+    }
+
+    fn sources(self) -> &'static [UpdateSource] {
+        match self {
+            Self::Cnb => &[UpdateSource::Cnb],
+            Self::GitHub => &[UpdateSource::GitHub],
+        }
+    }
+}
 
 #[derive(Debug, Clone)]
 pub enum UpdateCheckResult {
     UpToDate {
         current: String,
+        source: UpdateSource,
     },
     UpdateAvailable {
         current: String,
         latest: String,
         url: String,
+        source: UpdateSource,
     },
     NoReleasePublished {
         current: String,
     },
     Failed(String),
 }
+
+/// 下载进度（字节）。
+#[derive(Debug, Clone, Copy)]
+pub struct DownloadProgress {
+    pub received: u64,
+    pub total: Option<u64>,
+}
+
+enum ProbeOutcome {
+    Found { tag: String, url: String },
+    NoRelease,
+    Unavailable(String),
+}
+
+struct HttpResponse {
+    status: u32,
+    location: Option<String>,
+    body: String,
+}
+
+// ---------------------------------------------------------------------------
+// 版本号与文本解析工具
+// ---------------------------------------------------------------------------
 
 /// 解析形如 `v0.2.1` 或 `0.2.1-beta` 的语义化版本号。
 pub fn parse_semver(tag: &str) -> Option<(u32, u32, u32)> {
@@ -45,145 +153,812 @@ pub fn is_newer_version(current: &str, latest: &str) -> bool {
     }
 }
 
-/// 从 GitHub Releases JSON 响应中提取指定字符串字段（零外部依赖）。
-pub fn extract_json_string(json: &str, key: &str) -> Option<String> {
-    let needle = format!("\"{key}\"");
-    let start = json.find(&needle)? + needle.len();
-    let rest = json[start..].trim_start();
-    let rest = rest.strip_prefix(':')?.trim_start();
-    let rest = rest.strip_prefix('"')?;
+/// 从重定向 `Location` 头中提取 `/releases/tag/<tag>` 对应的版本标签。
+pub fn extract_tag_from_redirect_location(location: &str) -> Option<String> {
+    let marker = "/releases/tag/";
+    let idx = location.find(marker)?;
+    let rest = &location[idx + marker.len()..];
+    let raw = rest.split(['?', '#', '/']).next()?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    Some(percent_decode_basic(raw))
+}
 
+fn percent_decode_basic(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2])) {
+                out.push((hi << 4) | lo);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn location_points_to_releases_list(location: &str) -> bool {
+    let clean = location
+        .split(['?', '#'])
+        .next()
+        .unwrap_or("")
+        .trim_end_matches('/');
+    clean.ends_with("/releases")
+}
+
+/// 版本标签只允许安全字符，防止被拼接进 URL / 路径时注入。
+fn is_safe_tag(tag: &str) -> bool {
+    !tag.is_empty()
+        && tag.len() <= 64
+        && tag
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '+'))
+}
+
+/// 从 JSON 对象顶层提取指定字符串字段（零外部依赖，忽略嵌套对象中的同名键）。
+pub fn extract_json_string(json: &str, key: &str) -> Option<String> {
+    let bytes = json.as_bytes();
+    let mut i = 0usize;
+    let mut brace_depth = 0usize;
+    let mut bracket_depth = 0usize;
+
+    while i < bytes.len() {
+        match bytes[i] {
+            b'{' => {
+                brace_depth += 1;
+                i += 1;
+            }
+            b'}' => {
+                brace_depth = brace_depth.saturating_sub(1);
+                i += 1;
+            }
+            b'[' => {
+                bracket_depth += 1;
+                i += 1;
+            }
+            b']' => {
+                bracket_depth = bracket_depth.saturating_sub(1);
+                i += 1;
+            }
+            b'"' => {
+                let (parsed, next_idx) = parse_json_string_at(json, i)?;
+                i = next_idx;
+
+                if brace_depth == 1 && bracket_depth == 0 {
+                    let mut j = i;
+                    while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                        j += 1;
+                    }
+                    if j < bytes.len() && bytes[j] == b':' {
+                        j += 1;
+                        while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                            j += 1;
+                        }
+                        if parsed == key {
+                            if j < bytes.len() && bytes[j] == b'"' {
+                                let (val, _) = parse_json_string_at(json, j)?;
+                                return Some(val);
+                            }
+                            return None;
+                        }
+                        i = j;
+                    }
+                }
+            }
+            _ => {
+                i += 1;
+            }
+        }
+    }
+    None
+}
+
+fn parse_json_string_at(json: &str, start_quote: usize) -> Option<(String, usize)> {
+    let rest = json.get(start_quote + 1..)?;
     let mut out = String::new();
-    let mut chars = rest.chars();
-    while let Some(ch) = chars.next() {
+    let mut chars = rest.char_indices();
+    while let Some((rel_idx, ch)) = chars.next() {
         match ch {
-            '"' => return Some(out),
-            '\\' => match chars.next()? {
-                '"' => out.push('"'),
-                '\\' => out.push('\\'),
-                '/' => out.push('/'),
-                'n' => out.push('\n'),
-                'r' => out.push('\r'),
-                't' => out.push('\t'),
-                other => out.push(other),
-            },
+            '"' => return Some((out, start_quote + 1 + rel_idx + 1)),
+            '\\' => {
+                let (_, esc) = chars.next()?;
+                match esc {
+                    '"' => out.push('"'),
+                    '\\' => out.push('\\'),
+                    '/' => out.push('/'),
+                    'n' => out.push('\n'),
+                    'r' => out.push('\r'),
+                    't' => out.push('\t'),
+                    other => out.push(other),
+                }
+            }
             other => out.push(other),
         }
     }
     None
 }
 
-/// 查询 GitHub Releases 最新版本（原生 WinHTTP HTTPS，无外部依赖）。
-pub fn check_github_latest_release() -> UpdateCheckResult {
-    match fetch_latest_release_json() {
-        Ok((200, body)) => {
-            let Some(tag) = extract_json_string(&body, "tag_name") else {
-                return UpdateCheckResult::Failed("响应格式异常，缺少版本标签".into());
-            };
-            let url = extract_json_string(&body, "html_url")
-                .unwrap_or_else(|| RELEASES_PAGE_URL.to_string());
-            if is_newer_version(CURRENT_VERSION, &tag) {
-                UpdateCheckResult::UpdateAvailable {
-                    current: CURRENT_VERSION.to_string(),
-                    latest: tag,
-                    url,
-                }
-            } else {
-                UpdateCheckResult::UpToDate {
-                    current: CURRENT_VERSION.to_string(),
+/// 解析 `https://host[:port]/path` 形式的 URL。
+fn parse_https_url(url: &str) -> Option<(String, u16, String)> {
+    let rest = url.strip_prefix("https://")?;
+    let (authority, path) = match rest.find('/') {
+        Some(idx) => (&rest[..idx], &rest[idx..]),
+        None => (rest, "/"),
+    };
+    if authority.is_empty() {
+        return None;
+    }
+    let (host, port) = match authority.rsplit_once(':') {
+        Some((h, p)) => (h, p.parse::<u16>().ok()?),
+        None => (authority, 443),
+    };
+    Some((host.to_string(), port, path.to_string()))
+}
+
+// ---------------------------------------------------------------------------
+// 版本检测
+// ---------------------------------------------------------------------------
+
+/// 按用户选择的更新源策略检查最新版本。
+pub fn check_latest_release(pref: UpdateSourcePref) -> UpdateCheckResult {
+    let mut errors: Vec<String> = Vec::new();
+    let mut saw_no_release = false;
+
+    for &source in pref.sources() {
+        let outcome = match source {
+            UpdateSource::Cnb => probe_cnb_latest(),
+            UpdateSource::GitHub => probe_github_latest(),
+        };
+        match outcome {
+            ProbeOutcome::Found { tag, url } => {
+                return if is_newer_version(CURRENT_VERSION, &tag) {
+                    UpdateCheckResult::UpdateAvailable {
+                        current: CURRENT_VERSION.to_string(),
+                        latest: tag,
+                        url,
+                        source,
+                    }
+                } else {
+                    UpdateCheckResult::UpToDate {
+                        current: CURRENT_VERSION.to_string(),
+                        source,
+                    }
+                };
+            }
+            ProbeOutcome::NoRelease => saw_no_release = true,
+            ProbeOutcome::Unavailable(err) => errors.push(err),
+        }
+    }
+
+    if saw_no_release {
+        return UpdateCheckResult::NoReleasePublished {
+            current: CURRENT_VERSION.to_string(),
+        };
+    }
+    let detail = if errors.is_empty() {
+        "无法连接更新源".to_string()
+    } else {
+        errors.join("；")
+    };
+    UpdateCheckResult::Failed(detail)
+}
+
+fn probe_cnb_latest() -> ProbeOutcome {
+    let mut saw_no_release = false;
+    let mut last_err = None;
+
+    // 1. 网页 302 重定向与徽章跳转（公开免 Token，不消耗 API 额度）
+    let redirect_paths = [
+        format!("/{CNB_REPO}/-/releases/latest"),
+        format!("/{CNB_REPO}/-/badge/release.link"),
+    ];
+    for path in &redirect_paths {
+        match https_get(CNB_HOST, 443, path, None, false, 5_000) {
+            Ok(resp) if is_redirect_status(resp.status) => {
+                if let Some(loc) = resp.location.as_deref() {
+                    if let Some(tag) = extract_tag_from_redirect_location(loc) {
+                        if is_safe_tag(&tag) {
+                            let url = UpdateSource::Cnb.release_page_url(&tag);
+                            return ProbeOutcome::Found { tag, url };
+                        }
+                    }
+                    if location_points_to_releases_list(loc) {
+                        saw_no_release = true;
+                    }
                 }
             }
+            Ok(resp) if resp.status == 404 => saw_no_release = true,
+            Ok(resp) => last_err = Some(format!("CNB 响应 HTTP {}", resp.status)),
+            Err(err) => last_err = Some(format!("CNB 连接失败 ({err})")),
         }
-        Ok((404, _)) => UpdateCheckResult::NoReleasePublished {
-            current: CURRENT_VERSION.to_string(),
-        },
-        Ok((code, _)) => UpdateCheckResult::Failed(format!("GitHub API 返回状态码 HTTP {code}")),
-        Err(err) => UpdateCheckResult::Failed(err),
+    }
+
+    // 2. CNB OpenAPI 兜底
+    let api_path = format!("/{CNB_REPO}/-/releases/latest");
+    match https_get(
+        CNB_API_HOST,
+        443,
+        &api_path,
+        Some("Accept: application/vnd.cnb.api+json\r\n"),
+        true,
+        5_000,
+    ) {
+        Ok(resp) if resp.status == 200 => {
+            if let Some(tag) = extract_json_string(&resp.body, "tag_name") {
+                if is_safe_tag(&tag) {
+                    let url = UpdateSource::Cnb.release_page_url(&tag);
+                    return ProbeOutcome::Found { tag, url };
+                }
+            }
+            last_err = Some("CNB API 返回格式异常".to_string());
+        }
+        Ok(resp) if resp.status == 404 => saw_no_release = true,
+        Ok(resp) => {
+            last_err.get_or_insert_with(|| format!("CNB API 返回 HTTP {}", resp.status));
+        }
+        Err(err) => {
+            last_err.get_or_insert_with(|| format!("CNB API 连接失败 ({err})"));
+        }
+    }
+
+    if saw_no_release {
+        ProbeOutcome::NoRelease
+    } else {
+        ProbeOutcome::Unavailable(last_err.unwrap_or_else(|| "CNB 暂不可用".to_string()))
     }
 }
 
-fn fetch_latest_release_json() -> Result<(u32, String), String> {
+fn probe_github_latest() -> ProbeOutcome {
+    // 1. 网页 302 重定向（无匿名 60 次/小时 API 限流）
+    let redirect_path = format!("/{GITHUB_REPO}/releases/latest");
+    match https_get(GITHUB_HOST, 443, &redirect_path, None, false, 7_000) {
+        Ok(resp) if is_redirect_status(resp.status) => {
+            if let Some(loc) = resp.location.as_deref() {
+                if let Some(tag) = extract_tag_from_redirect_location(loc) {
+                    if is_safe_tag(&tag) {
+                        let url = UpdateSource::GitHub.release_page_url(&tag);
+                        return ProbeOutcome::Found { tag, url };
+                    }
+                }
+                if location_points_to_releases_list(loc) {
+                    return ProbeOutcome::NoRelease;
+                }
+            }
+        }
+        Ok(resp) if resp.status == 404 => return ProbeOutcome::NoRelease,
+        Ok(_) | Err(_) => {}
+    }
+
+    // 2. REST API 兜底
+    let api_path = format!("/repos/{GITHUB_REPO}/releases/latest");
+    match https_get(
+        GITHUB_API_HOST,
+        443,
+        &api_path,
+        Some("Accept: application/vnd.github+json\r\n"),
+        true,
+        7_000,
+    ) {
+        Ok(resp) if resp.status == 200 => match extract_json_string(&resp.body, "tag_name") {
+            Some(tag) if is_safe_tag(&tag) => {
+                let url = UpdateSource::GitHub.release_page_url(&tag);
+                ProbeOutcome::Found { tag, url }
+            }
+            _ => ProbeOutcome::Unavailable("GitHub 响应格式异常".to_string()),
+        },
+        Ok(resp) if resp.status == 404 => ProbeOutcome::NoRelease,
+        Ok(resp) if resp.status == 403 => {
+            ProbeOutcome::Unavailable("GitHub API 匿名限流 (HTTP 403)".to_string())
+        }
+        Ok(resp) => ProbeOutcome::Unavailable(format!("GitHub 返回 HTTP {}", resp.status)),
+        Err(err) => ProbeOutcome::Unavailable(format!("GitHub 连接失败 ({err})")),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 一键热更新：下载 → SHA-256 校验 → 原子替换 → 重启
+// ---------------------------------------------------------------------------
+
+/// 下载并校验指定版本，启动替换脚本。调用方需尽快退出当前进程，
+/// 脚本等待单实例句柄释放后替换文件并重启。
+///
+/// `primary` 为检测到新版本的源。
+pub fn download_and_install(
+    tag: &str,
+    primary: UpdateSource,
+    progress: &mut dyn FnMut(DownloadProgress),
+) -> Result<(), String> {
+    if !is_safe_tag(tag) {
+        return Err("版本标签格式非法".into());
+    }
+    if INSTALL_IN_PROGRESS.swap(true, Ordering::SeqCst) {
+        return Err("已有更新任务正在进行".into());
+    }
+    let result = download_and_install_inner(tag, primary, progress);
+    if result.is_err() {
+        INSTALL_IN_PROGRESS.store(false, Ordering::SeqCst);
+    }
+    result
+}
+
+fn download_and_install_inner(
+    tag: &str,
+    primary: UpdateSource,
+    progress: &mut dyn FnMut(DownloadProgress),
+) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| format!("无法定位当前程序路径 ({e})"))?;
+    let staged = sibling_path(&exe, "new")?;
+
+    if let Err(err) = download_verified(primary, tag, &staged, progress) {
+        let _ = fs::remove_file(&staged);
+        return Err(format!("{}: {err}", primary.label()));
+    }
+
+    install_staged(&exe, &staged)
+}
+
+/// 从指定源下载安装包到 `dest`，并以发布方提供的 `.sha256` 校验完整性。
+fn download_verified(
+    source: UpdateSource,
+    tag: &str,
+    dest: &Path,
+    progress: &mut dyn FnMut(DownloadProgress),
+) -> Result<(), String> {
+    // 1. 先取校验文件（体积极小），缺失则拒绝更新，杜绝未校验的二进制落盘替换
+    let sum_url = source.asset_url(tag, CHECKSUM_ASSET_NAME);
+    let expected = {
+        let resp = https_get_url(&sum_url, 10_000)?;
+        match resp.status {
+            200 => parse_sha256_text(&resp.body).ok_or("校验文件格式异常")?,
+            404 => return Err("该版本未提供 SHA-256 校验文件".into()),
+            code => return Err(format!("获取校验文件失败 HTTP {code}")),
+        }
+    };
+
+    // 2. 流式下载并边下边算 SHA-256
+    let exe_url = source.asset_url(tag, ASSET_NAME);
+    let actual = download_to_file(&exe_url, dest, progress)?;
+
+    // 3. 摘要比对（防运营商劫持、CDN 脏缓存、断流残包）
+    if actual != expected {
+        return Err("SHA-256 校验失败，安装包可能被篡改或下载不完整".into());
+    }
+    Ok(())
+}
+
+fn sibling_path(exe: &Path, tag: &str) -> Result<PathBuf, String> {
+    let dir = exe.parent().ok_or("无法定位程序所在目录")?;
+    let stem = exe
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "rustpin".into());
+    Ok(dir.join(format!("{stem}.{tag}.exe")))
+}
+
+/// 通过同目录短脚本等待旧进程退出，再替换可执行文件并启动新版本。
+fn install_staged(exe: &Path, staged: &Path) -> Result<(), String> {
+    let mut old = sibling_path(exe, "old")?;
+    if old.exists() && fs::remove_file(&old).is_err() {
+        old = sibling_path(exe, &format!("old-{}", std::process::id()))?;
+    }
+
+    let script = exe.with_extension("update.ps1");
+    let script_text = format!(
+        r#"$ErrorActionPreference = 'Stop'
+$exe = '{}'
+$staged = '{}'
+$old = '{}'
+$parentProcess = Get-Process -Id {} -ErrorAction SilentlyContinue
+if ($parentProcess -and -not $parentProcess.WaitForExit(30000)) {{ throw 'RustPin did not exit in time' }}
+$backedUp = $false
+try {{
+  if (Test-Path -LiteralPath $exe) {{ Move-Item -LiteralPath $exe -Destination $old -Force; $backedUp = $true }}
+  Move-Item -LiteralPath $staged -Destination $exe -Force
+  Start-Process -FilePath $exe -ArgumentList '{}' -WorkingDirectory (Split-Path -Parent $exe) -WindowStyle Hidden
+  Remove-Item -LiteralPath $old -Force -ErrorAction SilentlyContinue
+}} catch {{
+  if ($backedUp) {{
+    Remove-Item -LiteralPath $exe -Force -ErrorAction SilentlyContinue
+    Move-Item -LiteralPath $old -Destination $exe -Force
+    Start-Process -FilePath $exe -WorkingDirectory (Split-Path -Parent $exe) -WindowStyle Hidden
+  }}
+  throw
+}} finally {{ Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue }}
+"#,
+        exe.to_string_lossy().replace('\'', "''"),
+        staged.to_string_lossy().replace('\'', "''"),
+        old.to_string_lossy().replace('\'', "''"),
+        std::process::id(),
+        AFTER_UPDATE_ARG
+    );
+    fs::write(&script, format!("\u{feff}{script_text}"))
+        .map_err(|e| format!("无法创建更新脚本 ({e})"))?;
+    let mut command = Command::new("powershell.exe");
+    command
+        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
+        .arg(&script);
+    use std::os::windows::process::CommandExt;
+    command.creation_flags(0x0800_0000).spawn().map_err(|e| {
+        let _ = fs::remove_file(&script);
+        format!("无法启动更新替换程序 ({e})")
+    })?;
+    Ok(())
+}
+
+/// 启动时清理上次热更新残留的 `.old.exe`（文件可能仍被占用，后台短暂重试）。
+pub fn cleanup_stale_update_files() {
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    let Some(dir) = exe.parent().map(Path::to_path_buf) else {
+        return;
+    };
+    let stem = exe
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_lowercase())
+        .unwrap_or_else(|| "rustpin".into());
+
+    std::thread::spawn(move || {
+        let old_prefix = format!("{stem}.old");
+        for _ in 0..20 {
+            let Ok(entries) = fs::read_dir(&dir) else {
+                return;
+            };
+            let mut pending = false;
+            for entry in entries.flatten() {
+                let name = entry.file_name().to_string_lossy().to_lowercase();
+                let stale = name == format!("{old_prefix}.exe")
+                    || (name
+                        .strip_prefix(&format!("{old_prefix}-"))
+                        .and_then(|s| s.strip_suffix(".exe"))
+                        .is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())));
+                if stale && fs::remove_file(entry.path()).is_err() {
+                    pending = true;
+                }
+            }
+            if !pending {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        }
+    });
+}
+
+// ---------------------------------------------------------------------------
+// WinHTTP 底层封装
+// ---------------------------------------------------------------------------
+
+fn is_redirect_status(status: u32) -> bool {
+    matches!(status, 301 | 302 | 303 | 307 | 308)
+}
+
+struct WinHttpHandle(*mut c_void);
+
+impl Drop for WinHttpHandle {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe {
+                let _ = WinHttpCloseHandle(self.0);
+            }
+        }
+    }
+}
+
+/// 已收到响应头的请求。字段按 请求 → 连接 → 会话 顺序声明，保证按此顺序释放。
+struct OpenedRequest {
+    req: WinHttpHandle,
+    _conn: WinHttpHandle,
+    _session: WinHttpHandle,
+    status: u32,
+}
+
+fn open_request(
+    host: &str,
+    port: u16,
+    path: &str,
+    extra_headers: Option<&str>,
+    follow_redirects: bool,
+    timeout_ms: i32,
+) -> Result<OpenedRequest, String> {
     unsafe {
         let ua = HSTRING::from(format!("RustPin/{CURRENT_VERSION}"));
-        let session = WinHttpOpen(
+        let mut session = WinHttpOpen(
             &ua,
-            WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+            WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
             PCWSTR::null(),
             PCWSTR::null(),
             0,
         );
         if session.is_null() {
+            // Windows 8.1 之前不支持自动代理，回退旧模式
+            session = WinHttpOpen(
+                &ua,
+                WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+                PCWSTR::null(),
+                PCWSTR::null(),
+                0,
+            );
+        }
+        let session = WinHttpHandle(session);
+        if session.0.is_null() {
             return Err("初始化 WinHTTP 会话失败".into());
         }
-        let _ = WinHttpSetTimeouts(session, 8_000, 8_000, 8_000, 10_000);
+        let _ = WinHttpSetTimeouts(
+            session.0,
+            timeout_ms,
+            timeout_ms,
+            timeout_ms,
+            timeout_ms.saturating_add(2_000),
+        );
 
-        let host = HSTRING::from("api.github.com");
-        let conn = WinHttpConnect(session, &host, 443, 0);
-        if conn.is_null() {
-            let _ = WinHttpCloseHandle(session);
-            return Err("无法连接 api.github.com".into());
+        let host_w = HSTRING::from(host);
+        let conn = WinHttpHandle(WinHttpConnect(session.0, &host_w, port, 0));
+        if conn.0.is_null() {
+            return Err(format!("无法连接 {host}"));
         }
 
         let verb = HSTRING::from("GET");
-        let path = HSTRING::from("/repos/just4pepsi/RustPin/releases/latest");
-        let req = WinHttpOpenRequest(
-            conn,
+        let path_w = HSTRING::from(path);
+        let req = WinHttpHandle(WinHttpOpenRequest(
+            conn.0,
             &verb,
-            &path,
+            &path_w,
             PCWSTR::null(),
             PCWSTR::null(),
             std::ptr::null(),
             WINHTTP_FLAG_SECURE,
-        );
-        if req.is_null() {
-            let _ = WinHttpCloseHandle(conn);
-            let _ = WinHttpCloseHandle(session);
+        ));
+        if req.0.is_null() {
             return Err("创建 HTTPS 请求失败".into());
         }
 
-        let headers = HSTRING::from("Accept: application/vnd.github+json\r\n");
-        let sent = WinHttpSendRequest(req, Some(headers.as_wide()), None, 0, 0, 0);
-        let result = if sent.is_ok() && WinHttpReceiveResponse(req, std::ptr::null_mut()).is_ok() {
-            let mut status: u32 = 0;
-            let mut status_len = std::mem::size_of::<u32>() as u32;
-            let _ = WinHttpQueryHeaders(
-                req,
-                WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-                PCWSTR::null(),
-                Some(&mut status as *mut u32 as *mut c_void),
-                &mut status_len,
-                std::ptr::null_mut(),
+        if !follow_redirects {
+            let disable_redirects: u32 = WINHTTP_DISABLE_REDIRECTS;
+            let _ = WinHttpSetOption(
+                Some(req.0),
+                WINHTTP_OPTION_DISABLE_FEATURE,
+                Some(&disable_redirects.to_ne_bytes()),
             );
+        }
 
-            let mut body = Vec::new();
-            loop {
-                let mut avail: u32 = 0;
-                if WinHttpQueryDataAvailable(req, &mut avail).is_err() || avail == 0 {
-                    break;
-                }
-                let mut chunk = vec![0u8; avail as usize];
-                let mut read: u32 = 0;
-                if WinHttpReadData(req, chunk.as_mut_ptr() as *mut c_void, avail, &mut read)
-                    .is_err()
-                    || read == 0
-                {
-                    break;
-                }
-                body.extend_from_slice(&chunk[..read as usize]);
-                if body.len() > 256 * 1024 {
-                    break;
-                }
-            }
-            Ok((status, String::from_utf8_lossy(&body).into_owned()))
-        } else {
-            Err("网络请求超时或无法访问 GitHub".into())
-        };
+        let headers_w = extra_headers.map(HSTRING::from);
+        let sent = WinHttpSendRequest(
+            req.0,
+            headers_w.as_ref().map(|h| h.as_wide()),
+            None,
+            0,
+            0,
+            0,
+        );
+        if sent.is_err() || WinHttpReceiveResponse(req.0, std::ptr::null_mut()).is_err() {
+            return Err("请求超时或网络不可达".into());
+        }
 
-        let _ = WinHttpCloseHandle(req);
-        let _ = WinHttpCloseHandle(conn);
-        let _ = WinHttpCloseHandle(session);
-        result
+        let mut status: u32 = 0;
+        let mut status_len = std::mem::size_of::<u32>() as u32;
+        let _ = WinHttpQueryHeaders(
+            req.0,
+            WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+            PCWSTR::null(),
+            Some(&mut status as *mut u32 as *mut c_void),
+            &mut status_len,
+            std::ptr::null_mut(),
+        );
+
+        Ok(OpenedRequest {
+            req,
+            _conn: conn,
+            _session: session,
+            status,
+        })
     }
+}
+
+fn https_get(
+    host: &str,
+    port: u16,
+    path: &str,
+    extra_headers: Option<&str>,
+    follow_redirects: bool,
+    timeout_ms: i32,
+) -> Result<HttpResponse, String> {
+    let opened = open_request(
+        host,
+        port,
+        path,
+        extra_headers,
+        follow_redirects,
+        timeout_ms,
+    )?;
+    let redirected = is_redirect_status(opened.status);
+    unsafe {
+        let location = if redirected {
+            query_header_string(opened.req.0, WINHTTP_QUERY_LOCATION)
+        } else {
+            None
+        };
+        let body = if !follow_redirects && redirected {
+            String::new()
+        } else {
+            read_response_body(opened.req.0)
+        };
+        Ok(HttpResponse {
+            status: opened.status,
+            location,
+            body,
+        })
+    }
+}
+
+fn https_get_url(url: &str, timeout_ms: i32) -> Result<HttpResponse, String> {
+    let (host, port, path) = parse_https_url(url).ok_or("非法的下载地址")?;
+    https_get(&host, port, &path, None, true, timeout_ms)
+}
+
+/// 流式下载到文件并同步计算 SHA-256，返回小写十六进制摘要。
+fn download_to_file(
+    url: &str,
+    dest: &Path,
+    progress: &mut dyn FnMut(DownloadProgress),
+) -> Result<String, String> {
+    let (host, port, path) = parse_https_url(url).ok_or("非法的下载地址")?;
+    let opened = open_request(&host, port, &path, None, true, 30_000)?;
+    match opened.status {
+        200 => {}
+        404 => return Err("该版本未提供 rustpin.exe 安装包".into()),
+        code => return Err(format!("下载失败 HTTP {code}")),
+    }
+
+    let total = unsafe { query_header_string(opened.req.0, WINHTTP_QUERY_CONTENT_LENGTH) }
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .filter(|&n| n > 0);
+    if let Some(n) = total {
+        if n > MAX_EXE_SIZE {
+            return Err("安装包体积异常".into());
+        }
+    }
+
+    let mut file =
+        File::create(dest).map_err(|e| format!("无法写入程序目录，可能无写入权限 ({e})"))?;
+    let mut hasher = Sha256::new();
+    let mut received: u64 = 0;
+    let mut header = [0u8; 2];
+    let mut header_len = 0usize;
+    let mut buf = vec![0u8; 64 * 1024];
+
+    progress(DownloadProgress { received, total });
+    loop {
+        let mut avail: u32 = 0;
+        unsafe {
+            if WinHttpQueryDataAvailable(opened.req.0, &mut avail).is_err() {
+                return Err("下载中断，请检查网络后重试".into());
+            }
+        }
+        if avail == 0 {
+            break;
+        }
+        let want = (avail as usize).min(buf.len());
+        let mut read: u32 = 0;
+        unsafe {
+            if WinHttpReadData(
+                opened.req.0,
+                buf.as_mut_ptr() as *mut c_void,
+                want as u32,
+                &mut read,
+            )
+            .is_err()
+            {
+                return Err("下载中断，请检查网络后重试".into());
+            }
+        }
+        if read == 0 {
+            break;
+        }
+        let chunk = &buf[..read as usize];
+        let take = (2 - header_len).min(chunk.len());
+        header[header_len..header_len + take].copy_from_slice(&chunk[..take]);
+        header_len += take;
+        hasher.update(chunk);
+        file.write_all(chunk)
+            .map_err(|e| format!("写入安装包失败 ({e})"))?;
+        received += read as u64;
+        if received > MAX_EXE_SIZE {
+            return Err("安装包体积异常".into());
+        }
+        progress(DownloadProgress { received, total });
+    }
+
+    file.flush().map_err(|e| format!("写入安装包失败 ({e})"))?;
+    file.sync_all()
+        .map_err(|e| format!("保存安装包失败 ({e})"))?;
+    drop(file);
+
+    if let Some(n) = total {
+        if received != n {
+            return Err(format!("下载不完整（{received}/{n} 字节）"));
+        }
+    }
+    if received < MIN_EXE_SIZE || &header[..header_len] != b"MZ" {
+        return Err("下载内容不是有效的 Windows 程序".into());
+    }
+    Ok(hasher.finalize_hex())
+}
+
+unsafe fn query_header_string(req: *mut c_void, info_level: u32) -> Option<String> {
+    let mut byte_len: u32 = 0;
+    let _ = WinHttpQueryHeaders(
+        req,
+        info_level,
+        PCWSTR::null(),
+        None,
+        &mut byte_len,
+        std::ptr::null_mut(),
+    );
+    if byte_len == 0 || byte_len > 16 * 1024 {
+        return None;
+    }
+    let word_len = (byte_len as usize).div_ceil(2);
+    let mut buf = vec![0u16; word_len];
+    if WinHttpQueryHeaders(
+        req,
+        info_level,
+        PCWSTR::null(),
+        Some(buf.as_mut_ptr() as *mut c_void),
+        &mut byte_len,
+        std::ptr::null_mut(),
+    )
+    .is_ok()
+    {
+        let chars = (byte_len as usize) / 2;
+        let slice = &buf[..chars.min(buf.len())];
+        let trimmed = slice
+            .iter()
+            .position(|&c| c == 0)
+            .map(|end| &slice[..end])
+            .unwrap_or(slice);
+        let s = String::from_utf16_lossy(trimmed).trim().to_string();
+        if !s.is_empty() {
+            return Some(s);
+        }
+    }
+    None
+}
+
+unsafe fn read_response_body(req: *mut c_void) -> String {
+    let mut body = Vec::new();
+    loop {
+        let mut avail: u32 = 0;
+        if WinHttpQueryDataAvailable(req, &mut avail).is_err() || avail == 0 {
+            break;
+        }
+        let mut chunk = vec![0u8; avail as usize];
+        let mut read: u32 = 0;
+        if WinHttpReadData(req, chunk.as_mut_ptr() as *mut c_void, avail, &mut read).is_err()
+            || read == 0
+        {
+            break;
+        }
+        body.extend_from_slice(&chunk[..read as usize]);
+        if body.len() > 512 * 1024 {
+            break;
+        }
+    }
+    String::from_utf8_lossy(&body).into_owned()
 }
 
 #[cfg(test)]
@@ -201,15 +976,115 @@ mod tests {
     }
 
     #[test]
-    fn extracts_github_release_fields() {
-        let json = r#"{"tag_name":"v0.2.0","html_url":"https:\/\/github.com\/just4pepsi\/RustPin\/releases\/tag\/v0.2.0"}"#;
+    fn extracts_top_level_json_fields_ignoring_nested_objects() {
+        let json = r#"{
+            "author": {"html_url": "https://github.com/someone", "tag_name": "wrong"},
+            "tag_name": "v0.2.1",
+            "html_url": "https:\/\/cnb.cool\/rustpin.cnb\/RustPin\/-\/releases\/tag\/v0.2.1",
+            "assets": [{"name": "rustpin.exe", "html_url": "https://wrong.example"}]
+        }"#;
         assert_eq!(
             extract_json_string(json, "tag_name").as_deref(),
-            Some("v0.2.0")
+            Some("v0.2.1")
         );
         assert_eq!(
             extract_json_string(json, "html_url").as_deref(),
-            Some("https://github.com/just4pepsi/RustPin/releases/tag/v0.2.0")
+            Some("https://cnb.cool/rustpin.cnb/RustPin/-/releases/tag/v0.2.1")
+        );
+    }
+
+    #[test]
+    fn extracts_tag_from_cnb_and_github_redirects() {
+        assert_eq!(
+            extract_tag_from_redirect_location(
+                "https://cnb.cool/rustpin.cnb/RustPin/-/releases/tag/v0.2.1"
+            )
+            .as_deref(),
+            Some("v0.2.1")
+        );
+        assert_eq!(
+            extract_tag_from_redirect_location("/just4pepsi/RustPin/releases/tag/v0.3.0?ref=main")
+                .as_deref(),
+            Some("v0.3.0")
+        );
+        assert_eq!(
+            extract_tag_from_redirect_location(
+                "https://github.com/just4pepsi/RustPin/releases/tag/v0.2.1%2Bbuild1"
+            )
+            .as_deref(),
+            Some("v0.2.1+build1")
+        );
+        assert_eq!(
+            extract_tag_from_redirect_location("https://github.com/just4pepsi/RustPin/releases"),
+            None
+        );
+        assert!(location_points_to_releases_list(
+            "https://cnb.cool/rustpin.cnb/RustPin/-/releases"
+        ));
+        assert!(location_points_to_releases_list(
+            "https://github.com/just4pepsi/RustPin/releases/"
+        ));
+    }
+
+    #[test]
+    fn rejects_unsafe_tags() {
+        assert!(is_safe_tag("v0.2.1"));
+        assert!(is_safe_tag("v1.0.0-rc.1+build_5"));
+        assert!(!is_safe_tag(""));
+        assert!(!is_safe_tag("../../evil"));
+        assert!(!is_safe_tag("v1 0"));
+        assert!(!is_safe_tag("v1?x=1"));
+    }
+
+    #[test]
+    fn builds_asset_urls_and_parses_them() {
+        assert_eq!(
+            UpdateSource::Cnb.asset_url("v0.3.0", ASSET_NAME),
+            "https://cnb.cool/rustpin.cnb/RustPin/-/releases/download/v0.3.0/rustpin.exe"
+        );
+        assert_eq!(
+            UpdateSource::GitHub.asset_url("v0.3.0", CHECKSUM_ASSET_NAME),
+            "https://github.com/just4pepsi/RustPin/releases/download/v0.3.0/rustpin.exe.sha256"
+        );
+        assert_eq!(
+            parse_https_url("https://cnb.cool/a/b/-/releases/download/v1/rustpin.exe"),
+            Some((
+                "cnb.cool".to_string(),
+                443,
+                "/a/b/-/releases/download/v1/rustpin.exe".to_string()
+            ))
+        );
+        assert_eq!(
+            parse_https_url("https://example.com:8443"),
+            Some(("example.com".to_string(), 8443, "/".to_string()))
+        );
+        assert_eq!(parse_https_url("http://example.com/x"), None);
+    }
+
+    #[test]
+    fn source_pref_ordering() {
+        assert_eq!(UpdateSourcePref::from_key("auto"), UpdateSourcePref::Cnb);
+        assert_eq!(
+            UpdateSourcePref::from_key("github").sources(),
+            &[UpdateSource::GitHub]
+        );
+        assert_eq!(
+            UpdateSourcePref::from_key("cnb").sources(),
+            &[UpdateSource::Cnb]
+        );
+        assert_eq!(UpdateSourcePref::from_key("bogus"), UpdateSourcePref::Cnb);
+    }
+
+    #[test]
+    fn sibling_paths_follow_exe_name() {
+        let exe = Path::new(r"D:\Tools\RustPin\rustpin.exe");
+        assert_eq!(
+            sibling_path(exe, "new").unwrap(),
+            PathBuf::from(r"D:\Tools\RustPin\rustpin.new.exe")
+        );
+        assert_eq!(
+            sibling_path(exe, "old").unwrap(),
+            PathBuf::from(r"D:\Tools\RustPin\rustpin.old.exe")
         );
     }
 }

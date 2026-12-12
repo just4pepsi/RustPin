@@ -18,6 +18,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -44,16 +46,49 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           Copy-Item target/release/rustpin.exe dist/rustpin.exe -Force
+          $hash = (Get-FileHash -LiteralPath dist/rustpin.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  rustpin.exe" | Set-Content -LiteralPath dist/rustpin.exe.sha256 -Encoding ascii
 
       - name: Upload portable artifact
         uses: actions/upload-artifact@v4
         with:
           name: rustpin.exe
-          path: dist/rustpin.exe
+          path: dist/rustpin.exe*
 
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
-          files: dist/rustpin.exe
+          files: |
+            dist/rustpin.exe
+            dist/rustpin.exe.sha256
+
+      - name: Sync Git branch/tag to CNB
+        if: github.event_name == 'push'
+        shell: pwsh
+        env:
+          CNB_TOKEN: ${{ secrets.CNB_TOKEN }}
+        run: |
+          $token = if ($env:CNB_TOKEN) { $env:CNB_TOKEN.Trim() } else { "" }
+          if ([string]::IsNullOrWhiteSpace($token)) {
+            Write-Host "CNB_TOKEN 未配置，跳过 CNB 仓库同步。" -ForegroundColor Yellow
+            exit 0
+          }
+          $auth = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes("cnb:$token"))
+          $cnbUrl = "https://cnb.cool/rustpin.cnb/RustPin.git"
+          if ($env:GITHUB_REF -like "refs/tags/v*") {
+            $tag = $env:GITHUB_REF_NAME
+            Write-Host "同步 Tag $tag 至 CNB..." -ForegroundColor Cyan
+            git -c "http.extraHeader=Authorization: Basic $auth" push --force $cnbUrl "refs/tags/${tag}:refs/tags/${tag}"
+          } elseif ($env:GITHUB_REF -eq "refs/heads/main") {
+            Write-Host "同步 main 分支至 CNB..." -ForegroundColor Cyan
+            git -c "http.extraHeader=Authorization: Basic $auth" push --force $cnbUrl "HEAD:refs/heads/main"
+          }
+
+      - name: Publish CNB Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          CNB_TOKEN: ${{ secrets.CNB_TOKEN }}
+        run: ./scripts/publish_cnb_release.ps1 -Tag $env:GITHUB_REF_NAME -AssetPath dist/rustpin.exe

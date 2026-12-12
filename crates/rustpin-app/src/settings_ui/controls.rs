@@ -25,7 +25,7 @@ use super::{
     ControlId, DropdownId, HitItem, InputId, NoticeKind, AI_PROTOCOL_OPTIONS,
     ANNO_CORNER_RADIUS_OPTIONS, ANNO_TEXT_SIZE_OPTIONS, ANNO_THICKNESS_OPTIONS,
     HISTORY_LIMIT_OPTIONS, OCR_OPTIONS, PIN_CARD_STYLE_OPTIONS, PIN_DBLCLK_OPTIONS,
-    SAVE_NAME_FORMAT_OPTIONS, SNAP_MODE_OPTIONS, WATERMARK_ANGLE_OPTIONS,
+    SAVE_NAME_FORMAT_OPTIONS, SNAP_MODE_OPTIONS, UPDATE_SOURCE_OPTIONS, WATERMARK_ANGLE_OPTIONS,
     WATERMARK_OPACITY_OPTIONS,
 };
 
@@ -539,6 +539,16 @@ pub(super) fn draw_overlay_layer(
             AI_PROTOCOL_OPTIONS
                 .iter()
                 .position(|(k, _)| *k == cfg.ai_ocr_protocol)
+                .unwrap_or(0),
+        ),
+        DropdownId::UpdateSource => (
+            UPDATE_SOURCE_OPTIONS
+                .iter()
+                .map(|(_, label)| *label)
+                .collect(),
+            UPDATE_SOURCE_OPTIONS
+                .iter()
+                .position(|(key, _)| *key == cfg.update_source)
                 .unwrap_or(0),
         ),
     };
