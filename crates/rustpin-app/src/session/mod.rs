@@ -7,6 +7,9 @@
 //!   悬浮滑块/下拉弹层的动态布局、命中检测及点击触发。
 
 mod layout;
+mod ocr_overlay;
+
+pub use ocr_overlay::{OcrChipAction, OcrOverlayMode, OcrOverlayState};
 use rustpin_core::{CapturedFrame, MonitorInfo, PhysicalPoint, PhysicalRect, Rgba};
 use rustpin_platform::SnapWindow;
 
@@ -194,6 +197,7 @@ pub enum ToolbarAction {
     Undo,
     LongScreenshot,
     RecordScreen,
+    CopyText,
     Translate,
     QrCode,
     QrCopy,
@@ -207,7 +211,7 @@ pub enum ToolbarAction {
 }
 
 impl ToolbarAction {
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 16] = [
         Self::Tool(ToolKind::Shape),
         Self::Tool(ToolKind::Pen),
         Self::Tool(ToolKind::Arrow),
@@ -218,6 +222,7 @@ impl ToolbarAction {
         Self::Undo,
         Self::LongScreenshot,
         Self::RecordScreen,
+        Self::CopyText,
         Self::Translate,
         Self::Pin,
         Self::Save,
@@ -242,7 +247,8 @@ impl ToolbarAction {
             Self::Undo => ("撤销", &["Ctrl", "Z"]),
             Self::LongScreenshot => ("长截图", &["L"]),
             Self::RecordScreen => ("录屏", &["G"]),
-            Self::Translate => ("翻译", &["T"]),
+            Self::CopyText => ("复制识别文字", &["Ctrl", "C"]),
+            Self::Translate => ("翻译 / 贴字", &["T"]),
             Self::QrCode => ("识别到二维码", &[]),
             Self::QrCopy | Self::QrOpenUrl | Self::QrPrev | Self::QrNext => ("", &[]),
             Self::Pin => ("贴图", &["F2"]),
@@ -261,7 +267,7 @@ pub struct ToolbarButton {
 
 pub struct ToolbarLayout {
     pub bar_rect: PhysicalRect,
-    pub buttons: [ToolbarButton; 15],
+    pub buttons: [ToolbarButton; 16],
     pub qr_button: Option<PhysicalRect>,
     pub arrow_chevron_rect: PhysicalRect,
     pub text_chevron_rect: PhysicalRect,
@@ -392,6 +398,7 @@ pub enum CaptureOutcome {
     CopyImage(PhysicalRect),
     SaveImage(PhysicalRect),
     PinImage(PhysicalRect),
+    CopyText(PhysicalRect),
     TranslateImage(PhysicalRect),
     LongScreenshot(PhysicalRect),
     RecordScreen(PhysicalRect),
@@ -430,6 +437,7 @@ pub struct CaptureSession {
     pub qr_results: Vec<rustpin_ocr::QrDetection>,
     pub qr_index: usize,
     pub qr_copied: bool,
+    pub ocr_overlay: OcrOverlayState,
     pub shift_down: bool,
     polyline_drag_origin: Vec<PhysicalPoint>,
     polyline_drag_controls: Vec<Option<PhysicalPoint>>,
@@ -482,6 +490,7 @@ impl CaptureSession {
             qr_results: Vec::new(),
             qr_index: 0,
             qr_copied: false,
+            ocr_overlay: OcrOverlayState::default(),
             shift_down: false,
             polyline_drag_origin: Vec::new(),
             polyline_drag_controls: Vec::new(),
@@ -1943,6 +1952,10 @@ impl CaptureSession {
 
     // 激活标注工具时右键先结束折线/文字或退出工具；已有选区时清空选区；无选区时直接取消本次截图。
     pub fn on_right_click(&mut self) -> Option<CaptureOutcome> {
+        if self.ocr_overlay.is_active() {
+            self.ocr_overlay.reset();
+            return None;
+        }
         if let Some(picker) = self.color_picker.as_mut() {
             if picker.eyedropper_active {
                 picker.eyedropper_active = false;
@@ -2066,6 +2079,11 @@ impl CaptureSession {
     pub fn confirm_pin(&self) -> Option<CaptureOutcome> {
         let rect = self.target_rect_or_desktop();
         (!rect.is_empty()).then_some(CaptureOutcome::PinImage(rect))
+    }
+
+    pub fn confirm_copy_text(&self) -> Option<CaptureOutcome> {
+        let rect = self.target_rect_or_desktop();
+        (!rect.is_empty()).then_some(CaptureOutcome::CopyText(rect))
     }
 
     pub fn confirm_translate(&self) -> Option<CaptureOutcome> {

@@ -1,0 +1,34 @@
+// ---------------------------------------------------------------------------
+// 主题色板（浅色 / 深色）—— 无过渡动画，响应即时
+// ---------------------------------------------------------------------------
+export global Palette {
+    in-out property <bool> dark: false;
+
+    out property <color> bg-window:       dark ? #14171c : #f3f6fb;
+    out property <color> bg-sidebar:      dark ? #181c22 : #eef3fa;
+    out property <color> bg-card:         dark ? #1e232b : #ffffff;
+    out property <color> bg-row-subtle:   dark ? #252b35 : #f6f8fc;
+    out property <color> bg-tag:          dark ? #2a313d : #edf1f7;
+    out property <color> bg-tag-blue:     dark ? #1d3557 : #e8f3ff;
+    out property <color> bg-nav-active:   dark ? #1f3a60 : #e2efff;
+    out property <color> bg-nav-hover:    dark ? #232a34 : #e7edf6;
+    out property <color> bg-btn:          dark ? #252c36 : #ffffff;
+    out property <color> bg-btn-hover:    dark ? #2e3642 : #f2f6fc;
+    out property <color> bg-plain-hover:  dark ? #263142 : #ebf3ff;
+    out property <color> bg-tooltip:      dark ? #0e1116 : #1f2937;
+    out property <color> bg-input:        dark ? #161a20 : #ffffff;
+
+    out property <color> border:          dark ? #2f3744 : #e4e9f2;
+    out property <color> border-control:  dark ? #3a4454 : #d5dde9;
+
+    out property <color> text-primary:    dark ? #eef2f7 : #1b2430;
+    out property <color> text-secondary:  dark ? #b0bac9 : #525d6e;
+    out property <color> text-muted:      dark ? #8d99aa : #64748b;
+    out property <color> text-accent:     dark ? #5aa6ff : #1f7bf2;
+
+    out property <color> accent:          #2589ff;
+    out property <color> accent-hover:    #1976eb;
+    out property <color> danger:          #ef4444;
+    out property <color> success:         #22c55e;
+    out property <color> warning:         #f59e0b;
+}

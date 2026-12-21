@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use rustpin_capture::gdi::capture_gdi;
+use rustpin_capture::capture_region;
 use rustpin_core::{CapturedFrame, PhysicalPoint, PhysicalRect};
 use rustpin_platform::{save_png_with_dialog, write_image_to_clipboard, PlatformError};
 use rustpin_stitch::{ScrollStitcher, StitchDirection, StitchUpdate};
@@ -649,7 +649,7 @@ pub fn spawn_stitch_session(rect: PhysicalRect) -> Result<(), PlatformError> {
         let _ = DwmFlush();
     }
 
-    let first_frame = capture_gdi(rect).map_err(|_| windows::core::Error::from_win32())?;
+    let first_frame = capture_region(rect).map_err(|_| windows::core::Error::from_win32())?;
     let direction = StitchDirection::Vertical;
     let stitcher = ScrollStitcher::with_direction(&first_frame, direction);
 
@@ -898,7 +898,7 @@ fn switch_stitch_direction(state: &mut StitchSessionState, new_dir: StitchDirect
     state.scroll_anim_phase = 0.0;
     state.direction = new_dir;
 
-    if let Ok(fresh) = capture_gdi(state.rect) {
+    if let Ok(fresh) = capture_region(state.rect) {
         state.stitcher = ScrollStitcher::with_direction(&fresh, new_dir);
     }
 
@@ -1613,7 +1613,7 @@ unsafe extern "system" fn bar_wnd_proc(
                         if state.dragging_bar {
                             return;
                         }
-                        match capture_gdi(state.rect) {
+                        match capture_region(state.rect) {
                             Ok(frame) => {
                                 let now = Instant::now();
                                 match state.stitcher.add_frame(&frame) {
@@ -1633,7 +1633,7 @@ unsafe extern "system" fn bar_wnd_proc(
                             Err(err) => {
                                 if !state.capture_err_logged {
                                     state.capture_err_logged = true;
-                                    warn!("long screenshot capture_gdi failed: {err}");
+                                    warn!("long screenshot capture_region failed: {err}");
                                 }
                             }
                         }

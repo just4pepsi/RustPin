@@ -37,8 +37,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
-use crate::icons::draw_checkmark_icon;
-use crate::render::{draw_chevron, draw_toolbar_grip, Surface};
+use crate::render::{draw_toolbar_grip, Surface};
 use crate::text::{measure_text_width, FontSet, TextAlign, TextRun, TextStyle};
 use crate::theme::{
     self, PanelTheme, ToolbarTheme, ACCENT, DANGER_BTN_BG, DANGER_BTN_HOVER, WHITE,
@@ -59,7 +58,7 @@ struct RtlOsVersionInfoW {
 }
 
 /// 通过 `ntdll!RtlGetVersion` 查询真实系统版本号，避免未声明兼容清单时版本 API 被系统谎报。
-fn query_windows_version() -> Option<(u32, u32)> {
+pub(crate) fn query_windows_version() -> Option<(u32, u32)> {
     type FnRtlGetVersion = unsafe extern "system" fn(*mut RtlOsVersionInfoW) -> i32;
     unsafe {
         let ntdll = GetModuleHandleW(w!("ntdll.dll")).ok()?;
@@ -417,111 +416,10 @@ pub(crate) fn apply_window_theme(hwnd: HWND) {
     }
 }
 
-/// 把持久化配置中的按钮与边框颜色合并到面板主题（未自定义边框色时自动跟随深浅色主题）。
-pub(crate) fn panel_theme_for_config(scale: f32, config: &crate::config::AppConfig) -> PanelTheme {
-    let pal = theme::palette();
-    let border = if pal.is_dark && config.theme_border_color.eq_ignore_ascii_case("#E2E6ED") {
-        pal.border
-    } else {
-        config.theme_border_color_rgba()
-    };
-    let control_border = if pal.is_dark
-        && config
-            .theme_control_border_color
-            .eq_ignore_ascii_case("#D8DEE8")
-    {
-        pal.control_border
-    } else {
-        config.theme_control_border_color_rgba()
-    };
-    PanelTheme {
-        accent: config.theme_accent_rgba(),
-        accent_hover: config.theme_accent_hover_rgba(),
-        border,
-        control_border,
-        ..PanelTheme::for_scale(scale)
-    }
-}
-
 /// 绘制统一风格的面板圆角卡片容器（自动跟随深浅色主题）。
 pub(crate) fn draw_panel_card(surface: &mut Surface<'_>, rect: PhysicalRect, pt: PanelTheme) {
     surface.fill_rounded_rect(rect, pt.card_radius, theme::palette().surface);
     surface.stroke_rounded_rect(rect, pt.card_radius, 1.0, pt.border);
-}
-
-/// 绘制圆角复选框（选中时使用主题色和白色对勾）。
-pub(crate) fn draw_modern_checkbox(
-    surface: &mut Surface<'_>,
-    x: i32,
-    cy: i32,
-    checked: bool,
-    hovered: bool,
-    pt: PanelTheme,
-) {
-    let pal = theme::palette();
-    let sz = pt.checkbox_sz;
-    let r = PhysicalRect::new(x, cy - sz / 2, sz as u32, sz as u32);
-    let radius = 4.5 * pt.scale;
-    if checked {
-        surface.fill_rounded_rect(r, radius, if hovered { pt.accent_hover } else { pt.accent });
-        let cx = r.x as f32 + sz as f32 * 0.5;
-        let cyf = r.y as f32 + sz as f32 * 0.5;
-        draw_checkmark_icon(surface, cx, cyf, sz as f32 * 0.85, WHITE);
-    } else {
-        surface.fill_rounded_rect(r, radius, pal.input_bg);
-        surface.stroke_rounded_rect(
-            r,
-            radius,
-            (1.2 * pt.scale).max(1.0),
-            if hovered {
-                pt.accent
-            } else {
-                pt.control_border
-            },
-        );
-    }
-}
-
-/// 绘制现代化圆角下拉选择框。
-pub(crate) fn draw_modern_dropdown(
-    surface: &mut Surface<'_>,
-    rect: PhysicalRect,
-    label: &str,
-    open: bool,
-    hovered: bool,
-    pt: PanelTheme,
-    texts: &mut Vec<TextRun>,
-) {
-    let pal = theme::palette();
-    if open {
-        let ring = PhysicalRect::new(rect.x - 2, rect.y - 2, rect.width + 4, rect.height + 4);
-        surface.stroke_rounded_rect(ring, pt.ctrl_radius + 2.0, 2.0 * pt.scale, pal.focus_ring);
-    }
-    surface.fill_rounded_rect(rect, pt.ctrl_radius, pal.input_bg);
-    let border = if open || hovered {
-        pt.accent
-    } else {
-        pt.control_border
-    };
-    surface.stroke_rounded_rect(rect, pt.ctrl_radius, if open { 1.4 } else { 1.0 }, border);
-    let pad = (12.0 * pt.scale).round() as i32;
-    texts.push(TextRun {
-        x: rect.x + pad,
-        y: rect.y,
-        width: (rect.width as i32 - pad - (28.0 * pt.scale).round() as i32).max(20),
-        height: rect.height as i32,
-        text: label.into(),
-        style: TextStyle::UiBody,
-        align: TextAlign::LeftEllipsis,
-        color: pal.text,
-    });
-    draw_chevron(
-        surface,
-        rect.right() as f32 - 15.0 * pt.scale,
-        rect.y as f32 + rect.height as f32 * 0.5,
-        pt.scale * 1.15,
-        open,
-    );
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -592,50 +490,6 @@ pub(crate) fn draw_modern_button(
         align: TextAlign::Center,
         color: fg,
     });
-}
-
-/// 绘制现代化圆角单行输入框（支持柔和外发光 Focus Ring 与主题自适应底色）。
-pub(crate) fn draw_modern_input(
-    surface: &mut Surface<'_>,
-    rect: PhysicalRect,
-    value: &str,
-    focused: bool,
-    hovered: bool,
-    pt: PanelTheme,
-    texts: &mut Vec<TextRun>,
-) {
-    let pal = theme::palette();
-    if focused {
-        let ring = PhysicalRect::new(rect.x - 2, rect.y - 2, rect.width + 4, rect.height + 4);
-        surface.stroke_rounded_rect(ring, pt.ctrl_radius + 2.0, 2.0 * pt.scale, pal.focus_ring);
-    }
-    surface.fill_rounded_rect(rect, pt.ctrl_radius, pal.input_bg);
-    let border = if focused {
-        pt.accent
-    } else if hovered {
-        pal.text_hint
-    } else {
-        pt.control_border
-    };
-    surface.stroke_rounded_rect(
-        rect,
-        pt.ctrl_radius,
-        if focused { 1.5 } else { 1.0 },
-        border,
-    );
-    let pad = (12.0 * pt.scale).round() as i32;
-    if !focused {
-        texts.push(TextRun {
-            x: rect.x + pad,
-            y: rect.y,
-            width: (rect.width as i32 - pad * 2).max(20),
-            height: rect.height as i32,
-            text: value.to_string(),
-            style: TextStyle::UiBody,
-            align: TextAlign::LeftEllipsis,
-            color: pal.text,
-        });
-    }
 }
 
 struct CachedDib {

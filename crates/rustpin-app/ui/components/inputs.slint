@@ -1,0 +1,354 @@
+import { Palette } from "../theme.slint";
+
+// ---------------------------------------------------------------------------
+// 输入与选择组件：FlatComboBox / FlatLineEdit / PathPickerField / PathSettingRow
+// ---------------------------------------------------------------------------
+
+// 扁平圆角下拉选择框（无原生 Fluent 阴影与动画；支持 borderless 极简文字模式）
+export component FlatComboBox inherits Rectangle {
+    in property <[string]> model;
+    in-out property <int> current-index: 0;
+    in property <bool> borderless: false;
+    in property <length> popup-width: 0px;
+    callback selected(int);
+
+    height: borderless ? 26px : 32px;
+    border-radius: borderless ? 5px : 7px;
+    border-width: borderless ? 0px : 1px;
+    border-color: ta.has-hover ? Palette.accent.with-alpha(0.65) : Palette.border-control;
+    background: borderless
+        ? (ta.has-hover ? Palette.bg-plain-hover : transparent)
+        : (ta.has-hover ? Palette.bg-btn-hover : Palette.bg-input);
+
+    if !borderless : Text {
+        x: 10px;
+        y: 0px;
+        width: parent.width - 32px;
+        height: parent.height;
+        text: root.current-index >= 0 && root.current-index < root.model.length
+            ? root.model[root.current-index]
+            : "";
+        font-size: 13px;
+        color: Palette.text-primary;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+
+    if !borderless : Image {
+        x: parent.width - 22px;
+        y: (parent.height - self.height) / 2;
+        width: 14px;
+        height: 14px;
+        source: @image-url("../../../../assets/icons/chevron-down.svg");
+        colorize: Palette.text-muted;
+        image-fit: contain;
+    }
+
+    if borderless : HorizontalLayout {
+        alignment: center;
+        spacing: 3px;
+
+        Text {
+            text: root.current-index >= 0 && root.current-index < root.model.length
+                ? root.model[root.current-index]
+                : "";
+            font-size: 12px;
+            color: ta.has-hover ? Palette.text-accent : Palette.text-primary;
+            vertical-alignment: center;
+        }
+
+        Image {
+            width: 13px;
+            height: 13px;
+            y: (parent.height - self.height) / 2;
+            source: @image-url("../../../../assets/icons/chevron-down.svg");
+            colorize: ta.has-hover ? Palette.text-accent : Palette.text-muted;
+            image-fit: contain;
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { popup.show(); }
+    }
+
+    popup := PopupWindow {
+        x: 0px;
+        y: root.height + 4px;
+        width: root.popup-width > 0px ? root.popup-width : root.width;
+
+        Rectangle {
+            background: Palette.bg-card;
+            border-radius: 8px;
+            border-width: 1px;
+            border-color: Palette.border-control;
+
+            VerticalLayout {
+                padding: 4px;
+                spacing: 2px;
+
+                for item[idx] in root.model : Rectangle {
+                    height: 30px;
+                    border-radius: 6px;
+                    background: idx == root.current-index
+                        ? Palette.bg-nav-active
+                        : (item-ta.has-hover ? Palette.bg-nav-hover : transparent);
+
+                    Text {
+                        x: 10px;
+                        y: 0px;
+                        width: parent.width - 20px;
+                        height: parent.height;
+                        text: item;
+                        font-size: 13px;
+                        font-weight: 400;
+                        color: idx == root.current-index ? Palette.text-accent : Palette.text-primary;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+
+                    item-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.current-index = idx;
+                            root.selected(idx);
+                            popup.close();
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// 扁平圆角单行输入框（无原生 Fluent 阴影与聚焦光晕）
+export component FlatLineEdit inherits Rectangle {
+    in-out property <string> text: "";
+    in property <string> placeholder-text: "";
+    in property <InputType> input-type: InputType.text;
+    callback edited(string);
+
+    height: 32px;
+    border-radius: 7px;
+    border-width: 1px;
+    border-color: ti.has-focus ? Palette.accent : Palette.border-control;
+    background: Palette.bg-input;
+
+    // 仅在零圆角内层容器开启 clip，让 femtovg 走硬件 scissor 而非离屏 FBO 层
+    Rectangle {
+        x: 10px;
+        y: 0px;
+        width: parent.width - 20px;
+        height: parent.height;
+        clip: true;
+
+        if root.text == "" && root.placeholder-text != "" : Text {
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: parent.height;
+            text: root.placeholder-text;
+            font-size: 13px;
+            color: Palette.text-muted;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+
+        ti := TextInput {
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: parent.height;
+            text <=> root.text;
+            input-type: root.input-type;
+            font-size: 13px;
+            color: Palette.text-primary;
+            selection-background-color: Palette.accent.with-alpha(0.28);
+            selection-foreground-color: Palette.text-primary;
+            vertical-alignment: center;
+            single-line: true;
+            edited => { root.edited(self.text); }
+        }
+    }
+}
+
+// 文件夹 / 文件路径复合输入组件（参考 Slint / VS Code / Element Plus 复合输入框最佳实践）
+export component PathPickerField inherits Rectangle {
+    in-out property <string> text: "";
+    in property <string> placeholder-text: "未指定（自动探测）";
+    in property <bool> is-folder: true;
+    in property <bool> read-only: false;
+    in property <bool> show-open-btn: false;
+    in property <bool> show-browse-btn: true;
+    in property <string> browse-tooltip: is-folder ? "选择文件夹" : "选择文件";
+    in property <string> open-tooltip: "在资源管理器中打开";
+    callback edited(string);
+    callback browse-clicked();
+    callback open-clicked();
+
+    height: 32px;
+    border-radius: 7px;
+    border-width: 1px;
+    border-color: ti.has-focus ? Palette.accent : Palette.border-control;
+    background: Palette.bg-input;
+
+    HorizontalLayout {
+        padding: 0px;
+        spacing: 0px;
+
+        // 左侧可编辑/可选中文本区（仅此处 clip，避免截断外层悬浮提示）
+        Rectangle {
+            horizontal-stretch: 1;
+            clip: true;
+
+            if root.text == "" && root.placeholder-text != "" : Text {
+                x: 10px;
+                y: 0px;
+                width: parent.width - 14px;
+                height: parent.height;
+                text: root.placeholder-text;
+                font-size: 12px;
+                color: Palette.text-muted;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+
+            ti := TextInput {
+                x: 10px;
+                y: 0px;
+                width: parent.width - 14px;
+                height: parent.height;
+                text <=> root.text;
+                read-only: root.read-only;
+                font-size: 12px;
+                color: Palette.text-primary;
+                selection-background-color: Palette.accent.with-alpha(0.28);
+                selection-foreground-color: Palette.text-primary;
+                vertical-alignment: center;
+                single-line: true;
+                edited => { root.edited(self.text); }
+            }
+        }
+
+        // 内联打开目录按钮（文件夹非空且启用时显示）
+        if root.show-open-btn && root.text != "" : Rectangle {
+            width: 1px;
+            background: Palette.border;
+        }
+        if root.show-open-btn && root.text != "" : Rectangle {
+            width: 32px;
+            background: open-ta.has-hover ? Palette.bg-btn-hover : transparent;
+            border-top-right-radius: root.show-browse-btn ? 0px : 6px;
+            border-bottom-right-radius: root.show-browse-btn ? 0px : 6px;
+
+            Image {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                width: 14px;
+                height: 14px;
+                source: @image-url("../../../../assets/icons/external-link.svg");
+                colorize: open-ta.has-hover ? Palette.text-accent : Palette.text-secondary;
+                image-fit: contain;
+            }
+
+            open-ta := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.open-clicked(); }
+            }
+
+            if open-ta.has-hover : Rectangle {
+                x: parent.width - open-tip.preferred-width - 14px;
+                y: -28px;
+                width: open-tip.preferred-width + 14px;
+                height: 24px;
+                border-radius: 5px;
+                background: Palette.bg-tooltip;
+                z: 60;
+
+                open-tip := Text {
+                    text: root.open-tooltip;
+                    font-size: 12px;
+                    color: #ffffff;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+        }
+
+        // 垂直分隔线
+        if root.show-browse-btn : Rectangle {
+            width: 1px;
+            background: Palette.border;
+        }
+
+        // 右侧复合浏览按钮（文件夹 / 文件图标）
+        if root.show-browse-btn : Rectangle {
+            width: 36px;
+            background: brw-ta.has-hover ? Palette.bg-plain-hover : Palette.bg-row-subtle;
+            border-top-right-radius: 6px;
+            border-bottom-right-radius: 6px;
+
+            Image {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                width: 15px;
+                height: 15px;
+                source: root.is-folder
+                    ? @image-url("../../../../assets/icons/folder.svg")
+                    : @image-url("../../../../assets/icons/file-text.svg");
+                colorize: brw-ta.has-hover ? Palette.text-accent : Palette.text-secondary;
+                image-fit: contain;
+            }
+
+            brw-ta := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.browse-clicked(); }
+            }
+
+            if brw-ta.has-hover : Rectangle {
+                x: parent.width - brw-tip.preferred-width - 14px;
+                y: -28px;
+                width: brw-tip.preferred-width + 14px;
+                height: 24px;
+                border-radius: 5px;
+                background: Palette.bg-tooltip;
+                z: 60;
+
+                brw-tip := Text {
+                    text: root.browse-tooltip;
+                    font-size: 12px;
+                    color: #ffffff;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+        }
+    }
+}
+
+export component PathSettingRow inherits VerticalLayout {
+    in property <string> title;
+    in property <bool> divider: true;
+
+    spacing: 6px;
+    padding-top: 8px;
+    padding-bottom: 8px;
+
+    Text {
+        text: root.title;
+        font-size: 13px;
+        font-weight: 400;
+        color: Palette.text-primary;
+        vertical-alignment: center;
+    }
+
+    @children
+
+    if divider : Rectangle {
+        height: 4px;
+    }
+    if divider : Rectangle {
+        height: 1px;
+        background: Palette.border.with-alpha(0.65);
+    }
+}

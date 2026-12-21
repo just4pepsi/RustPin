@@ -1,0 +1,256 @@
+import { Palette } from "../theme.slint";
+import { ActionButton, PlainTextButton, Tag } from "../components/common.slint";
+import { FlatComboBox } from "../components/inputs.slint";
+
+// Tab 4: 关于
+export component AboutPage inherits VerticalLayout {
+    in-out property <string> app-version: "v0.4.1";
+    in-out property <string> env-badge-text: "";
+    in-out property <string> data-dir-display: "";
+    in-out property <string> update-status-text: "尚未检查更新";
+    in-out property <color> update-status-color: #64748b;
+    in-out property <bool> update-busy: false;
+    in-out property <bool> update-downloading: false;
+    in-out property <float> update-progress: 0.0;
+    in-out property <string> update-progress-text: "";
+    in-out property <string> update-button-label: "检查更新";
+    in-out property <int> update-interval-index: 0;
+    in-out property <int> update-source-index: 0;
+
+    callback config-index-changed(string, int);
+    callback copy-env-info();
+    callback check-update-clicked();
+    callback open-external-link(string);
+    callback import-config();
+    callback export-config();
+    callback browse-data-dir();
+    callback open-logs-dir();
+
+    spacing: 0px;
+
+    Rectangle { vertical-stretch: 1; }
+
+    // 居中 Hero 区域
+    VerticalLayout {
+        alignment: center;
+        spacing: 12px;
+
+        HorizontalLayout {
+            alignment: center;
+            Rectangle {
+                width: 84px;
+                height: 84px;
+                border-radius: 22px;
+                background: Palette.dark ? #232933 : #ffffff;
+                border-width: 1px;
+                border-color: Palette.border;
+
+                Image {
+                    width: 56px;
+                    height: 56px;
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    source: @image-url("../../../../assets/icon.png");
+                    image-fit: contain;
+                }
+            }
+        }
+
+        Text {
+            text: "RustPin";
+            font-size: 28px;
+            font-weight: 700;
+            color: Palette.text-primary;
+            horizontal-alignment: center;
+        }
+
+        HorizontalLayout {
+            alignment: center;
+            spacing: 8px;
+            Tag {
+                text: root.app-version;
+                bg: Palette.bg-tag;
+                fg: Palette.text-secondary;
+            }
+            Tag {
+                text: root.env-badge-text;
+                bg: Palette.bg-tag-blue;
+                fg: Palette.text-accent;
+                interactive: true;
+                tooltip-text: "点击复制环境与版本信息";
+                clicked => { root.copy-env-info(); }
+            }
+        }
+
+        Rectangle { height: 2px; }
+
+        // 3 个居中主操作按钮
+        HorizontalLayout {
+            alignment: center;
+            spacing: 10px;
+            ActionButton {
+                text: root.update-button-label;
+                has-icon: true;
+                icon-src: @image-url("../../../../assets/icons/refresh-cw.svg");
+                primary: true;
+                enabled-btn: !root.update-busy;
+                min-w: 106px;
+                btn-h: 34px;
+                clicked => { root.check-update-clicked(); }
+            }
+            ActionButton {
+                text: "反馈问题";
+                has-icon: true;
+                icon-src: @image-url("../../../../assets/icons/message-square.svg");
+                min-w: 96px;
+                btn-h: 34px;
+                clicked => { root.open-external-link("issues"); }
+            }
+            ActionButton {
+                text: "开源仓库";
+                has-icon: true;
+                icon-src: @image-url("../../../../assets/icons/github.svg");
+                min-w: 96px;
+                btn-h: 34px;
+                clicked => { root.open-external-link("repo"); }
+            }
+        }
+
+        // 状态圆点 + 频率/更新源选择
+        HorizontalLayout {
+            alignment: center;
+            spacing: 10px;
+
+            Rectangle {
+                width: 7px;
+                height: 7px;
+                y: (parent.height - self.height) / 2;
+                border-radius: 4px;
+                background: root.update-status-color;
+            }
+            Text {
+                text: root.update-status-text;
+                font-size: 12px;
+                color: Palette.text-secondary;
+                vertical-alignment: center;
+            }
+            FlatComboBox {
+                borderless: true;
+                width: 64px;
+                popup-width: 96px;
+                model: ["每天", "每周", "仅手动"];
+                current-index <=> root.update-interval-index;
+                selected => { root.config-index-changed("update_interval", root.update-interval-index); }
+            }
+            FlatComboBox {
+                borderless: true;
+                width: 100px;
+                popup-width: 116px;
+                model: ["CNB 国内源", "GitHub"];
+                current-index <=> root.update-source-index;
+                selected => { root.config-index-changed("update_source", root.update-source-index); }
+            }
+        }
+
+        // 下载与安装进度条（仅在下载更新时显示）
+        if root.update-downloading : HorizontalLayout {
+            alignment: center;
+            spacing: 10px;
+
+            Rectangle {
+                width: 240px;
+                height: 6px;
+                y: (parent.height - self.height) / 2;
+                border-radius: 3px;
+                background: Palette.bg-tag;
+
+                Rectangle {
+                    x: 0px;
+                    y: 0px;
+                    width: parent.width * max(0.0, min(1.0, root.update-progress));
+                    height: parent.height;
+                    border-radius: 3px;
+                    background: Palette.accent;
+                }
+            }
+
+            Text {
+                text: root.update-progress-text;
+                font-size: 12px;
+                color: Palette.text-secondary;
+                vertical-alignment: center;
+            }
+        }
+    }
+
+    Rectangle { vertical-stretch: 1; }
+
+    // 页脚分隔线
+    Rectangle {
+        height: 1px;
+        background: Palette.border;
+    }
+    Rectangle { height: 10px; }
+
+    // 页脚第一行：Element Plus text plain 悬浮风格
+    HorizontalLayout {
+        alignment: start;
+        spacing: 2px;
+
+        PlainTextButton {
+            text: "导入配置";
+            tooltip-text: "从本地 TOML 文件导入配置";
+            clicked => { root.import-config(); }
+        }
+        Text { text: "·"; color: Palette.text-muted; vertical-alignment: center; }
+        PlainTextButton {
+            text: "导出配置";
+            tooltip-text: "导出当前配置备份";
+            clicked => { root.export-config(); }
+        }
+        Text { text: "·"; color: Palette.text-muted; vertical-alignment: center; }
+        PlainTextButton {
+            text: "配置目录";
+            has-icon: true;
+            icon-src: @image-url("../../../../assets/icons/folder.svg");
+            tooltip-text: root.data-dir-display;
+            clicked => { root.browse-data-dir(); }
+        }
+    }
+
+    // 页脚第二行：版权 / 日志 / 问题反馈
+    HorizontalLayout {
+        alignment: start;
+        spacing: 4px;
+
+        Text {
+            text: "© Just4Pepsi";
+            font-size: 12px;
+            color: Palette.text-muted;
+            vertical-alignment: center;
+        }
+        Text { text: "·"; color: Palette.text-muted; vertical-alignment: center; }
+        PlainTextButton {
+            text: "运行日志";
+            has-icon: true;
+            icon-src: @image-url("../../../../assets/icons/file-text.svg");
+            tooltip-text: "打开日志目录";
+            clicked => { root.open-logs-dir(); }
+        }
+        Text { text: "·"; color: Palette.text-muted; vertical-alignment: center; }
+        PlainTextButton {
+            text: "更新日志";
+            tooltip-text: "查看版本发布记录";
+            clicked => { root.open-external-link("releases"); }
+        }
+        Rectangle { horizontal-stretch: 1; }
+        PlainTextButton {
+            text: "RustPin 问题反馈";
+            has-icon: true;
+            icon-src: @image-url("../../../../assets/icons/arrow-up-right.svg");
+            text-color: Palette.text-accent;
+            tooltip-text: "打开问题反馈群";
+            clicked => { root.open-external-link("feedback"); }
+        }
+    }
+}

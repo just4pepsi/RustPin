@@ -11,7 +11,7 @@ use crate::icons::{
     draw_checkmark_icon, draw_chevron_icon, draw_corner_radius_icon, draw_external_link_icon,
     draw_mode_brush_icon, draw_mode_rect_icon, draw_opacity_icon, draw_shape_ellipse_icon,
     draw_shape_rect_icon, draw_spacing_icon, draw_text_bold_icon, draw_text_italic_icon,
-    draw_text_outline_icon, draw_thickness_icon, draw_toolbar_icon, fill_triangle_aa,
+    draw_text_outline_icon, draw_thickness_icon, draw_toolbar_icon,
 };
 use crate::session::{
     ArrowHit, CaptureSession, DragMode, PolylineHit, PopupLayout, ResizeHandle, ShapeHit,
@@ -474,7 +474,8 @@ pub(super) fn draw_toolbar(
         let active = matches!(
             btn.action,
             ToolbarAction::Tool(t) if session.canvas.active_tool == Some(t)
-        );
+        ) || (btn.action == ToolbarAction::Translate
+            && session.ocr_overlay.is_active());
         let disabled = btn.action == ToolbarAction::Undo && !session.canvas.can_undo();
         let hovered = session.hovered_action == Some(btn.action);
 
@@ -1653,6 +1654,59 @@ fn draw_line_style_preview(
         }
         x += seg;
         idx += 1;
+    }
+}
+
+fn fill_triangle_aa(
+    surface: &mut Surface<'_>,
+    a: (f32, f32),
+    b: (f32, f32),
+    c: (f32, f32),
+    round: f32,
+    color: Rgba,
+) {
+    #[inline]
+    fn sd_edge(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> (f32, f32) {
+        let ex = bx - ax;
+        let ey = by - ay;
+        let vx = px - ax;
+        let vy = py - ay;
+        let t = ((vx * ex + vy * ey) / (ex * ex + ey * ey).max(1e-8)).clamp(0.0, 1.0);
+        let dx = vx - ex * t;
+        let dy = vy - ey * t;
+        (dx * dx + dy * dy, ex * vy - ey * vx)
+    }
+
+    let orient = (b.0 - a.0) * (c.1 - a.1) - (b.1 - a.1) * (c.0 - a.0);
+    let sign = if orient >= 0.0 { 1.0 } else { -1.0 };
+    let pad = round + 1.5;
+    let x0 = (a.0.min(b.0).min(c.0) - pad).floor().max(0.0) as i32;
+    let y0 = (a.1.min(b.1).min(c.1) - pad).floor().max(0.0) as i32;
+    let x1 = (a.0.max(b.0).max(c.0) + pad)
+        .ceil()
+        .min(surface.width() as f32) as i32;
+    let y1 = (a.1.max(b.1).max(c.1) + pad)
+        .ceil()
+        .min(surface.height() as f32) as i32;
+    for py in y0..y1 {
+        let fy = py as f32 + 0.5;
+        for px in x0..x1 {
+            let fx = px as f32 + 0.5;
+            let (d0, s0) = sd_edge(fx, fy, a.0, a.1, b.0, b.1);
+            let (d1, s1) = sd_edge(fx, fy, b.0, b.1, c.0, c.1);
+            let (d2, s2) = sd_edge(fx, fy, c.0, c.1, a.0, a.1);
+            let min_d2 = d0.min(d1).min(d2);
+            let inside = s0 * sign >= 0.0 && s1 * sign >= 0.0 && s2 * sign >= 0.0;
+            let d = if inside {
+                -min_d2.sqrt()
+            } else {
+                min_d2.sqrt()
+            } - round;
+            let cov = (0.5 - d).clamp(0.0, 1.0);
+            if cov > 0.0 {
+                surface.blend_pixel(px, py, color, cov);
+            }
+        }
     }
 }
 

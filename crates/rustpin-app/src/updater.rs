@@ -135,6 +135,7 @@ impl UpdateSourcePref {
     }
 }
 
+#[allow(dead_code)]
 #[derive(Debug, Clone)]
 pub enum UpdateCheckResult {
     UpToDate {
@@ -966,6 +967,7 @@ fn download_to_file(
 ///
 /// 模型下载不要求可执行文件签名，但仍限制单文件大小，并由调用方在完成后执行
 /// SHA-256 或文件结构校验，再将临时文件原子改名到最终路径。
+#[allow(dead_code)]
 pub fn download_url_to_file(
     url: &str,
     dest: &Path,

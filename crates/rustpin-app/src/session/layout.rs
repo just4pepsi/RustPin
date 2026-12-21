@@ -59,7 +59,7 @@ impl CaptureSession {
         let editing_pin = self.pin_image_bounds.is_some();
         let has_qr = !self.qr_results.is_empty();
         let base_count = if editing_pin {
-            13
+            ToolbarAction::ALL.len() as i32 - 2
         } else {
             ToolbarAction::ALL.len() as i32
         };
@@ -86,7 +86,7 @@ impl CaptureSession {
         let mut buttons = [ToolbarButton {
             action: ToolbarAction::Pin,
             rect: PhysicalRect::default(),
-        }; 15];
+        }; 16];
         let mut qr_button = None;
         let mut dividers = [0i32; 2];
         let mut arrow_chevron_rect = PhysicalRect::default();
@@ -1184,6 +1184,7 @@ impl CaptureSession {
             }
             ToolbarAction::Tool(kind) => {
                 self.toolbar_menu = ToolbarMenu::None;
+                self.ocr_overlay.reset();
                 self.canvas.toggle_tool(kind);
                 self.style_popover = StylePopover::None;
                 None
@@ -1200,6 +1201,10 @@ impl CaptureSession {
             ToolbarAction::RecordScreen => {
                 self.toolbar_menu = ToolbarMenu::None;
                 self.selection.map(CaptureOutcome::RecordScreen)
+            }
+            ToolbarAction::CopyText => {
+                self.toolbar_menu = ToolbarMenu::None;
+                self.confirm_copy_text()
             }
             ToolbarAction::Translate => {
                 self.toolbar_menu = ToolbarMenu::None;

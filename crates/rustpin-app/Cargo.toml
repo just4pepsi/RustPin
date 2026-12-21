@@ -17,6 +17,15 @@ rustpin-stitch.workspace = true
 rustpin-recorder.workspace = true
 png.workspace = true
 tracing.workspace = true
+slint = { version = "1.19", default-features = false, features = [
+    "std",
+    "compat-1-2",
+    "backend-winit",
+    "renderer-femtovg",
+] }
+
+[build-dependencies]
+slint-build = "1.19"
 
 [target.'cfg(windows)'.dependencies]
 windows = { workspace = true, features = [

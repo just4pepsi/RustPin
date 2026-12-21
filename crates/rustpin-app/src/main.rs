@@ -62,6 +62,7 @@ const TIMER_DELAYED_CAPTURE: usize = 0x4103;
 const BG_UPDATE_CHECK_INTERVAL_MS: u32 = 60 * 60 * 1000;
 const WM_BG_UPDATE_DONE: u32 = WM_USER + 140;
 const WM_OPEN_UPDATE_SETTINGS: u32 = WM_USER + 141;
+const WM_COPY_TEXT_DONE: u32 = WM_USER + 144;
 
 use crate::config::AppConfig;
 use crate::history::HistoryStore;
@@ -347,7 +348,7 @@ impl AppController {
     fn archive_capture(&mut self, frame: &CapturedFrame, kind: &str, auto_save: bool) {
         if let Err(err) = self
             .history
-            .record_frame(frame, kind, self.config.history_limit)
+            .record_frame(frame, kind, history::DEFAULT_HISTORY_LIMIT)
         {
             error!("failed to record capture history: {err}");
         }
@@ -446,6 +447,7 @@ impl AppController {
                 initial_selection: None,
                 annotation_prefs: self.config.annotation.clone(),
                 pin_viewport: None,
+                ocr_config: self.config.to_ocr_config(),
             },
         ) {
             Ok(overlay) => {
@@ -513,6 +515,7 @@ impl AppController {
                 initial_selection,
                 annotation_prefs: self.config.annotation.clone(),
                 pin_viewport,
+                ocr_config: self.config.to_ocr_config(),
             },
         ) {
             Ok(overlay) => {
@@ -629,6 +632,32 @@ impl AppController {
                     }
                 }
                 self.spawn_pin(cropped);
+            }
+            CaptureOutcome::CopyText(rect) => {
+                if editing_pin.is_none() {
+                    self.remember_selection(rect);
+                }
+                let Some(cropped) = capture_image(snapshot, rect) else {
+                    return;
+                };
+                let ocr_cfg = self.config.to_ocr_config();
+                let target_hwnd = self.hwnd.0 as isize;
+                toast::show_pill_loading("正在识别文字...".into());
+                std::thread::spawn(move || {
+                    let result = rustpin_ocr::OcrManager::new(ocr_cfg)
+                        .recognize_with_provider(&cropped)
+                        .map(|(res, _)| res.full_text())
+                        .map_err(|e| e.to_string());
+                    let boxed = Box::into_raw(Box::new(result));
+                    unsafe {
+                        let _ = PostMessageW(
+                            HWND(target_hwnd as *mut _),
+                            WM_COPY_TEXT_DONE,
+                            WPARAM(0),
+                            LPARAM(boxed as isize),
+                        );
+                    }
+                });
             }
             CaptureOutcome::TranslateImage(rect) => {
                 if editing_pin.is_none() {
@@ -1019,6 +1048,33 @@ unsafe extern "system" fn controller_wnd_proc(
         }
         settings_ui::WM_UPDATE_STATE_CHANGED => {
             controller.borrow().refresh_tray_tooltip();
+            LRESULT(0)
+        }
+        settings_ui::WM_SETTINGS_APPLY => {
+            settings_ui::handle_apply_message();
+            LRESULT(0)
+        }
+        WM_COPY_TEXT_DONE => {
+            if lparam.0 != 0 {
+                let result = *Box::from_raw(lparam.0 as *mut Result<String, String>);
+                match result {
+                    Ok(text) => {
+                        let trimmed = text.trim();
+                        if trimmed.is_empty() {
+                            toast::show_pill_error("未识别到文字".into());
+                        } else if write_text_to_clipboard(trimmed).is_ok() {
+                            toast::show_pill_success("已复制识别文字".into());
+                            info!(len = trimmed.len(), "copied OCR text to clipboard");
+                        } else {
+                            toast::show_pill_error("写入剪贴板失败".into());
+                        }
+                    }
+                    Err(err) => {
+                        warn!("copy OCR text failed: {err}");
+                        toast::show_pill_error("识别文字失败".into());
+                    }
+                }
+            }
             LRESULT(0)
         }
         WM_OPEN_UPDATE_SETTINGS => {

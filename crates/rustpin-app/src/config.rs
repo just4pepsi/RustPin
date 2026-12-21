@@ -17,7 +17,6 @@ use rustpin_platform::{
 use crate::canvas::{
     ArrowStyle, LineStyle, MosaicEffect, ShapeKind, StepFormat, StrokeMode, COLOR_PALETTE,
 };
-use crate::theme;
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const RUN_REG_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
@@ -148,7 +147,6 @@ pub struct AppConfig {
     pub update_failures: u8,
     pub show_shortcut_guide: bool,
     pub default_window_snap: bool,
-    pub history_limit: usize,
     pub hotkey_capture: String,
     pub hotkey_capture_extra: Vec<String>,
     pub hotkey_quick_copy: String,
@@ -213,7 +211,6 @@ impl Default for AppConfig {
             update_failures: 0,
             show_shortcut_guide: true,
             default_window_snap: false,
-            history_limit: 50,
             hotkey_capture: String::new(),
             hotkey_capture_extra: Vec::new(),
             hotkey_quick_copy: String::new(),
@@ -244,11 +241,6 @@ impl AppConfig {
             .unwrap_or_else(|_| Self::default_app_data_dir())
     }
 
-    /// 判断当前是否正在使用自定义配置与数据目录。
-    pub fn is_custom_data_dir() -> bool {
-        normalize_dir_key(&Self::app_data_dir()) != normalize_dir_key(&Self::default_app_data_dir())
-    }
-
     pub fn config_path() -> PathBuf {
         Self::app_data_dir().join("config.toml")
     }
@@ -275,7 +267,7 @@ impl AppConfig {
     /// 切换配置与数据根目录（传入 `None` 表示恢复默认的 `%APPDATA%\RustPin`）。
     ///
     /// - 采用 `%APPDATA%\RustPin\.data_dir` 纯文本指针记录自定义路径，不再写入注册表；
-    /// - 若目标目录尚无 `config.toml`，会自动迁移 `config.toml`、`error.log`、`history/`、`models/` 与 `pictures/`；
+    /// - 若目标目录尚无 `config.toml`，会自动迁移 `config.toml`、`error.log`、`logs/`、`history/`、`models/` 与 `pictures/`；
     /// - 若目标目录已存在 `config.toml`，则直接切换并加载目标目录配置，避免覆盖已有备份。
     pub fn change_data_dir(
         current: &Self,
@@ -411,14 +403,6 @@ impl AppConfig {
         }
     }
 
-    /// 同步后台检查元数据，不改动设置页正在编辑的用户选项。
-    pub fn copy_update_metadata(&mut self, other: &Self) {
-        self.last_check_time = other.last_check_time;
-        self.update_retry_at = other.update_retry_at;
-        self.update_failures = other.update_failures;
-        self.update_etag.clone_from(&other.update_etag);
-    }
-
     /// 记录最近取色值（去重并置顶，最多保留 10 条）。
     pub fn push_recent_color(&mut self, color: &str) {
         let trimmed = color.trim();
@@ -483,33 +467,6 @@ impl AppConfig {
         } else {
             format!("{prefix}_{}.png", local_datetime_stamp())
         }
-    }
-
-    /// 导出脱敏配置（清除 AI API Key，适合备份分享）。
-    /// 读取配置中的主按钮色，手动编辑出错时回退默认蓝。
-    pub fn theme_accent_rgba(&self) -> Rgba {
-        parse_theme_color(&self.theme_button_color).unwrap_or(theme::ACCENT)
-    }
-
-    /// 读取配置中的主按钮悬停色。
-    pub fn theme_accent_hover_rgba(&self) -> Rgba {
-        parse_theme_color(&self.theme_button_hover_color).unwrap_or(theme::ACCENT_HOVER)
-    }
-
-    /// 读取配置中的卡片和弹出层边框色。
-    pub fn theme_border_color_rgba(&self) -> Rgba {
-        parse_theme_color(&self.theme_border_color).unwrap_or(theme::TOOLBAR_BORDER)
-    }
-
-    /// 读取配置中的输入框、次级按钮边界色。
-    pub fn theme_control_border_color_rgba(&self) -> Rgba {
-        parse_theme_color(&self.theme_control_border_color).unwrap_or(theme::CONTROL_BORDER)
-    }
-
-    pub fn to_toml_string_redacted(&self) -> String {
-        let mut copy = self.clone();
-        copy.ai_ocr_api_key.clear();
-        copy.to_toml_string()
     }
 
     pub fn to_toml_string(&self) -> String {
@@ -645,7 +602,6 @@ impl AppConfig {
             "default_window_snap = {}\n",
             self.default_window_snap
         ));
-        out.push_str(&format!("history_limit = {}\n", self.history_limit));
         out.push_str(&format!(
             "record_format = \"{}\"\n",
             escape_toml(&self.record_format)
@@ -809,11 +765,6 @@ impl AppConfig {
                 "default_window_snap" => {
                     if let Ok(b) = val.parse::<bool>() {
                         cfg.default_window_snap = b;
-                    }
-                }
-                "history_limit" => {
-                    if let Ok(n) = val.parse::<usize>() {
-                        cfg.history_limit = n.clamp(5, 500);
                     }
                 }
                 "record_format" => {
@@ -1222,7 +1173,7 @@ fn copy_dir_recursive(src: &Path, dst: &Path, skip_dir: &Path) -> std::io::Resul
     Ok(())
 }
 
-/// 将 `old_dir` 下的 `config.toml`、`error.log`、`history/`、`models/` 与 `pictures/` 一并迁移到 `new_dir`。
+/// 将 `old_dir` 下的 `config.toml`、`error.log`、`logs/`、`history/`、`models/` 与 `pictures/` 一并迁移到 `new_dir`。
 ///
 /// 返回 `Ok(true)` 表示目标目录已存在 `config.toml`（直接切换而不覆盖原有备份）；
 /// 返回 `Ok(false)` 表示已完成迁移并清理旧目录数据（保留 `.data_dir` 引导指针文件）。
@@ -1290,8 +1241,8 @@ fn migrate_data_dir_files(old_dir: &Path, new_dir: &Path) -> std::io::Result<boo
         let _ = fs::remove_dir_all(&old_hist);
     }
 
-    // 一并递归迁移 models/ 与 pictures/；跳过目标目录本身避免子目录套娃递归。
-    for sub in ["models", "pictures"] {
+    // 一并递归迁移 logs/、models/ 与 pictures/；跳过目标目录本身避免子目录套娃递归。
+    for sub in ["logs", "models", "pictures"] {
         let old_sub = old_dir.join(sub);
         let new_sub = new_dir.join(sub);
         if old_sub.is_dir() && normalize_dir_key(&old_sub) != normalize_dir_key(&new_sub) {
@@ -1541,7 +1492,6 @@ mod tests {
             update_failures: 2,
             show_shortcut_guide: false,
             default_window_snap: true,
-            history_limit: 80,
             hotkey_capture: "Ctrl+Alt+A".into(),
             hotkey_capture_extra: vec!["PrintScreen".into(), "Ctrl+Shift+S".into()],
             hotkey_quick_copy: "Ctrl+~".into(),
@@ -1599,10 +1549,6 @@ mod tests {
         let defaults = AppConfig::from_toml_str("");
         assert!(defaults.notify_on_startup);
         assert!(!AppConfig::from_toml_str("notify_on_startup = false\n").notify_on_startup);
-
-        let redacted = AppConfig::from_toml_str(&cfg.to_toml_string_redacted());
-        assert!(redacted.ai_ocr_api_key.is_empty());
-        assert_eq!(redacted.ai_ocr_endpoint, cfg.ai_ocr_endpoint);
     }
 
     #[test]
@@ -1656,25 +1602,6 @@ mod tests {
     }
 
     #[test]
-    fn theme_color_config_parses_and_falls_back() {
-        let cfg = AppConfig::from_toml_str(
-            "theme_button_color = \"#336699CC\"\n\
-             theme_button_hover_color = \"bad\"\n\
-             theme_border_color = \"#AABBCC\"\n\
-             theme_control_border_color = \"#112233\"\n",
-        );
-        assert_eq!(cfg.theme_accent_rgba(), Rgba::new(0x33, 0x66, 0x99, 0xCC));
-        assert_eq!(cfg.theme_accent_hover_rgba(), theme::ACCENT_HOVER);
-        assert_eq!(
-            cfg.theme_border_color_rgba(),
-            Rgba::new(0xAA, 0xBB, 0xCC, 0xFF)
-        );
-        assert_eq!(
-            cfg.theme_control_border_color_rgba(),
-            Rgba::new(0x11, 0x22, 0x33, 0xFF)
-        );
-    }
-    #[test]
     fn push_recent_color_deduplicates_and_caps_at_ten() {
         let mut cfg = AppConfig::default();
         for i in 0..12 {
@@ -1718,8 +1645,14 @@ mod tests {
         let old_dir = base.join("old");
         let new_dir = base.join("new");
         fs::create_dir_all(old_dir.join("history")).unwrap();
+        fs::create_dir_all(old_dir.join("logs")).unwrap();
         fs::write(old_dir.join("config.toml"), "auto_save = true\n").unwrap();
         fs::write(old_dir.join("error.log"), "warn\n").unwrap();
+        fs::write(
+            old_dir.join("logs").join("rustpin-2026-12-21.log"),
+            "daily warn\n",
+        )
+        .unwrap();
         let shot_src = old_dir.join("history").join("shot_1.png");
         fs::write(&shot_src, b"pngdata").unwrap();
         fs::write(
@@ -1732,6 +1665,10 @@ mod tests {
         assert!(!used_existing);
         assert!(new_dir.join("config.toml").is_file());
         assert!(new_dir.join("error.log").is_file());
+        assert!(new_dir
+            .join("logs")
+            .join("rustpin-2026-12-21.log")
+            .is_file());
         assert!(new_dir.join("history").join("shot_1.png").is_file());
         let idx = fs::read_to_string(new_dir.join("history").join("index.tsv")).unwrap();
         assert!(idx.contains(

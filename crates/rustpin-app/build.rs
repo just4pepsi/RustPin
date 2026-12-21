@@ -2,6 +2,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 fn main() {
+    slint_build::compile("ui/settings.slint").expect("编译 ui/settings.slint 失败");
+
     #[cfg(target_os = "windows")]
     {
         let manifest_dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());

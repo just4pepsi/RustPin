@@ -9,6 +9,7 @@
 //! - [`overlays`]：选区边框/手柄/尺寸胶囊、自动避让快捷键提示卡、像素放大镜与屏幕像素标尺。
 
 mod color_picker;
+mod ocr_overlay;
 mod overlays;
 mod surface;
 mod toolbar;
@@ -16,7 +17,7 @@ mod toolbar;
 pub(crate) use crate::icons::draw_toolbar_icon;
 pub(crate) use overlays::compute_region_pill_local_rect;
 pub(crate) use surface::Surface;
-pub(crate) use toolbar::{draw_chevron, draw_toolbar_grip};
+pub(crate) use toolbar::draw_toolbar_grip;
 
 use rustpin_core::{CapturedFrame, MonitorInfo, PhysicalPoint, PhysicalRect, Rgba};
 
@@ -32,6 +33,7 @@ use crate::size_editor::{SizeEditorHit, SizeField};
 use crate::text::TextRun;
 
 use self::color_picker::{collect_color_picker_bounds, draw_color_picker};
+use self::ocr_overlay::{collect_ocr_overlay_bounds, draw_ocr_overlay};
 
 use self::overlays::{
     collect_region_frame_bounds, collect_ruler_bounds, collect_size_editor_bounds,
@@ -98,17 +100,18 @@ pub struct RenderOutput {
     pub full_redraw: bool,
 }
 
-const LAYER_COUNT: usize = 10;
+const LAYER_COUNT: usize = 11;
 const LAYER_CANVAS: usize = 0;
-const LAYER_REGION: usize = 1;
-const LAYER_SHAPE_HANDLES: usize = 2;
-const LAYER_TOOLBAR: usize = 3;
-const LAYER_STYLE_BAR: usize = 4;
-const LAYER_RULER: usize = 5;
-const LAYER_GUIDE: usize = 6;
-const LAYER_MAGNIFIER: usize = 7;
-const LAYER_COLOR_PICKER: usize = 8;
-const LAYER_SIZE_EDITOR: usize = 9;
+const LAYER_OCR_OVERLAY: usize = 1;
+const LAYER_REGION: usize = 2;
+const LAYER_SHAPE_HANDLES: usize = 3;
+const LAYER_TOOLBAR: usize = 4;
+const LAYER_STYLE_BAR: usize = 5;
+const LAYER_RULER: usize = 6;
+const LAYER_GUIDE: usize = 7;
+const LAYER_MAGNIFIER: usize = 8;
+const LAYER_COLOR_PICKER: usize = 9;
+const LAYER_SIZE_EDITOR: usize = 10;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum LayerKey {
@@ -116,6 +119,9 @@ enum LayerKey {
     Canvas {
         selection_local: PhysicalRect,
         fingerprint: u64,
+    },
+    OcrOverlay {
+        revision: u64,
     },
     Region {
         rect: PhysicalRect,
@@ -159,6 +165,7 @@ enum LayerKey {
         qr_index: usize,
         qr_total: usize,
         qr_copied: bool,
+        ocr_active: bool,
     },
     StyleBar {
         bar_rect: PhysicalRect,
@@ -324,6 +331,9 @@ pub fn render_monitor(
 
     if let Some(editor) = &session.size_editor {
         draw_size_editor(&mut surface, editor, mb, &mut texts);
+    }
+    if session.ocr_overlay.is_active() {
+        draw_ocr_overlay(&mut surface, &session.ocr_overlay, mb, scale, &mut texts);
     }
 
     texts
@@ -535,6 +545,7 @@ pub fn render_monitor_incremental(
                     qr_index,
                     qr_total,
                     qr_copied,
+                    ocr_active: session.ocr_overlay.is_active(),
                 };
                 collect_toolbar_bounds(
                     session,
@@ -694,6 +705,20 @@ pub fn render_monitor_incremental(
             };
             collect_color_picker_bounds(picker, mb, mon_local, &mut curr_rects[LAYER_COLOR_PICKER]);
         }
+    }
+
+    // 1: 原图 OCR / 翻译叠加层（PixPin 风格扫描动画 + 可选中原文/译文卡片 + 迷你切换条）
+    if session.ocr_overlay.is_active() {
+        curr_keys[LAYER_OCR_OVERLAY] = LayerKey::OcrOverlay {
+            revision: session.ocr_overlay.revision,
+        };
+        collect_ocr_overlay_bounds(
+            &session.ocr_overlay,
+            mb,
+            scale,
+            mon_local,
+            &mut curr_rects[LAYER_OCR_OVERLAY],
+        );
     }
 
     // 9: 选区尺寸与坐标内联编辑条
@@ -876,6 +901,9 @@ pub fn render_monitor_incremental(
         if let Some(editor) = &session.size_editor {
             draw_size_editor(&mut surface, editor, mb, &mut texts);
         }
+    }
+    if redraw[LAYER_OCR_OVERLAY] && session.ocr_overlay.is_active() {
+        draw_ocr_overlay(&mut surface, &session.ocr_overlay, mb, scale, &mut texts);
     }
 
     state.prev_highlight = curr_highlight;
@@ -1240,7 +1268,7 @@ mod tests {
             &mut state,
         );
         let toolbar = session.toolbar_layout().expect("toolbar should exist");
-        for btn in [toolbar.buttons[0], toolbar.buttons[11], toolbar.buttons[14]] {
+        for btn in [toolbar.buttons[0], toolbar.buttons[12], toolbar.buttons[15]] {
             session.on_mouse_move(PhysicalPoint::new(
                 btn.rect.x + btn.rect.width as i32 / 2,
                 btn.rect.y + btn.rect.height as i32 / 2,

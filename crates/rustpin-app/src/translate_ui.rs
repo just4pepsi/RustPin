@@ -124,9 +124,11 @@ struct TranslateWinState {
     lines: Vec<OcrLine>,
     words: Vec<SelectableWord>,
     selected_words: Vec<bool>,
+    selected_trans_lines: Vec<bool>,
     drag_anchor: Option<PhysicalPoint>,
     drag_current: Option<PhysicalPoint>,
     hovered_word: Option<usize>,
+    hovered_trans_line: Option<usize>,
     hovered_btn: Option<BtnId>,
     tracking: bool,
     show_compare_pane: bool,
@@ -171,15 +173,99 @@ impl TranslateWinState {
         })
     }
 
+    fn trans_overlay_active(&self) -> bool {
+        self.show_translation_overlay && !self.full_translated.trim().is_empty()
+    }
+
+    fn overlay_trans_boxes(&self) -> Vec<(PhysicalRect, String)> {
+        if !self.trans_overlay_active() {
+            return Vec::new();
+        }
+        let s = self.scale;
+        let has_line_boxes = self
+            .lines
+            .iter()
+            .any(|l| l.bounds.width > 0 && l.bounds.height > 0);
+        if has_line_boxes && self.line_translations.len() == self.lines.len() {
+            self.lines
+                .iter()
+                .zip(&self.line_translations)
+                .map(|(line, trans)| {
+                    let cr = self.img_to_client(line.bounds);
+                    let box_rc = PhysicalRect::new(
+                        cr.x - 3,
+                        cr.y - 2,
+                        (cr.width + 6).max(40),
+                        (cr.height + 4).max((22.0 * s).round() as u32),
+                    );
+                    (box_rc, trans.clone())
+                })
+                .collect()
+        } else {
+            let mut min_x = i32::MAX;
+            let mut min_y = i32::MAX;
+            let mut max_x = i32::MIN;
+            let mut max_y = i32::MIN;
+            for line in &self.lines {
+                if line.bounds.width > 0 && line.bounds.height > 0 {
+                    let cr = self.img_to_client(line.bounds);
+                    min_x = min_x.min(cr.x);
+                    min_y = min_y.min(cr.y);
+                    max_x = max_x.max(cr.right());
+                    max_y = max_y.max(cr.bottom());
+                }
+            }
+            let box_rc = if min_x < max_x && min_y < max_y {
+                PhysicalRect::new(
+                    min_x - 4,
+                    min_y - 4,
+                    ((max_x - min_x + 8) as u32).max(80),
+                    ((max_y - min_y + 8) as u32).max((28.0 * s).round() as u32),
+                )
+            } else {
+                self.img_rect
+            };
+            vec![(box_rc, self.full_translated.clone())]
+        }
+    }
+
+    fn hit_trans_line(&self, pt: PhysicalPoint) -> Option<usize> {
+        self.overlay_trans_boxes()
+            .into_iter()
+            .enumerate()
+            .find_map(|(i, (rc, _))| rc.contains(pt).then_some(i))
+    }
+
     fn has_selection(&self) -> bool {
-        self.selected_words.iter().any(|&s| s)
+        if self.trans_overlay_active() {
+            self.selected_trans_lines.iter().any(|&s| s)
+        } else {
+            self.selected_words.iter().any(|&s| s)
+        }
     }
 
     fn selected_text(&self) -> String {
+        if self.trans_overlay_active() {
+            let boxes = self.overlay_trans_boxes();
+            if boxes.is_empty() {
+                return self.full_translated.clone();
+            }
+            let any_sel = self.selected_trans_lines.iter().any(|&s| s);
+            if !any_sel {
+                return self.full_translated.clone();
+            }
+            let lines: Vec<&str> = boxes
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| self.selected_trans_lines.get(*i).copied().unwrap_or(false))
+                .map(|(_, (_, text))| text.as_str())
+                .collect();
+            return lines.join("\n");
+        }
         if self.words.is_empty() {
             return self.source_full_text.clone();
         }
-        let any_sel = self.has_selection();
+        let any_sel = self.selected_words.iter().any(|&s| s);
         let mut out = String::new();
         let mut last_line: Option<usize> = None;
         let mut last_ascii = false;
@@ -204,11 +290,43 @@ impl TranslateWinState {
         out
     }
 
+    fn copy_toast_label(&self) -> &'static str {
+        if self.trans_overlay_active() {
+            if self.has_selection() {
+                "已复制选中译文"
+            } else {
+                "已复制全部译文"
+            }
+        } else if self.has_selection() {
+            "已复制选中文字"
+        } else {
+            "已复制全部原文"
+        }
+    }
+
     fn update_drag_selection(&mut self) {
         let (Some(a), Some(b)) = (self.drag_anchor, self.drag_current) else {
             return;
         };
         let drag_rc = PhysicalRect::from_points(a, b);
+        if self.trans_overlay_active() {
+            let boxes = self.overlay_trans_boxes();
+            let start_idx = boxes.iter().position(|(rc, _)| rc.contains(a));
+            let end_idx = boxes.iter().position(|(rc, _)| rc.contains(b));
+            let range = match (start_idx, end_idx) {
+                (Some(i), Some(j)) => Some(i.min(j)..=i.max(j)),
+                _ => None,
+            };
+            if self.selected_trans_lines.len() != boxes.len() {
+                self.selected_trans_lines.resize(boxes.len(), false);
+            }
+            for (i, (rc, _)) in boxes.iter().enumerate() {
+                let in_range = range.as_ref().is_some_and(|r| r.contains(&i));
+                let in_box = rc.intersect(&drag_rc).is_some();
+                self.selected_trans_lines[i] = in_range || in_box;
+            }
+            return;
+        }
         let start_idx = self.hit_word(a);
         let end_idx = self.hit_word(b);
         let range = match (start_idx, end_idx) {
@@ -228,7 +346,12 @@ impl TranslateWinState {
     }
 
     fn select_all(&mut self) {
-        self.selected_words.fill(true);
+        if self.trans_overlay_active() {
+            let count = self.overlay_trans_boxes().len();
+            self.selected_trans_lines = vec![true; count];
+        } else {
+            self.selected_words.fill(true);
+        }
     }
 
     /// 纯几何计算右侧「原文 / 译文对照栏」布局（译文默认隐藏，开启时再一分为二）。
@@ -464,9 +587,11 @@ pub fn spawn_translate_window(
         lines: Vec::new(),
         words: Vec::new(),
         selected_words: Vec::new(),
+        selected_trans_lines: Vec::new(),
         drag_anchor: None,
         drag_current: None,
         hovered_word: None,
+        hovered_trans_line: None,
         hovered_btn: None,
         tracking: false,
         show_compare_pane: true,
@@ -528,6 +653,73 @@ pub fn spawn_translate_window(
     Ok(())
 }
 
+pub(crate) struct TranslationOutput {
+    pub full_translated: String,
+    pub line_translations: Vec<String>,
+}
+
+/// 共用翻译执行器：供截图原图贴字覆盖层与贴图窗口复用。
+pub(crate) fn run_translation(
+    ocr_config: &OcrConfig,
+    full_text: &str,
+    line_texts: &[String],
+) -> TranslationOutput {
+    let prefer_ai_trans = ocr_config.provider == OcrProviderKind::AiVision;
+    let ai_translator = AiTranslator::new(AiTranslatorConfig {
+        protocol: ocr_config.ai_vision.protocol,
+        endpoint: ocr_config.ai_vision.endpoint.clone(),
+        api_key: ocr_config.ai_vision.api_key.clone(),
+        model: ocr_config.ai_vision.model.clone(),
+    });
+    let target = auto_target_lang(full_text);
+    let req = TranslateRequest {
+        text: full_text.to_string(),
+        source_lang: "auto".into(),
+        target_lang: target.into(),
+    };
+    let web_translator = FreeWebTranslator;
+    let used_ai = prefer_ai_trans && ai_translator.is_available();
+    let full_translated = if used_ai {
+        ai_translator
+            .translate(&req)
+            .or_else(|_| web_translator.translate(&req))
+            .unwrap_or_else(|e| format!("翻译失败：{e}"))
+    } else {
+        web_translator
+            .translate(&req)
+            .or_else(|e| {
+                if ai_translator.is_available() {
+                    ai_translator.translate(&req)
+                } else {
+                    Err(e)
+                }
+            })
+            .unwrap_or_else(|e| format!("翻译失败：{e}"))
+    };
+
+    let mut line_translations: Vec<String> =
+        full_translated.lines().map(ToOwned::to_owned).collect();
+    if !used_ai && line_translations.len() != line_texts.len() && line_texts.len() <= 16 {
+        line_translations = line_texts
+            .iter()
+            .map(|lt| {
+                web_translator
+                    .translate(&TranslateRequest {
+                        text: lt.clone(),
+                        source_lang: "auto".into(),
+                        target_lang: target.into(),
+                    })
+                    .unwrap_or_else(|_| lt.clone())
+            })
+            .collect();
+    }
+
+    TranslationOutput {
+        full_translated,
+        line_translations,
+    }
+}
+
 /// 按需启动后台翻译（仅当用户主动点击「显示译文」或「译文覆盖」时触发）。
 fn trigger_translation_if_needed(hwnd: HWND, st: &mut TranslateWinState) {
     if st.trans_loading || !st.full_translated.is_empty() || st.source_full_text.trim().is_empty() {
@@ -547,59 +739,10 @@ fn trigger_translation_if_needed(hwnd: HWND, st: &mut TranslateWinState) {
     let line_texts: Vec<String> = st.lines.iter().map(|l| l.text.clone()).collect();
 
     std::thread::spawn(move || {
-        let prefer_ai_trans = ocr_config.provider == OcrProviderKind::AiVision;
-        let ai_translator = AiTranslator::new(AiTranslatorConfig {
-            protocol: ocr_config.ai_vision.protocol,
-            endpoint: ocr_config.ai_vision.endpoint.clone(),
-            api_key: ocr_config.ai_vision.api_key.clone(),
-            model: ocr_config.ai_vision.model.clone(),
-        });
-        let target = auto_target_lang(&full_text);
-        let req = TranslateRequest {
-            text: full_text,
-            source_lang: "auto".into(),
-            target_lang: target.into(),
-        };
-        let web_translator = FreeWebTranslator;
-        let used_ai = prefer_ai_trans && ai_translator.is_available();
-        let full_translated = if used_ai {
-            ai_translator
-                .translate(&req)
-                .or_else(|_| web_translator.translate(&req))
-                .unwrap_or_else(|e| format!("翻译失败：{e}"))
-        } else {
-            web_translator
-                .translate(&req)
-                .or_else(|e| {
-                    if ai_translator.is_available() {
-                        ai_translator.translate(&req)
-                    } else {
-                        Err(e)
-                    }
-                })
-                .unwrap_or_else(|e| format!("翻译失败：{e}"))
-        };
-
-        let mut line_translations: Vec<String> =
-            full_translated.lines().map(ToOwned::to_owned).collect();
-        if !used_ai && line_translations.len() != line_texts.len() && line_texts.len() <= 16 {
-            line_translations = line_texts
-                .iter()
-                .map(|lt| {
-                    web_translator
-                        .translate(&TranslateRequest {
-                            text: lt.clone(),
-                            source_lang: "auto".into(),
-                            target_lang: target.into(),
-                        })
-                        .unwrap_or_else(|_| lt.clone())
-                })
-                .collect();
-        }
-
+        let out = run_translation(&ocr_config, &full_text, &line_texts);
         let tp = Box::into_raw(Box::new(TransPayload {
-            full_translated,
-            line_translations,
+            full_translated: out.full_translated,
+            line_translations: out.line_translations,
         }));
         unsafe {
             let _ = PostMessageW(
@@ -696,43 +839,55 @@ fn render_translate_win(st: &mut TranslateWinState, hdc: HDC) {
     let frame_w = st.frame.width();
     let frame_h = st.frame.height();
     let has_sel = st.has_selection();
+    let trans_active = st.trans_overlay_active();
+    let trans_boxes = if trans_active {
+        st.overlay_trans_boxes()
+    } else {
+        Vec::new()
+    };
     {
         let mut surface = Surface::new(w as usize, h as usize, &mut st.bgra);
         surface.stroke_rounded_rect(img_rect, 2.0, 1.0, pal.border);
 
-        if st.show_translation_overlay && !st.full_translated.is_empty() {
-            let has_line_boxes = st
-                .lines
-                .iter()
-                .any(|l| l.bounds.width > 0 && l.bounds.height > 0);
-            if has_line_boxes && st.line_translations.len() == st.lines.len() {
-                for (line, trans) in st.lines.iter().zip(&st.line_translations) {
-                    let cr = map_img_to_client(img_rect, frame_w, frame_h, line.bounds);
-                    let box_rc = PhysicalRect::new(
-                        cr.x - 3,
-                        cr.y - 2,
-                        (cr.width + 6).max(40),
-                        (cr.height + 4).max((22.0 * s).round() as u32),
-                    );
-                    surface.fill_rounded_rect(
-                        box_rc,
-                        4.0 * s,
-                        Rgba {
-                            a: 0xEE,
-                            ..pal.surface
-                        },
-                    );
-                    surface.stroke_rounded_rect(box_rc, 4.0 * s, 1.0, pal.border);
-                    texts.push(TextRun {
-                        x: box_rc.x + 4,
-                        y: box_rc.y,
-                        width: (box_rc.width as i32 - 8).max(20),
-                        height: box_rc.height as i32,
-                        text: trans.clone(),
-                        style: TextStyle::UiSemibold,
-                        align: TextAlign::LeftEllipsis,
-                        color: pal.text,
-                    });
+        if trans_active {
+            for (i, (box_rc, trans)) in trans_boxes.iter().enumerate() {
+                let is_sel = st.selected_trans_lines.get(i).copied().unwrap_or(false);
+                let is_hov = st.hovered_trans_line == Some(i);
+                let fill = if is_sel {
+                    Rgba {
+                        a: 0xE8,
+                        r: (pal.surface.r as u16 * 3 / 4 + ACCENT.r as u16 / 4) as u8,
+                        g: (pal.surface.g as u16 * 3 / 4 + ACCENT.g as u16 / 4) as u8,
+                        b: (pal.surface.b as u16 * 3 / 4 + ACCENT.b as u16 / 4) as u8,
+                    }
+                } else {
+                    Rgba {
+                        a: 0xF0,
+                        ..pal.surface
+                    }
+                };
+                let border = if is_sel || is_hov { ACCENT } else { pal.border };
+                surface.fill_rounded_rect(*box_rc, 4.0 * s, fill);
+                surface.stroke_rounded_rect(*box_rc, 4.0 * s, 1.0, border);
+                texts.push(TextRun {
+                    x: box_rc.x + 5,
+                    y: box_rc.y,
+                    width: (box_rc.width as i32 - 10).max(20),
+                    height: box_rc.height as i32,
+                    text: trans.clone(),
+                    style: TextStyle::UiSemibold,
+                    align: if trans_boxes.len() == 1 && trans.contains('\n') {
+                        TextAlign::Left
+                    } else {
+                        TextAlign::LeftEllipsis
+                    },
+                    color: pal.text,
+                });
+            }
+            if let (Some(a), Some(b)) = (st.drag_anchor, st.drag_current) {
+                let drag_rc = PhysicalRect::from_points(a, b);
+                if drag_rc.width > 3 || drag_rc.height > 3 {
+                    surface.stroke_rounded_rect(drag_rc, 2.0, 1.0, ACCENT);
                 }
             }
         } else {
@@ -746,6 +901,15 @@ fn render_translate_win(st: &mut TranslateWinState, hdc: HDC) {
                         3.0 * s,
                         Rgba {
                             a: 0x62,
+                            ..crate::theme::ACCENT
+                        },
+                    );
+                    surface.stroke_rounded_rect(
+                        cr,
+                        3.0 * s,
+                        1.0,
+                        Rgba {
+                            a: 0xAA,
                             ..crate::theme::ACCENT
                         },
                     );
@@ -764,6 +928,16 @@ fn render_translate_win(st: &mut TranslateWinState, hdc: HDC) {
                         1.0,
                         Rgba {
                             a: 0x88,
+                            ..crate::theme::ACCENT
+                        },
+                    );
+                } else {
+                    surface.stroke_rounded_rect(
+                        cr,
+                        3.0 * s,
+                        1.0,
+                        Rgba {
+                            a: 0x38,
                             ..crate::theme::ACCENT
                         },
                     );
@@ -873,6 +1047,8 @@ fn render_translate_win(st: &mut TranslateWinState, hdc: HDC) {
 
         let copy_label = if has_sel {
             "复制选中"
+        } else if trans_active {
+            "复制译文"
         } else {
             "复制全文"
         };
@@ -995,12 +1171,14 @@ fn render_translate_win(st: &mut TranslateWinState, hdc: HDC) {
                 (format!("识别失败：{err}"), DANGER)
             } else if st.lines.is_empty() {
                 ("未在截图中识别到文字".to_string(), pal.text_hint)
+            } else if trans_active {
+                (
+                    "译文已覆盖 · 点击或拖拽译文块即可复制".to_string(),
+                    pal.text_hint,
+                )
             } else {
                 (
-                    format!(
-                        "已识别 {} 行 · 左侧原图拖拽划选或右侧直接复制",
-                        st.lines.len()
-                    ),
+                    format!("已识别 {} 行 · 拖拽划选原图文字即可复制", st.lines.len()),
                     pal.text_hint,
                 )
             };
@@ -1147,6 +1325,7 @@ unsafe extern "system" fn translate_wnd_proc(
                     }
                     st.full_translated = tp.full_translated;
                     st.line_translations = tp.line_translations;
+                    st.selected_trans_lines = vec![false; st.overlay_trans_boxes().len()];
                     let _ =
                         SetWindowTextW(st.trans_edit, &HSTRING::from(to_crlf(&st.full_translated)));
                     let _ = InvalidateRect(hwnd, None, false);
@@ -1189,17 +1368,24 @@ unsafe extern "system" fn translate_wnd_proc(
                     let _ = InvalidateRect(hwnd, None, false);
                 } else {
                     let next_btn = st.btns.iter().find(|b| b.rect.contains(pt)).map(|b| b.id);
-                    let next_word = if next_btn.is_none() && !st.show_translation_overlay {
-                        st.hit_word(pt)
+                    let (next_word, next_trans) = if next_btn.is_some() {
+                        (None, None)
+                    } else if st.trans_overlay_active() {
+                        (None, st.hit_trans_line(pt))
                     } else {
-                        None
+                        (st.hit_word(pt), None)
                     };
-                    if next_btn != st.hovered_btn || next_word != st.hovered_word {
+                    if next_btn != st.hovered_btn
+                        || next_word != st.hovered_word
+                        || next_trans != st.hovered_trans_line
+                    {
                         let prev_btn = st.hovered_btn;
-                        let word_changed = next_word != st.hovered_word;
+                        let item_changed =
+                            next_word != st.hovered_word || next_trans != st.hovered_trans_line;
                         st.hovered_btn = next_btn;
                         st.hovered_word = next_word;
-                        if word_changed {
+                        st.hovered_trans_line = next_trans;
+                        if item_changed {
                             let _ = InvalidateRect(hwnd, None, false);
                         } else {
                             // 仅按钮悬停态变化时局部重绘按钮区域，不重刷文字与原图，彻底消除闪烁
@@ -1226,7 +1412,8 @@ unsafe extern "system" fn translate_wnd_proc(
                 st.tracking = false;
                 let prev_btn = st.hovered_btn.take();
                 let prev_word = st.hovered_word.take();
-                if prev_word.is_some() {
+                let prev_trans = st.hovered_trans_line.take();
+                if prev_word.is_some() || prev_trans.is_some() {
                     let _ = InvalidateRect(hwnd, None, false);
                 } else if let Some(btn_id) = prev_btn {
                     if let Some(hit) = st.btns.iter().find(|b| b.id == btn_id) {
@@ -1248,7 +1435,10 @@ unsafe extern "system" fn translate_wnd_proc(
                 let st = &*ptr;
                 let kind = if st.hovered_btn.is_some() {
                     CursorKind::Hand
-                } else if st.drag_anchor.is_some() || st.hovered_word.is_some() {
+                } else if st.drag_anchor.is_some()
+                    || st.hovered_word.is_some()
+                    || st.hovered_trans_line.is_some()
+                {
                     CursorKind::IBeam
                 } else {
                     CursorKind::Arrow
@@ -1263,15 +1453,23 @@ unsafe extern "system" fn translate_wnd_proc(
             if !ptr.is_null() {
                 let st = &mut *ptr;
                 let pt = mouse_point(lparam);
-                if !st.show_translation_overlay {
-                    if let Some(wi) = st.hit_word(pt) {
-                        let line_idx = st.words[wi].line_idx;
-                        for (i, sel) in st.selected_words.iter_mut().enumerate() {
-                            *sel = st.words[i].line_idx == line_idx;
+                if st.trans_overlay_active() {
+                    if let Some(ti) = st.hit_trans_line(pt) {
+                        let count = st.overlay_trans_boxes().len();
+                        st.selected_trans_lines = vec![false; count];
+                        if let Some(slot) = st.selected_trans_lines.get_mut(ti) {
+                            *slot = true;
                         }
                         st.toast = None;
                         let _ = InvalidateRect(hwnd, None, false);
                     }
+                } else if let Some(wi) = st.hit_word(pt) {
+                    let line_idx = st.words[wi].line_idx;
+                    for (i, sel) in st.selected_words.iter_mut().enumerate() {
+                        *sel = st.words[i].line_idx == line_idx;
+                    }
+                    st.toast = None;
+                    let _ = InvalidateRect(hwnd, None, false);
                 }
             }
             LRESULT(0)
@@ -1285,11 +1483,7 @@ unsafe extern "system" fn translate_wnd_proc(
                         BtnId::CopySelection => {
                             let text = st.selected_text();
                             if !text.trim().is_empty() && write_text_to_clipboard(&text).is_ok() {
-                                st.toast = Some(if st.has_selection() {
-                                    "已复制选中文字"
-                                } else {
-                                    "已复制全部原文"
-                                });
+                                st.toast = Some(st.copy_toast_label());
                             }
                         }
                         BtnId::CardCopySource => {
@@ -1333,9 +1527,15 @@ unsafe extern "system" fn translate_wnd_proc(
                         }
                     }
                     let _ = InvalidateRect(hwnd, None, false);
-                } else if !st.show_translation_overlay && st.img_rect.contains(pt) {
+                } else if st.img_rect.contains(pt)
+                    || (st.trans_overlay_active() && st.hit_trans_line(pt).is_some())
+                {
                     st.toast = None;
-                    st.selected_words.fill(false);
+                    if st.trans_overlay_active() {
+                        st.selected_trans_lines.fill(false);
+                    } else {
+                        st.selected_words.fill(false);
+                    }
                     st.drag_anchor = Some(pt);
                     st.drag_current = Some(pt);
                     st.update_drag_selection();
@@ -1367,15 +1567,10 @@ unsafe extern "system" fn translate_wnd_proc(
                 } else if ctrl_down && vk == b'C' as u16 {
                     let text = st.selected_text();
                     if !text.trim().is_empty() && write_text_to_clipboard(&text).is_ok() {
-                        st.toast = Some(if st.has_selection() {
-                            "已复制选中文字"
-                        } else {
-                            "已复制全部原文"
-                        });
+                        st.toast = Some(st.copy_toast_label());
                         let _ = InvalidateRect(hwnd, None, false);
                     }
                 } else if ctrl_down && vk == b'A' as u16 {
-                    st.show_translation_overlay = false;
                     st.select_all();
                     let _ = InvalidateRect(hwnd, None, false);
                 }

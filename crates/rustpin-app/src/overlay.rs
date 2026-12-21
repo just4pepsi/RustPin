@@ -28,13 +28,14 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_SHIFT, VK_TAB, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GetCursorPos, GetWindowLongPtrW, LoadCursorW,
-    PostMessageW, RegisterClassW, SetCursor, SetCursorPos, SetForegroundWindow, SetWindowLongPtrW,
-    ShowWindow, CS_DBLCLKS, GWLP_USERDATA, IDC_ARROW, IDC_CROSS, IDC_HAND, IDC_IBEAM, IDC_SIZEALL,
-    IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, SW_HIDE, SW_SHOW, WM_CHAR, WM_ERASEBKGND,
-    WM_HOTKEY, WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_RBUTTONUP,
-    WM_SETCURSOR, WM_USER, WNDCLASSW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetCursorPos, GetWindowLongPtrW, KillTimer,
+    LoadCursorW, PostMessageW, RegisterClassW, SetCursor, SetCursorPos, SetForegroundWindow,
+    SetTimer, SetWindowLongPtrW, ShowWindow, CS_DBLCLKS, GWLP_USERDATA, IDC_ARROW, IDC_CROSS,
+    IDC_HAND, IDC_IBEAM, IDC_SIZEALL, IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, SW_HIDE,
+    SW_SHOW, WM_CHAR, WM_ERASEBKGND, WM_HOTKEY, WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KEYUP,
+    WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+    WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR, WM_TIMER, WM_USER, WNDCLASSW, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_POPUP,
 };
 
 use crate::canvas::ToolKind;
@@ -43,9 +44,9 @@ use crate::config::AnnotationPrefs;
 
 use crate::render::{render_monitor_incremental, MonitorCache, MonitorRenderState};
 use crate::session::{
-    ArrowHit, CaptureOutcome, CaptureSession, DragMode, HitTarget, PolylineHit, ResizeHandle,
-    ShapeHit, SizeEditorClickResult, StyleAction, StylePopover, StyleWidget, ToolbarAction,
-    ToolbarMenu,
+    ArrowHit, CaptureOutcome, CaptureSession, DragMode, HitTarget, OcrChipAction, OcrOverlayMode,
+    PolylineHit, ResizeHandle, ShapeHit, SizeEditorClickResult, StyleAction, StylePopover,
+    StyleWidget, ToolbarAction, ToolbarMenu,
 };
 use crate::size_editor::SizeEditorHit;
 use crate::text::FontSet;
@@ -53,6 +54,9 @@ use crate::text::FontSet;
 pub const WM_CAPTURE_DONE: u32 = WM_USER + 201;
 const WM_SNAP_READY: u32 = WM_USER + 202;
 const WM_QR_READY: u32 = WM_USER + 207;
+const WM_OCR_OVERLAY_DONE: u32 = WM_USER + 208;
+const WM_TRANS_OVERLAY_DONE: u32 = WM_USER + 209;
+const TIMER_OCR_ANIM: usize = 0x5201;
 const HOTKEY_ESC_OVERLAY: i32 = 0x5100;
 
 const OVERLAY_CLASS: PCWSTR = w!("RustPin.OverlayWindow");
@@ -119,11 +123,14 @@ impl Drop for BackBuffer {
 }
 
 type PendingQrResult = Arc<Mutex<Option<(u64, Vec<rustpin_ocr::QrDetection>)>>>;
+type PendingOcrResult = Arc<Mutex<Option<(u64, Result<rustpin_ocr::OcrResult, String>)>>>;
+type PendingTransResult = Arc<Mutex<Option<(u64, crate::translate_ui::TranslationOutput)>>>;
 
 struct SharedState {
     controller: HWND,
     session: CaptureSession,
     pin_viewport: Option<PinViewport>,
+    ocr_config: rustpin_ocr::OcrConfig,
     windows: Vec<HWND>,
     self_invalidated: Vec<bool>,
     force_full_blit: Vec<bool>,
@@ -133,6 +140,10 @@ struct SharedState {
     pending_elements: Arc<Mutex<Option<Vec<Vec<PhysicalRect>>>>>,
     qr_epoch: u64,
     pending_qr: PendingQrResult,
+    ocr_epoch: u64,
+    pending_ocr: PendingOcrResult,
+    pending_trans: PendingTransResult,
+    ocr_timer_running: bool,
 }
 
 pub struct PinViewport {
@@ -250,6 +261,148 @@ impl SharedState {
         self.invalidate_all();
     }
 
+    fn stop_ocr_anim_timer(&mut self) {
+        if self.ocr_timer_running {
+            if let Some(&hwnd) = self.windows.first() {
+                unsafe {
+                    let _ = KillTimer(hwnd, TIMER_OCR_ANIM);
+                }
+            }
+            self.ocr_timer_running = false;
+        }
+    }
+
+    fn ensure_ocr_anim_timer(&mut self) {
+        if !self.ocr_timer_running {
+            if let Some(&hwnd) = self.windows.first() {
+                unsafe {
+                    let _ = SetTimer(hwnd, TIMER_OCR_ANIM, 33, None);
+                }
+                self.ocr_timer_running = true;
+            }
+        }
+    }
+
+    fn cancel_ocr_overlay(&mut self) {
+        self.ocr_epoch = self.ocr_epoch.wrapping_add(1);
+        self.session.ocr_overlay.reset();
+        self.stop_ocr_anim_timer();
+    }
+
+    fn start_inline_ocr(&mut self) {
+        let Some(sel) = self.session.selection else {
+            return;
+        };
+        if sel.width < 8 || sel.height < 8 || self.windows.is_empty() {
+            return;
+        }
+        let Some(cropped) = self.session.snapshot.crop_global(sel) else {
+            return;
+        };
+        self.session.canvas.active_tool = None;
+        self.session.style_popover = StylePopover::None;
+        self.session.toolbar_menu = ToolbarMenu::None;
+        self.ocr_epoch = self.ocr_epoch.wrapping_add(1);
+        let epoch = self.ocr_epoch;
+        self.session.ocr_overlay.begin_ocr(sel);
+        self.ensure_ocr_anim_timer();
+        let ocr_cfg = self.ocr_config.clone();
+        let pending = Arc::clone(&self.pending_ocr);
+        let cancel = Arc::clone(&self.snap_cancel);
+        let notify_raw = self.windows[0].0 as isize;
+        std::thread::spawn(move || {
+            let result = rustpin_ocr::OcrManager::new(ocr_cfg)
+                .recognize_with_provider(&cropped)
+                .map(|(res, _)| res)
+                .map_err(|e| e.to_string());
+            if cancel.load(Ordering::Relaxed) {
+                return;
+            }
+            if let Ok(mut guard) = pending.lock() {
+                *guard = Some((epoch, result));
+            }
+            unsafe {
+                let _ = PostMessageW(
+                    HWND(notify_raw as *mut _),
+                    WM_OCR_OVERLAY_DONE,
+                    WPARAM(0),
+                    LPARAM(0),
+                );
+            }
+        });
+        self.invalidate_all();
+    }
+
+    fn start_inline_translation(&mut self) {
+        if self.session.ocr_overlay.source_full_text.trim().is_empty() || self.windows.is_empty() {
+            return;
+        }
+        if self.session.ocr_overlay.switch_to_translated_if_cached() {
+            self.invalidate_all();
+            return;
+        }
+        self.ocr_epoch = self.ocr_epoch.wrapping_add(1);
+        let epoch = self.ocr_epoch;
+        self.session.ocr_overlay.begin_translate();
+        self.ensure_ocr_anim_timer();
+        let ocr_cfg = self.ocr_config.clone();
+        let full_text = self.session.ocr_overlay.source_full_text.clone();
+        let line_texts: Vec<String> = self
+            .session
+            .ocr_overlay
+            .lines
+            .iter()
+            .map(|l| l.text.clone())
+            .collect();
+        let pending = Arc::clone(&self.pending_trans);
+        let cancel = Arc::clone(&self.snap_cancel);
+        let notify_raw = self.windows[0].0 as isize;
+        std::thread::spawn(move || {
+            let output = crate::translate_ui::run_translation(&ocr_cfg, &full_text, &line_texts);
+            if cancel.load(Ordering::Relaxed) {
+                return;
+            }
+            if let Ok(mut guard) = pending.lock() {
+                *guard = Some((epoch, output));
+            }
+            unsafe {
+                let _ = PostMessageW(
+                    HWND(notify_raw as *mut _),
+                    WM_TRANS_OVERLAY_DONE,
+                    WPARAM(0),
+                    LPARAM(0),
+                );
+            }
+        });
+        self.invalidate_all();
+    }
+
+    fn toggle_inline_ocr_translate(&mut self) {
+        match self.session.ocr_overlay.mode {
+            OcrOverlayMode::Hidden => self.start_inline_ocr(),
+            OcrOverlayMode::Source => self.start_inline_translation(),
+            OcrOverlayMode::Translated => {
+                self.session.ocr_overlay.switch_to_source();
+                self.invalidate_all();
+            }
+            OcrOverlayMode::LoadingOcr | OcrOverlayMode::LoadingTranslate => {}
+        }
+    }
+
+    fn copy_ocr_overlay_text(&mut self) {
+        let text = self.session.ocr_overlay.selected_text();
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            crate::toast::show_pill_error("没有可复制的文字".into());
+            return;
+        }
+        if write_text_to_clipboard(trimmed).is_ok() {
+            crate::toast::show_pill_success(self.session.ocr_overlay.copy_toast_label().into());
+        } else {
+            crate::toast::show_pill_error("写入剪贴板失败".into());
+        }
+    }
+
     /// 选区定型后异步裁剪选区像素并在后台线程扫描二维码，旧请求通过 `qr_epoch` 自动丢弃。
     fn schedule_qr_scan(&mut self) {
         self.qr_epoch = self.qr_epoch.wrapping_add(1);
@@ -311,11 +464,11 @@ struct OverlayInner {
 
 impl OverlayInner {
     fn destroy_windows(&mut self) {
-        self.shared
-            .borrow()
-            .snap_cancel
-            .store(true, Ordering::Relaxed);
-        let hwnds = std::mem::take(&mut self.shared.borrow_mut().windows);
+        let mut shared = self.shared.borrow_mut();
+        shared.stop_ocr_anim_timer();
+        shared.snap_cancel.store(true, Ordering::Relaxed);
+        let hwnds = std::mem::take(&mut shared.windows);
+        drop(shared);
         for hwnd in hwnds {
             unsafe {
                 let _ = UnregisterHotKey(hwnd, HOTKEY_ESC_OVERLAY);
@@ -337,6 +490,7 @@ pub struct OverlayOptions {
     pub initial_selection: Option<PhysicalRect>,
     pub annotation_prefs: AnnotationPrefs,
     pub pin_viewport: Option<PinViewport>,
+    pub ocr_config: rustpin_ocr::OcrConfig,
 }
 
 /// 为每块显示器独立创建物理像素 1:1 贴合的全屏无边框 Overlay，规避混合 DPI 跨屏模糊与错位。
@@ -391,6 +545,7 @@ impl ActiveOverlay {
             controller,
             session,
             pin_viewport: options.pin_viewport,
+            ocr_config: options.ocr_config,
             windows: Vec::with_capacity(monitors.len()),
             self_invalidated: vec![false; monitors.len()],
             force_full_blit: vec![false; monitors.len()],
@@ -400,6 +555,10 @@ impl ActiveOverlay {
             pending_elements: Arc::clone(&pending_elements),
             qr_epoch: 0,
             pending_qr: Arc::new(Mutex::new(None)),
+            ocr_epoch: 0,
+            pending_ocr: Arc::new(Mutex::new(None)),
+            pending_trans: Arc::new(Mutex::new(None)),
+            ocr_timer_running: false,
         }));
 
         let mut ctx_vec = Vec::with_capacity(monitors.len());
@@ -626,6 +785,54 @@ unsafe extern "system" fn overlay_wnd_proc(
             }
             LRESULT(0)
         }
+        WM_TIMER if wparam.0 == TIMER_OCR_ANIM => {
+            let mut state = ctx.shared.borrow_mut();
+            if state.session.ocr_overlay.is_loading() {
+                state.session.ocr_overlay.advance_anim(0.032);
+                state.invalidate_all();
+            } else {
+                state.stop_ocr_anim_timer();
+            }
+            LRESULT(0)
+        }
+        WM_OCR_OVERLAY_DONE => {
+            let mut state = ctx.shared.borrow_mut();
+            let ready = state.pending_ocr.lock().ok().and_then(|mut g| g.take());
+            if let Some((epoch, result)) = ready {
+                if epoch == state.ocr_epoch {
+                    state.stop_ocr_anim_timer();
+                    match result {
+                        Ok(res) => {
+                            if !state.session.ocr_overlay.apply_ocr_result(res) {
+                                crate::toast::show_pill_error("未识别到文字".into());
+                            }
+                        }
+                        Err(err) => {
+                            tracing::warn!("inline OCR failed: {err}");
+                            state.session.ocr_overlay.reset();
+                            crate::toast::show_pill_error("识别文字失败".into());
+                        }
+                    }
+                    state.invalidate_all();
+                }
+            }
+            LRESULT(0)
+        }
+        WM_TRANS_OVERLAY_DONE => {
+            let mut state = ctx.shared.borrow_mut();
+            let ready = state.pending_trans.lock().ok().and_then(|mut g| g.take());
+            if let Some((epoch, output)) = ready {
+                if epoch == state.ocr_epoch {
+                    state.stop_ocr_anim_timer();
+                    state
+                        .session
+                        .ocr_overlay
+                        .apply_translation(output.full_translated, output.line_translations);
+                    state.invalidate_all();
+                }
+            }
+            LRESULT(0)
+        }
         WM_PAINT => {
             let (was_self, force_full, dirty_rects, full_redraw) = {
                 let mut shared = ctx.shared.borrow_mut();
@@ -759,8 +966,16 @@ unsafe extern "system" fn overlay_wnd_proc(
                     PolylineHit::Vertex(_) | PolylineHit::CurveControl(_) => IDC_HAND,
                     PolylineHit::Segment => IDC_SIZEALL,
                 }
-            } else if shared.session.canvas.active_tool == Some(ToolKind::Text)
-                && shared.session.hit_test(gp) == HitTarget::Inside
+            } else if shared.session.ocr_overlay.is_ready()
+                && (shared.session.ocr_overlay.hovered_chip.is_some())
+            {
+                IDC_HAND
+            } else if (shared.session.ocr_overlay.is_ready()
+                && (shared.session.ocr_overlay.drag_anchor.is_some()
+                    || shared.session.ocr_overlay.hovered_word.is_some()
+                    || shared.session.ocr_overlay.hovered_trans.is_some()))
+                || (shared.session.canvas.active_tool == Some(ToolKind::Text)
+                    && shared.session.hit_test(gp) == HitTarget::Inside)
             {
                 IDC_IBEAM
             } else if shared.session.canvas.active_tool == Some(ToolKind::Watermark)
@@ -830,6 +1045,40 @@ unsafe extern "system" fn overlay_wnd_proc(
                 execute_toolbar_action(&mut shared, action);
                 return LRESULT(0);
             }
+            if shared.session.ocr_overlay.is_ready() {
+                let mb = shared.session.monitors[ctx.monitor_index].bounds;
+                let scale = shared.session.monitors[ctx.monitor_index].scale_factor();
+                if let Some(chip) = shared.session.ocr_overlay.hit_chip(pt, mb, scale) {
+                    match chip {
+                        OcrChipAction::Source => {
+                            shared.session.ocr_overlay.switch_to_source();
+                            shared.invalidate_all();
+                        }
+                        OcrChipAction::Translate => shared.start_inline_translation(),
+                        OcrChipAction::Copy => shared.copy_ocr_overlay_text(),
+                        OcrChipAction::Close => {
+                            shared.cancel_ocr_overlay();
+                            shared.invalidate_all();
+                        }
+                    }
+                    return LRESULT(0);
+                }
+                if shared.session.ocr_overlay.selection.contains(pt)
+                    || (shared.session.ocr_overlay.mode == OcrOverlayMode::Translated
+                        && shared.session.ocr_overlay.hit_trans(pt).is_some())
+                {
+                    shared.session.ocr_overlay.begin_drag(pt);
+                    SetCapture(hwnd);
+                    let _ = SetFocus(hwnd);
+                    shared.invalidate_all();
+                    return LRESULT(0);
+                }
+            }
+            if shared.session.ocr_overlay.is_loading()
+                && shared.session.ocr_overlay.selection.contains(pt)
+            {
+                return LRESULT(0);
+            }
             if let Some(badge_rect) = shared.session.hit_size_badge(pt) {
                 shared.session.open_size_editor(badge_rect);
                 let _ = SetFocus(hwnd);
@@ -850,6 +1099,21 @@ unsafe extern "system" fn overlay_wnd_proc(
                 return LRESULT(0);
             }
             shared.session.shift_down = shift_down;
+            if shared.session.ocr_overlay.drag_anchor.is_some() {
+                shared.session.cursor = pt;
+                shared.session.ocr_overlay.update_drag(pt);
+                shared.invalidate_all();
+                return LRESULT(0);
+            }
+            if shared.session.ocr_overlay.is_ready() {
+                let mb = shared.session.monitors[ctx.monitor_index].bounds;
+                let scale = shared.session.monitors[ctx.monitor_index].scale_factor();
+                let changed = shared.session.ocr_overlay.update_hover(pt, mb, scale);
+                shared.session.cursor = pt;
+                if changed {
+                    shared.invalidate_all();
+                }
+            }
             shared.session.on_mouse_move(pt);
             shared.invalidate_all();
             LRESULT(0)
@@ -860,6 +1124,10 @@ unsafe extern "system" fn overlay_wnd_proc(
             let mut shared = ctx.shared.borrow_mut();
             if shared.session.size_editor.is_some() {
                 shared.session.size_editor_left_up();
+                shared.invalidate_all();
+                return LRESULT(0);
+            }
+            if shared.session.ocr_overlay.end_drag() {
                 shared.invalidate_all();
                 return LRESULT(0);
             }
@@ -896,6 +1164,11 @@ unsafe extern "system" fn overlay_wnd_proc(
                 shared.invalidate_all();
                 return LRESULT(0);
             }
+            if shared.session.ocr_overlay.is_ready() && shared.session.ocr_overlay.double_click(pt)
+            {
+                shared.invalidate_all();
+                return LRESULT(0);
+            }
             if let Some(outcome) = shared.session.on_double_click(pt) {
                 shared.finish(outcome);
             } else {
@@ -905,6 +1178,11 @@ unsafe extern "system" fn overlay_wnd_proc(
         }
         WM_RBUTTONUP => {
             let mut shared = ctx.shared.borrow_mut();
+            if shared.session.ocr_overlay.is_active() {
+                shared.cancel_ocr_overlay();
+                shared.invalidate_all();
+                return LRESULT(0);
+            }
             if let Some(outcome) = shared.session.on_right_click() {
                 shared.finish(outcome);
             } else {
@@ -1021,6 +1299,9 @@ unsafe extern "system" fn overlay_wnd_proc(
 
 fn execute_toolbar_action(shared: &mut SharedState, action: ToolbarAction) {
     match action {
+        ToolbarAction::Translate => {
+            shared.toggle_inline_ocr_translate();
+        }
         ToolbarAction::QrCopy => {
             if let Some(qr) = shared.session.current_qr() {
                 if write_text_to_clipboard(&qr.text).is_ok() {
@@ -1332,7 +1613,10 @@ fn handle_key_down(ctx: &WindowCtx, vk: u16) {
 
     match vk {
         x if x == VK_ESCAPE.0 => {
-            if shared.session.toolbar_menu != ToolbarMenu::None {
+            if shared.session.ocr_overlay.is_active() {
+                shared.cancel_ocr_overlay();
+                shared.invalidate_all();
+            } else if shared.session.toolbar_menu != ToolbarMenu::None {
                 shared.session.toolbar_menu = ToolbarMenu::None;
                 shared.invalidate_all();
             } else {
@@ -1370,9 +1654,7 @@ fn handle_key_down(ctx: &WindowCtx, vk: u16) {
             }
         }
         x if x == b'T' as u16 && !ctrl_down => {
-            if let Some(outcome) = shared.session.confirm_translate() {
-                shared.finish(outcome);
-            }
+            shared.toggle_inline_ocr_translate();
         }
         x if x == b'L' as u16 && !ctrl_down => {
             if let Some(outcome) = shared.session.confirm_long_screenshot() {
@@ -1405,7 +1687,9 @@ fn handle_key_down(ctx: &WindowCtx, vk: u16) {
         }
         x if x == b'C' as u16 => {
             if ctrl_down {
-                if let Some(outcome) = shared.session.confirm_copy() {
+                if shared.session.ocr_overlay.is_ready() {
+                    shared.copy_ocr_overlay_text();
+                } else if let Some(outcome) = shared.session.confirm_copy_text() {
                     shared.finish(outcome);
                 }
             } else if let Some(outcome) = shared.session.confirm_copy_color() {
@@ -1418,13 +1702,18 @@ fn handle_key_down(ctx: &WindowCtx, vk: u16) {
             }
         }
         x if x == b'A' as u16 && ctrl_down => {
-            shared.session.select_all();
-            if let Some(outcome) = shared.session.finish_quick_copy_if_ready() {
-                shared.finish(outcome);
-                return;
+            if shared.session.ocr_overlay.is_ready() {
+                shared.session.ocr_overlay.select_all();
+                shared.invalidate_all();
+            } else {
+                shared.session.select_all();
+                if let Some(outcome) = shared.session.finish_quick_copy_if_ready() {
+                    shared.finish(outcome);
+                    return;
+                }
+                shared.schedule_qr_scan();
+                shared.invalidate_all();
             }
-            shared.schedule_qr_scan();
-            shared.invalidate_all();
         }
         x if x == b'R' as u16 && !ctrl_down => {
             if shift_down {
@@ -1528,6 +1817,7 @@ mod tests {
             controller: HWND::default(),
             session,
             pin_viewport: Some(viewport),
+            ocr_config: rustpin_ocr::OcrConfig::default(),
             windows: Vec::new(),
             self_invalidated: Vec::new(),
             force_full_blit: Vec::new(),
@@ -1537,6 +1827,10 @@ mod tests {
             pending_elements: Arc::new(Mutex::new(None)),
             qr_epoch: 0,
             pending_qr: Arc::new(Mutex::new(None)),
+            ocr_epoch: 0,
+            pending_ocr: Arc::new(Mutex::new(None)),
+            pending_trans: Arc::new(Mutex::new(None)),
+            ocr_timer_running: false,
         };
 
         let start = state.session.cursor;
