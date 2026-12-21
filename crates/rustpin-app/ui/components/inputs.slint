@@ -121,11 +121,13 @@ export component FlatComboBox inherits Rectangle {
     }
 }
 
-// 扁平圆角单行输入框（无原生 Fluent 阴影与聚焦光晕）
+// 扁平圆角单行输入框（无原生 Fluent 阴影与聚焦光晕；支持内嵌眼睛显隐切换图标）
 export component FlatLineEdit inherits Rectangle {
     in-out property <string> text: "";
     in property <string> placeholder-text: "";
     in property <InputType> input-type: InputType.text;
+    in property <bool> is-password: false;
+    in-out property <bool> password-visible: false;
     callback edited(string);
 
     height: 32px;
@@ -138,7 +140,7 @@ export component FlatLineEdit inherits Rectangle {
     Rectangle {
         x: 10px;
         y: 0px;
-        width: parent.width - 20px;
+        width: parent.width - (root.is-password ? 42px : 20px);
         height: parent.height;
         clip: true;
 
@@ -160,7 +162,9 @@ export component FlatLineEdit inherits Rectangle {
             width: parent.width;
             height: parent.height;
             text <=> root.text;
-            input-type: root.input-type;
+            input-type: root.is-password
+                ? (root.password-visible ? InputType.text : InputType.password)
+                : root.input-type;
             font-size: 13px;
             color: Palette.text-primary;
             selection-background-color: Palette.accent.with-alpha(0.28);
@@ -168,6 +172,32 @@ export component FlatLineEdit inherits Rectangle {
             vertical-alignment: center;
             single-line: true;
             edited => { root.edited(self.text); }
+        }
+    }
+
+    if root.is-password : Rectangle {
+        x: parent.width - 30px;
+        y: 3px;
+        width: 26px;
+        height: parent.height - 6px;
+        border-radius: 5px;
+        background: eye-ta.has-hover ? Palette.bg-plain-hover : transparent;
+
+        Image {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: 15px;
+            height: 15px;
+            source: root.password-visible
+                ? @image-url("../../../../assets/icons/eye.svg")
+                : @image-url("../../../../assets/icons/eye-off.svg");
+            colorize: eye-ta.has-hover ? Palette.text-accent : Palette.text-muted;
+            image-fit: contain;
+        }
+
+        eye-ta := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.password-visible = !root.password-visible; }
         }
     }
 }

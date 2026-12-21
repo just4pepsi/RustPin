@@ -4,8 +4,7 @@ use std::sync::Once;
 
 use rustpin_core::{CapturedFrame, PhysicalPoint, PhysicalRect, Rgba};
 use rustpin_ocr::{
-    auto_target_lang, AiTranslator, AiTranslatorConfig, FreeWebTranslator, OcrConfig, OcrLine,
-    OcrManager, OcrProviderKind, OcrResult, TranslateRequest, Translator,
+    translate_with_config, OcrConfig, OcrLine, OcrManager, OcrResult, TranslationConfig,
 };
 use rustpin_platform::{write_text_to_clipboard, PlatformError};
 use windows::core::{w, HSTRING};
@@ -114,7 +113,7 @@ struct TranslateWinState {
     trans_edit: HWND,
     bgra: Vec<u8>,
     frame: CapturedFrame,
-    ocr_config: OcrConfig,
+    translate_config: TranslationConfig,
     img_rect: PhysicalRect,
     provider: String,
     ocr_loading: bool,
@@ -429,6 +428,7 @@ impl TranslateWinState {
 pub fn spawn_translate_window(
     frame: CapturedFrame,
     ocr_config: OcrConfig,
+    translate_config: TranslationConfig,
 ) -> Result<(), PlatformError> {
     let hinstance = unsafe { GetModuleHandleW(None)? };
     let class_name = w!("RustPin.TranslateWindow");
@@ -564,7 +564,7 @@ pub fn spawn_translate_window(
         unsafe { CreateSolidBrush(COLORREF(rgba_to_colorref(theme::palette().surface))) };
 
     let frame_for_ocr = frame.clone();
-    let ocr_config_for_thread = ocr_config.clone();
+    let ocr_config_for_thread = ocr_config;
     let state = Box::new(TranslateWinState {
         scale,
         width: cw,
@@ -577,7 +577,7 @@ pub fn spawn_translate_window(
         trans_edit,
         bgra: vec![0u8; (cw as usize) * (ch as usize) * 4],
         frame,
-        ocr_config,
+        translate_config,
         img_rect: PhysicalRect::default(),
         provider: String::new(),
         ocr_loading: true,
@@ -659,65 +659,18 @@ pub(crate) struct TranslationOutput {
 }
 
 /// 共用翻译执行器：供截图原图贴字覆盖层与贴图窗口复用。
+/// 使用独立于 OCR 引擎的 [`TranslationConfig`]，失败时返回明确错误文本避免误缓存。
 pub(crate) fn run_translation(
-    ocr_config: &OcrConfig,
+    translate_config: &TranslationConfig,
     full_text: &str,
-    line_texts: &[String],
-) -> TranslationOutput {
-    let prefer_ai_trans = ocr_config.provider == OcrProviderKind::AiVision;
-    let ai_translator = AiTranslator::new(AiTranslatorConfig {
-        protocol: ocr_config.ai_vision.protocol,
-        endpoint: ocr_config.ai_vision.endpoint.clone(),
-        api_key: ocr_config.ai_vision.api_key.clone(),
-        model: ocr_config.ai_vision.model.clone(),
-    });
-    let target = auto_target_lang(full_text);
-    let req = TranslateRequest {
-        text: full_text.to_string(),
-        source_lang: "auto".into(),
-        target_lang: target.into(),
-    };
-    let web_translator = FreeWebTranslator;
-    let used_ai = prefer_ai_trans && ai_translator.is_available();
-    let full_translated = if used_ai {
-        ai_translator
-            .translate(&req)
-            .or_else(|_| web_translator.translate(&req))
-            .unwrap_or_else(|e| format!("翻译失败：{e}"))
-    } else {
-        web_translator
-            .translate(&req)
-            .or_else(|e| {
-                if ai_translator.is_available() {
-                    ai_translator.translate(&req)
-                } else {
-                    Err(e)
-                }
-            })
-            .unwrap_or_else(|e| format!("翻译失败：{e}"))
-    };
-
-    let mut line_translations: Vec<String> =
-        full_translated.lines().map(ToOwned::to_owned).collect();
-    if !used_ai && line_translations.len() != line_texts.len() && line_texts.len() <= 16 {
-        line_translations = line_texts
-            .iter()
-            .map(|lt| {
-                web_translator
-                    .translate(&TranslateRequest {
-                        text: lt.clone(),
-                        source_lang: "auto".into(),
-                        target_lang: target.into(),
-                    })
-                    .unwrap_or_else(|_| lt.clone())
-            })
-            .collect();
-    }
-
-    TranslationOutput {
+) -> Result<TranslationOutput, String> {
+    let full_translated =
+        translate_with_config(translate_config, full_text).map_err(|e| e.to_string())?;
+    let line_translations: Vec<String> = full_translated.lines().map(ToOwned::to_owned).collect();
+    Ok(TranslationOutput {
         full_translated,
         line_translations,
-    }
+    })
 }
 
 /// 按需启动后台翻译（仅当用户主动点击「显示译文」或「译文覆盖」时触发）。
@@ -734,15 +687,18 @@ fn trigger_translation_if_needed(hwnd: HWND, st: &mut TranslateWinState) {
     }
 
     let hwnd_raw = hwnd.0 as isize;
-    let ocr_config = st.ocr_config.clone();
+    let translate_config = st.translate_config.clone();
     let full_text = st.source_full_text.clone();
-    let line_texts: Vec<String> = st.lines.iter().map(|l| l.text.clone()).collect();
 
     std::thread::spawn(move || {
-        let out = run_translation(&ocr_config, &full_text, &line_texts);
+        let (full_translated, line_translations) =
+            match run_translation(&translate_config, &full_text) {
+                Ok(out) => (out.full_translated, out.line_translations),
+                Err(err) => (format!("翻译失败：{err}"), Vec::new()),
+            };
         let tp = Box::into_raw(Box::new(TransPayload {
-            full_translated: out.full_translated,
-            line_translations: out.line_translations,
+            full_translated,
+            line_translations,
         }));
         unsafe {
             let _ = PostMessageW(

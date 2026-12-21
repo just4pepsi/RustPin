@@ -106,8 +106,8 @@ export component OcrPage inherits ScrollView {
                 title: "模型规格";
                 title-tooltip: "采用PP-OCR最新一代通用文字识别解决方案，支持更多语言、识别更准，但耗时约为轻量的两倍";
                 FlatComboBox {
-                    width: 170px;
-                    model: ["轻量（Small）", "完整（Medium）"];
+                    width: 120px;
+                    model: ["轻量", "标准"];
                     current-index <=> root.pp-ocr-model-size-index;
                     selected => { root.config-index-changed("pp_ocr_model_size", root.pp-ocr-model-size-index); }
                 }
@@ -145,7 +145,7 @@ export component OcrPage inherits ScrollView {
             SettingRow {
                 title: "API 协议";
                 FlatComboBox {
-                    width: 240px;
+                    width: 260px;
                     model: ["OpenAI 兼容协议", "Ollama 原生协议", "Anthropic 协议"];
                     current-index <=> root.ai-protocol-index;
                     selected => { root.config-index-changed("ai_protocol", root.ai-protocol-index); }
@@ -172,15 +172,11 @@ export component OcrPage inherits ScrollView {
             SettingRow {
                 title: "API Key";
                 FlatLineEdit {
-                    width: 210px;
-                    input-type: root.ai-key-visible ? InputType.text : InputType.password;
+                    width: 260px;
+                    is-password: true;
+                    password-visible <=> root.ai-key-visible;
                     text <=> root.ai-api-key;
                     edited(s) => { root.config-string-changed("ai_api_key", s); }
-                }
-                ActionButton {
-                    text: root.ai-key-visible ? "隐藏" : "显示";
-                    min-w: 52px;
-                    clicked => { root.ai-key-visible = !root.ai-key-visible; }
                 }
             }
             SettingRow {

@@ -87,65 +87,38 @@ pub(super) fn draw_ocr_overlay(
                 local_sel.y,
                 local_sel.width as i32,
                 local_sel.height as i32,
-                Rgba::new(0x0F, 0x17, 0x2A, 0x38),
+                Rgba::new(0x0F, 0x17, 0x2A, 0x26),
             );
-            // PixPin 风格垂直扫描光带 + 高亮扫描线
-            let sel_h = local_sel.height.max(1) as f32;
-            let scan_y = local_sel.y + (ocr.anim_phase * sel_h).round() as i32;
-            let trail_h = (52.0 * scale).round().max(16.0) as i32;
+            // 连续循环滚动扫描光带（仅用光带表达识别/翻译中，不额外显示遮挡文字的提示胶囊）
+            let sel_h = local_sel.height.max(1) as i32;
+            let trail_h = (56.0 * scale).round().max(18.0) as i32;
+            let head = (ocr.anim_phase * sel_h as f32).round() as i32;
             for step in 0..trail_h {
-                let py = scan_y - step;
-                if py < local_sel.y || py >= local_sel.bottom() {
-                    continue;
-                }
+                let rel_y = (head - step).rem_euclid(sel_h);
                 let t = 1.0 - step as f32 / trail_h as f32;
-                let a = (t * t * 92.0).round() as u8;
+                let a = (t * t * 115.0).round() as u8;
                 if a == 0 {
                     continue;
                 }
                 surface.fill_rect(
                     local_sel.x,
-                    py,
+                    local_sel.y + rel_y,
                     local_sel.width as i32,
                     1,
                     Rgba { a, ..ACCENT },
                 );
             }
             let line_h = (2.0 * scale).round().max(2.0) as i32;
-            if scan_y >= local_sel.y && scan_y < local_sel.bottom() {
-                surface.fill_rect(local_sel.x, scan_y, local_sel.width as i32, line_h, ACCENT);
+            for dy in 0..line_h {
+                let rel_y = (head + dy).rem_euclid(sel_h);
+                surface.fill_rect(
+                    local_sel.x,
+                    local_sel.y + rel_y,
+                    local_sel.width as i32,
+                    1,
+                    ACCENT,
+                );
             }
-            // 居中状态胶囊
-            let label = if ocr.mode == OcrOverlayMode::LoadingOcr {
-                "正在识别文字…"
-            } else {
-                "正在翻译…"
-            };
-            let pill_w = (128.0 * scale).round() as i32;
-            let pill_h = (32.0 * scale).round() as i32;
-            let px = local_sel.x + (local_sel.width as i32 - pill_w) / 2;
-            let py = local_sel.y + (local_sel.height as i32 - pill_h) / 2;
-            let pill = PhysicalRect::new(px, py, pill_w as u32, pill_h as u32);
-            surface.draw_soft_shadow(pill, pill_h as f32 * 0.5, (3.0 * scale).round() as i32);
-            surface.fill_rounded_rect(
-                pill,
-                pill_h as f32 * 0.5,
-                Rgba {
-                    a: 0xF2,
-                    ..pal.surface
-                },
-            );
-            surface.stroke_rounded_rect(pill, pill_h as f32 * 0.5, 1.0, pal.border);
-            texts.push(TextRun {
-                x: pill.x,
-                y: pill.y,
-                width: pill_w,
-                height: pill_h,
-                text: label.into(),
-                style: TextStyle::UiSemibold,
-                align: TextAlign::Center,
-                color: pal.text,
-            });
             return;
         }
         OcrOverlayMode::Source => {

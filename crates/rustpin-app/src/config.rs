@@ -8,7 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use rustpin_core::{PhysicalRect, Rgba};
 use rustpin_ocr::{
     AiApiProtocol, AiVisionOcrConfig, LocalOcrConfig, OcrConfig, OcrProviderKind, PpOcrConfig,
-    WindowsOcrConfig,
+    TranslationConfig, TranslationProviderKind, WindowsOcrConfig,
 };
 use rustpin_platform::{
     local_datetime_stamp, parse_hotkey, DEFAULT_CAPTURE_HOTKEY, MAX_EXTRA_CAPTURE_HOTKEYS,
@@ -115,6 +115,18 @@ pub struct AppConfig {
     pub ai_ocr_endpoint: String,
     pub ai_ocr_model: String,
     pub ai_ocr_api_key: String,
+    /// 独立翻译引擎：`ai` / `deepl` / `baidu` / `custom`。
+    pub translation_provider: String,
+    /// 翻译目标语言：`auto` / `zh-CN` / `en` / `ja` / `ko`。
+    pub translation_target_lang: String,
+    /// 翻译接口地址（AI 翻译 / 自定义接口 / 可选 DeepL 覆盖地址）。
+    pub translation_endpoint: String,
+    /// 翻译 API Key（AI / DeepL / 自定义接口）或百度翻译密钥。
+    pub translation_api_key: String,
+    /// 百度翻译 App ID。
+    pub translation_app_id: String,
+    /// AI 翻译模型名称。
+    pub translation_model: String,
     pub auto_start: bool,
     /// 是否在启动进入系统托盘后显示提示通知。
     pub notify_on_startup: bool,
@@ -185,14 +197,20 @@ impl Default for AppConfig {
                 .join("models")
                 .join("ppocr")
                 .join("v6")
-                .join("small")
+                .join("tiny")
                 .to_string_lossy()
                 .into_owned(),
-            pp_ocr_model_size: "small".into(),
+            pp_ocr_model_size: "tiny".into(),
             ai_ocr_protocol: "openai".into(),
             ai_ocr_endpoint: String::new(),
             ai_ocr_model: String::new(),
             ai_ocr_api_key: String::new(),
+            translation_provider: "ai".into(),
+            translation_target_lang: "auto".into(),
+            translation_endpoint: String::new(),
+            translation_api_key: String::new(),
+            translation_app_id: String::new(),
+            translation_model: String::new(),
             auto_start: false,
             notify_on_startup: true,
             theme_mode: "system".into(),
@@ -252,11 +270,12 @@ impl AppConfig {
 
     /// PP-OCR 模型目录（统一派生自 `<DataDir>\models\ppocr\v6\<size>`）。
     pub fn pp_ocr_models_dir(size: &str) -> PathBuf {
-        let normalized = if size.eq_ignore_ascii_case("medium") {
-            "medium"
-        } else {
-            "small"
-        };
+        let normalized =
+            if size.eq_ignore_ascii_case("small") || size.eq_ignore_ascii_case("middle") {
+                "small"
+            } else {
+                "tiny"
+            };
         Self::app_data_dir()
             .join("models")
             .join("ppocr")
@@ -451,6 +470,22 @@ impl AppConfig {
         }
     }
 
+    /// 将应用持久化配置转换为独立的 `rustpin-ocr` 翻译运行时配置。
+    pub fn to_translation_config(&self) -> TranslationConfig {
+        TranslationConfig {
+            provider: TranslationProviderKind::from_key(&self.translation_provider),
+            target_lang: if self.translation_target_lang.trim().is_empty() {
+                "auto".into()
+            } else {
+                self.translation_target_lang.trim().to_string()
+            },
+            endpoint: self.translation_endpoint.trim().to_string(),
+            api_key: self.translation_api_key.trim().to_string(),
+            app_id: self.translation_app_id.trim().to_string(),
+            model: self.translation_model.trim().to_string(),
+        }
+    }
+
     /// 按当前命名格式生成自动保存截图的文件名（不含目录）。
     pub fn format_auto_save_filename(&self) -> String {
         let prefix = if self.file_prefix.trim().is_empty() {
@@ -541,6 +576,30 @@ impl AppConfig {
         out.push_str(&format!(
             "ai_ocr_api_key = \"{}\"\n",
             escape_toml(&self.ai_ocr_api_key)
+        ));
+        out.push_str(&format!(
+            "translation_provider = \"{}\"\n",
+            escape_toml(&self.translation_provider)
+        ));
+        out.push_str(&format!(
+            "translation_target_lang = \"{}\"\n",
+            escape_toml(&self.translation_target_lang)
+        ));
+        out.push_str(&format!(
+            "translation_endpoint = \"{}\"\n",
+            escape_toml(&self.translation_endpoint)
+        ));
+        out.push_str(&format!(
+            "translation_api_key = \"{}\"\n",
+            escape_toml(&self.translation_api_key)
+        ));
+        out.push_str(&format!(
+            "translation_app_id = \"{}\"\n",
+            escape_toml(&self.translation_app_id)
+        ));
+        out.push_str(&format!(
+            "translation_model = \"{}\"\n",
+            escape_toml(&self.translation_model)
         ));
         out.push_str(&format!("auto_start = {}\n", self.auto_start));
         out.push_str(&format!("notify_on_startup = {}\n", self.notify_on_startup));
@@ -828,8 +887,11 @@ impl AppConfig {
                 "pp_ocr_models" => cfg.pp_ocr_models = unescape_toml(val),
                 "pp_ocr_model_size" => {
                     let value = unescape_toml(val);
-                    if matches!(value.as_str(), "small" | "medium") {
+                    if value == "tiny" || value == "small" {
                         cfg.pp_ocr_model_size = value;
+                    } else if value == "medium" || value == "middle" {
+                        // 旧版 medium 体积过大，迁移至平衡档 small
+                        cfg.pp_ocr_model_size = "small".into();
                     }
                 }
                 "ai_ocr_protocol" => {
@@ -883,6 +945,22 @@ impl AppConfig {
                 "ai_ocr_endpoint" => cfg.ai_ocr_endpoint = unescape_toml(val),
                 "ai_ocr_model" => cfg.ai_ocr_model = unescape_toml(val),
                 "ai_ocr_api_key" => cfg.ai_ocr_api_key = unescape_toml(val),
+                "translation_provider" => {
+                    let s = unescape_toml(val);
+                    if matches!(s.as_str(), "ai" | "deepl" | "baidu" | "custom") {
+                        cfg.translation_provider = s;
+                    }
+                }
+                "translation_target_lang" => {
+                    let s = unescape_toml(val);
+                    if matches!(s.as_str(), "auto" | "zh-CN" | "en" | "ja" | "ko") {
+                        cfg.translation_target_lang = s;
+                    }
+                }
+                "translation_endpoint" => cfg.translation_endpoint = unescape_toml(val),
+                "translation_api_key" => cfg.translation_api_key = unescape_toml(val),
+                "translation_app_id" => cfg.translation_app_id = unescape_toml(val),
+                "translation_model" => cfg.translation_model = unescape_toml(val),
                 "hotkey_capture" => cfg.hotkey_capture = unescape_toml(val),
                 "hotkey_capture_extra" => {
                     let s = unescape_toml(val);
@@ -1473,11 +1551,17 @@ mod tests {
             local_ocr_dir: r"C:\Tools\runtime".into(),
             pp_ocr_worker: r"C:\Tools\ppocr.exe".into(),
             pp_ocr_models: r"C:\Tools\models".into(),
-            pp_ocr_model_size: "medium".into(),
+            pp_ocr_model_size: "small".into(),
             ai_ocr_protocol: "ollama".into(),
             ai_ocr_endpoint: "https://api.example.com/v1/chat/completions".into(),
             ai_ocr_model: "gpt-4o-mini".into(),
             ai_ocr_api_key: "sk-test-123".into(),
+            translation_provider: "deepl".into(),
+            translation_target_lang: "ja".into(),
+            translation_endpoint: "https://proxy.example/v2/translate".into(),
+            translation_api_key: "dl-key:fx".into(),
+            translation_app_id: "20260001".into(),
+            translation_model: "deepseek-chat".into(),
             auto_start: true,
             notify_on_startup: false,
             theme_mode: "dark".into(),

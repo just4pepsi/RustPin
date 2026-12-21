@@ -1,8 +1,9 @@
-import { Palette } from "theme.slint";
+import { Palette, TooltipHost } from "theme.slint";
 import { ActionButton, NavItem, Tag } from "components/common.slint";
 import { SystemPage } from "pages/system_page.slint";
 import { SavePage } from "pages/save_page.slint";
 import { OcrPage } from "pages/ocr_page.slint";
+import { TranslatePage } from "pages/translate_page.slint";
 import { ShortcutsPage } from "pages/shortcuts_page.slint";
 import { AboutPage } from "pages/about_page.slint";
 import { TopBanner } from "components/top_banner.slint";
@@ -27,7 +28,8 @@ export component SettingsWindow inherits Window {
     in-out property <bool> dark-mode: false;
     changed dark-mode => { Palette.dark = self.dark-mode; }
 
-    in-out property <int> active-tab: 0; // 0系统 1保存 2OCR 3快捷键 4关于
+    in-out property <int> active-tab: 0; // 0系统 1保存 2OCR 3翻译 4快捷键 5关于
+    changed active-tab => { TooltipHost.visible = false; }
     in-out property <string> app-version: "v0.4.1";
     in-out property <string> env-badge-text: "";
     in-out property <bool> has-update-badge: false;
@@ -66,6 +68,18 @@ export component SettingsWindow inherits Window {
     in-out property <bool> ai-key-visible: false;
     in-out property <string> ai-test-status: "";
     in-out property <bool> ai-test-busy: false;
+
+    // 翻译
+    in-out property <int> trans-provider-index: 0;
+    in-out property <int> trans-target-lang-index: 0;
+    in-out property <string> trans-endpoint: "";
+    in-out property <string> trans-model: "";
+    in-out property <string> trans-api-key: "";
+    in-out property <string> trans-app-id: "";
+    in-out property <bool> trans-key-visible: false;
+    in-out property <string> trans-test-status: "";
+    in-out property <bool> trans-test-ok: false;
+    in-out property <bool> trans-test-busy: false;
 
     // 快捷键
     in-out property <string> hotkey-capture: "F1";
@@ -106,6 +120,7 @@ export component SettingsWindow inherits Window {
     callback download-pp-ocr();
     callback open-pp-ocr-models-dir();
     callback test-ai-ocr();
+    callback test-translation();
     callback reset-defaults-clicked();
     callback check-update-clicked();
     callback open-external-link(string);
@@ -184,17 +199,23 @@ export component SettingsWindow inherits Window {
                 clicked => { active-tab = 2; tab-changed(2); }
             }
             NavItem {
-                label: "快捷键";
-                icon-src: @image-url("../../../assets/icons/keyboard.svg");
+                label: "翻译";
+                icon-src: @image-url("../../../assets/icons/languages.svg");
                 active: active-tab == 3;
                 clicked => { active-tab = 3; tab-changed(3); }
             }
             NavItem {
+                label: "快捷键";
+                icon-src: @image-url("../../../assets/icons/keyboard.svg");
+                active: active-tab == 4;
+                clicked => { active-tab = 4; tab-changed(4); }
+            }
+            NavItem {
                 label: "关于";
                 icon-src: @image-url("../../../assets/icons/info.svg");
-                active: active-tab == 4;
+                active: active-tab == 5;
                 show-badge: has-update-badge;
-                clicked => { active-tab = 4; tab-changed(4); }
+                clicked => { active-tab = 5; tab-changed(5); }
             }
 
             Rectangle { vertical-stretch: 1; }
@@ -250,7 +271,7 @@ export component SettingsWindow inherits Window {
 
         // 关于页右上角装饰底纹：无圆角 clip、无 cache-rendering-hint、无渐变遮罩，
         // 四边羽化已预烘焙至图片中，确保 femtovg 仅绘制单个纹理矩形（缩放零离屏 FBO 开销）。
-        if active-tab == 4 && !Palette.dark : Image {
+        if active-tab == 5 && !Palette.dark : Image {
             x: parent.width - self.width - 10px;
             y: 10px;
             width: 320px;
@@ -259,7 +280,7 @@ export component SettingsWindow inherits Window {
             image-fit: fill;
         }
         // 深色模式使用无裁剪轻量半透明光晕（避免亮色 JPG 底框与离屏 FBO）
-        if active-tab == 4 && Palette.dark : Rectangle {
+        if active-tab == 5 && Palette.dark : Rectangle {
             x: parent.width - 220px;
             y: 18px;
             width: 190px;
@@ -281,7 +302,8 @@ export component SettingsWindow inherits Window {
                 text: active-tab == 0 ? "系统"
                     : active-tab == 1 ? "保存"
                     : active-tab == 2 ? "文字识别"
-                    : active-tab == 3 ? "快捷键"
+                    : active-tab == 3 ? "翻译"
+                    : active-tab == 4 ? "快捷键"
                     : "关于";
                 font-size: 20px;
                 font-weight: 700;
@@ -370,7 +392,25 @@ export component SettingsWindow inherits Window {
                 test-ai-ocr => { root.test-ai-ocr(); }
             }
 
-            if active-tab == 3 : ShortcutsPage {
+            if active-tab == 3 : TranslatePage {
+                width: parent.width;
+                height: parent.height;
+                trans-provider-index <=> root.trans-provider-index;
+                trans-target-lang-index <=> root.trans-target-lang-index;
+                trans-endpoint <=> root.trans-endpoint;
+                trans-model <=> root.trans-model;
+                trans-api-key <=> root.trans-api-key;
+                trans-app-id <=> root.trans-app-id;
+                trans-key-visible <=> root.trans-key-visible;
+                trans-test-status <=> root.trans-test-status;
+                trans-test-ok <=> root.trans-test-ok;
+                trans-test-busy <=> root.trans-test-busy;
+                config-index-changed(k, idx) => { root.config-index-changed(k, idx); }
+                config-string-changed(k, s) => { root.config-string-changed(k, s); }
+                test-translation => { root.test-translation(); }
+            }
+
+            if active-tab == 4 : ShortcutsPage {
                 width: parent.width;
                 height: parent.height;
                 hotkey-capture <=> root.hotkey-capture;
@@ -387,7 +427,7 @@ export component SettingsWindow inherits Window {
                 hotkey-preset-clicked(p) => { root.hotkey-preset-clicked(p); }
             }
 
-            if active-tab == 4 : AboutPage {
+            if active-tab == 5 : AboutPage {
                 width: parent.width;
                 height: parent.height;
                 app-version <=> root.app-version;
@@ -411,6 +451,30 @@ export component SettingsWindow inherits Window {
                 browse-data-dir => { root.browse-data-dir(); }
                 open-logs-dir => { root.open-logs-dir(); }
             }
+        }
+    }
+
+    // 顶层无交互悬浮提示浮层（不抢占鼠标悬停焦点，绝不闪烁、不被任何控件遮挡）
+    if TooltipHost.visible && TooltipHost.text != "" : Rectangle {
+        property <length> box-w: tip-lbl.preferred-width + 18px;
+        property <length> box-h: tip-lbl.preferred-height + 12px;
+        x: max(12px, min(root.width - self.box-w - 12px, TooltipHost.anchor-x - 8px));
+        y: TooltipHost.anchor-y - self.box-h - 6px < 12px
+            ? TooltipHost.anchor-y + 22px
+            : TooltipHost.anchor-y - self.box-h - 6px;
+        width: self.box-w;
+        height: self.box-h;
+        border-radius: 6px;
+        background: Palette.bg-tooltip;
+
+        tip-lbl := Text {
+            x: 9px;
+            y: 6px;
+            max-width: 280px;
+            text: TooltipHost.text;
+            font-size: 12px;
+            color: #ffffff;
+            wrap: word-wrap;
         }
     }
 }

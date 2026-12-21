@@ -14,8 +14,8 @@ use rustpin_core::{CapturedFrame, PhysicalRect};
 use crate::{OcrEngine, OcrError, OcrLine, OcrProviderKind, OcrResult};
 
 pub const MODELSCOPE_MODEL_BASE: &str = "https://www.modelscope.cn/models/PaddlePaddle";
+pub const MODELSCOPE_TINY_MODEL: &str = "PP-OCRv6_tiny";
 pub const MODELSCOPE_SMALL_MODEL: &str = "PP-OCRv6_small";
-pub const MODELSCOPE_MEDIUM_MODEL: &str = "PP-OCRv6_medium";
 
 const DET_INPUT_SIZE: usize = 960;
 const REC_HEIGHT: usize = 48;
@@ -25,10 +25,10 @@ const DET_THRESHOLD: f32 = 0.30;
 static ORT_INIT: OnceLock<Result<(), String>> = OnceLock::new();
 
 pub fn model_scope_model_name(size: &str) -> &'static str {
-    if size == "medium" {
-        MODELSCOPE_MEDIUM_MODEL
-    } else {
+    if size.eq_ignore_ascii_case("small") || size.eq_ignore_ascii_case("middle") {
         MODELSCOPE_SMALL_MODEL
+    } else {
+        MODELSCOPE_TINY_MODEL
     }
 }
 
@@ -37,8 +37,13 @@ pub fn model_scope_model_url(size: &str) -> String {
 }
 
 /// ModelScope 上的 ONNX 文件下载地址。检测、识别网络分别下载，字典与识别模型共用。
+/// 仅提供 `tiny`（轻量）与 `small`（完整/平衡档），避开体积过大的 `medium`。
 pub fn model_download_urls(size: &str) -> Vec<(&'static str, String)> {
-    let suffix = if size == "medium" { "medium" } else { "small" };
+    let suffix = if size.eq_ignore_ascii_case("small") || size.eq_ignore_ascii_case("middle") {
+        "small"
+    } else {
+        "tiny"
+    };
     let det_repo = format!("PP-OCRv6_{suffix}_det_onnx");
     let rec_repo = format!("PP-OCRv6_{suffix}_rec_onnx");
     vec![
@@ -74,7 +79,7 @@ impl Default for PpOcrConfig {
         Self {
             model_dir: None,
             threads: 4,
-            model_size: "small".into(),
+            model_size: "tiny".into(),
             runtime_dll: None,
         }
     }
@@ -546,10 +551,16 @@ mod tests {
 
     #[test]
     fn maps_model_sizes_to_official_modelscope_repositories() {
+        assert_eq!(model_scope_model_name("tiny"), MODELSCOPE_TINY_MODEL);
         assert_eq!(model_scope_model_name("small"), MODELSCOPE_SMALL_MODEL);
-        assert_eq!(model_scope_model_name("medium"), MODELSCOPE_MEDIUM_MODEL);
-        assert_eq!(model_scope_model_name("unknown"), MODELSCOPE_SMALL_MODEL);
-        assert!(model_scope_model_url("medium").ends_with("/PP-OCRv6_medium"));
+        assert_eq!(model_scope_model_name("unknown"), MODELSCOPE_TINY_MODEL);
+        assert!(model_scope_model_url("small").ends_with("/PP-OCRv6_small"));
+        assert!(model_download_urls("tiny")[0]
+            .1
+            .contains("PP-OCRv6_tiny_det_onnx"));
+        assert!(model_download_urls("small")[1]
+            .1
+            .contains("PP-OCRv6_small_rec_onnx"));
     }
 
     #[test]

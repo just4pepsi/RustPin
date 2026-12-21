@@ -115,5 +115,5 @@ pub fn open_settings_about(
     _auto_start_update: bool,
     on_saved: impl Fn(AppConfig) -> (ActiveHotkeys, Option<String>) + 'static,
 ) -> Result<(), PlatformError> {
-    slint_bridge::open_window(current, active_hotkeys, 4, on_saved)
+    slint_bridge::open_window(current, active_hotkeys, 5, on_saved)
 }

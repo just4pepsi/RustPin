@@ -1,5 +1,7 @@
 //! 截图蒙层内原图文字识别与翻译覆盖状态机（零 Win32 依赖，类似 PixPin 原图贴字交互）。
 
+use std::time::Instant;
+
 use rustpin_core::{PhysicalPoint, PhysicalRect};
 use rustpin_ocr::OcrResult;
 
@@ -32,7 +34,6 @@ pub struct OcrChipBarLayout {
 /// 已映射到全局桌面坐标系的 OCR 行。
 #[derive(Debug, Clone)]
 pub struct OcrOverlayLine {
-    pub text: String,
     pub global_bounds: PhysicalRect,
 }
 
@@ -49,8 +50,9 @@ pub struct OcrOverlayWord {
 pub struct OcrOverlayState {
     pub mode: OcrOverlayMode,
     pub selection: PhysicalRect,
-    /// 0.0..1.0 扫描动画相位，仅在 `is_loading()` 期间递增。
+    /// 0.0..1.0 扫描动画相位，由墙钟时间驱动持续滚动。
     pub anim_phase: f32,
+    scan_started: Option<Instant>,
     pub revision: u64,
     pub lines: Vec<OcrOverlayLine>,
     pub words: Vec<OcrOverlayWord>,
@@ -72,6 +74,7 @@ impl Default for OcrOverlayState {
             mode: OcrOverlayMode::Hidden,
             selection: PhysicalRect::default(),
             anim_phase: 0.0,
+            scan_started: None,
             revision: 0,
             lines: Vec::new(),
             words: Vec::new(),
@@ -126,6 +129,7 @@ impl OcrOverlayState {
             mode: OcrOverlayMode::LoadingOcr,
             selection,
             anim_phase: 0.0,
+            scan_started: Some(Instant::now()),
             revision: rev,
             ..Self::default()
         };
@@ -175,7 +179,6 @@ impl OcrOverlayState {
                 });
             }
             self.lines.push(OcrOverlayLine {
-                text: line.text,
                 global_bounds: line_bounds,
             });
         }
@@ -188,6 +191,7 @@ impl OcrOverlayState {
         self.hovered_trans = None;
         self.drag_anchor = None;
         self.drag_current = None;
+        self.scan_started = None;
         self.mode = OcrOverlayMode::Source;
         self.bump_revision();
         true
@@ -196,6 +200,7 @@ impl OcrOverlayState {
     pub fn begin_translate(&mut self) {
         self.mode = OcrOverlayMode::LoadingTranslate;
         self.anim_phase = 0.0;
+        self.scan_started = Some(Instant::now());
         self.drag_anchor = None;
         self.drag_current = None;
         self.hovered_word = None;
@@ -206,6 +211,7 @@ impl OcrOverlayState {
     pub fn apply_translation(&mut self, full_translated: String, line_translations: Vec<String>) {
         self.full_translated = full_translated;
         self.line_translations = line_translations;
+        self.scan_started = None;
         self.mode = OcrOverlayMode::Translated;
         let box_count = self.trans_boxes().len();
         self.selected_trans = vec![false; box_count];
@@ -217,6 +223,7 @@ impl OcrOverlayState {
 
     pub fn switch_to_source(&mut self) {
         if !self.source_full_text.is_empty() {
+            self.scan_started = None;
             self.mode = OcrOverlayMode::Source;
             self.drag_anchor = None;
             self.drag_current = None;
@@ -242,11 +249,15 @@ impl OcrOverlayState {
         }
     }
 
-    pub fn advance_anim(&mut self, step: f32) {
-        if self.is_loading() {
-            self.anim_phase = (self.anim_phase + step).rem_euclid(1.0);
-            self.bump_revision();
+    /// 按真实墙钟时间推进连续循环滚动扫描动画（不受帧率波动或卡顿影响）。
+    pub fn sync_anim(&mut self) {
+        if !self.is_loading() {
+            return;
         }
+        let started = *self.scan_started.get_or_insert_with(Instant::now);
+        const CYCLE_SECS: f32 = 1.15;
+        self.anim_phase = (started.elapsed().as_secs_f32() / CYCLE_SECS).fract();
+        self.bump_revision();
     }
 
     /// 返回译文覆盖模式下每个卡片的全局矩形与文本；行数不齐时自动回退为联合包围框卡片。
@@ -636,5 +647,17 @@ mod tests {
         let boxes = st.trans_boxes();
         assert_eq!(boxes.len(), 1);
         assert_eq!(boxes[0].1, "完整译文段落");
+    }
+
+    #[test]
+    fn sync_anim_advances_phase_and_revision_while_loading() {
+        let mut st = OcrOverlayState::default();
+        st.begin_ocr(PhysicalRect::new(0, 0, 200, 100));
+        let rev0 = st.revision;
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        st.sync_anim();
+        assert!(st.revision > rev0);
+        assert!((0.0..1.0).contains(&st.anim_phase));
+        assert!(st.anim_phase > 0.0);
     }
 }

@@ -13,7 +13,7 @@ use std::sync::{Mutex, OnceLock};
 use std::thread;
 
 use rustpin_ocr::{
-    detect_local_ocr_paths, model_download_urls, model_file_names, AiApiProtocol,
+    detect_local_ocr_paths, model_download_urls, model_file_names, test_translation, AiApiProtocol,
     AiVisionOcrConfig, AiVisionOcrEngine,
 };
 use rustpin_platform::{
@@ -100,6 +100,7 @@ enum UiCmd {
     PpOcrProgress(String),
     PpOcrDone(Result<String, String>),
     AiTestDone(Result<String, String>),
+    TransTestDone(Result<String, String>),
 }
 
 fn pending_saves() -> &'static Mutex<Vec<AppConfig>> {
@@ -360,6 +361,25 @@ fn ocr_engine_to_index(key: &str) -> i32 {
     }
 }
 
+fn translation_provider_to_index(key: &str) -> i32 {
+    match key {
+        "deepl" => 1,
+        "baidu" => 2,
+        "custom" => 3,
+        _ => 0,
+    }
+}
+
+fn translation_target_lang_to_index(key: &str) -> i32 {
+    match key {
+        "zh-CN" | "zh" => 1,
+        "en" => 2,
+        "ja" => 3,
+        "ko" => 4,
+        _ => 0,
+    }
+}
+
 fn apply_config_to_ui(win: &SettingsWindow, cfg: &AppConfig) {
     let dark = config_prefers_dark(cfg);
     win.set_dark_mode(dark);
@@ -395,7 +415,7 @@ fn apply_config_to_ui(win: &SettingsWindow, cfg: &AppConfig) {
     win.set_ocr_fallback_windows(cfg.ocr_fallback_windows);
     win.set_local_ocr_exe(cfg.local_ocr_exe.clone().into());
     win.set_local_ocr_dir(cfg.local_ocr_dir.clone().into());
-    let pp_size_idx = if cfg.pp_ocr_model_size == "medium" {
+    let pp_size_idx = if cfg.pp_ocr_model_size == "small" {
         1
     } else {
         0
@@ -422,6 +442,16 @@ fn apply_config_to_ui(win: &SettingsWindow, cfg: &AppConfig) {
     win.set_ai_endpoint(cfg.ai_ocr_endpoint.clone().into());
     win.set_ai_model(cfg.ai_ocr_model.clone().into());
     win.set_ai_api_key(cfg.ai_ocr_api_key.clone().into());
+
+    // 翻译
+    win.set_trans_provider_index(translation_provider_to_index(&cfg.translation_provider));
+    win.set_trans_target_lang_index(translation_target_lang_to_index(
+        &cfg.translation_target_lang,
+    ));
+    win.set_trans_endpoint(cfg.translation_endpoint.clone().into());
+    win.set_trans_model(cfg.translation_model.clone().into());
+    win.set_trans_api_key(cfg.translation_api_key.clone().into());
+    win.set_trans_app_id(cfg.translation_app_id.clone().into());
 
     // 快捷键
     win.set_hotkey_capture(cfg.hotkey_capture.clone().into());
@@ -657,7 +687,7 @@ fn ensure_settings_window(
                     .into();
                 }
                 "pp_ocr_model_size" => {
-                    cfg.pp_ocr_model_size = if idx == 1 { "medium" } else { "small" }.into();
+                    cfg.pp_ocr_model_size = if idx == 1 { "small" } else { "tiny" }.into();
                     if let Some(w) = win_weak.upgrade() {
                         w.set_pp_ocr_models_dir(
                             AppConfig::pp_ocr_models_dir(&cfg.pp_ocr_model_size)
@@ -677,6 +707,29 @@ fn ensure_settings_window(
                         1 => "ollama",
                         2 => "anthropic",
                         _ => "openai",
+                    }
+                    .into();
+                }
+                "translation_provider" => {
+                    cfg.translation_provider = match idx {
+                        1 => "deepl",
+                        2 => "baidu",
+                        3 => "custom",
+                        _ => "ai",
+                    }
+                    .into();
+                    if let Some(w) = win_weak.upgrade() {
+                        w.set_trans_test_status("".into());
+                        w.set_trans_test_ok(false);
+                    }
+                }
+                "translation_target_lang" => {
+                    cfg.translation_target_lang = match idx {
+                        1 => "zh-CN",
+                        2 => "en",
+                        3 => "ja",
+                        4 => "ko",
+                        _ => "auto",
                     }
                     .into();
                 }
@@ -713,6 +766,10 @@ fn ensure_settings_window(
                 "ai_endpoint" => cfg.ai_ocr_endpoint = val.to_string(),
                 "ai_model" => cfg.ai_ocr_model = val.to_string(),
                 "ai_api_key" => cfg.ai_ocr_api_key = val.to_string(),
+                "translation_endpoint" => cfg.translation_endpoint = val.trim().to_string(),
+                "translation_model" => cfg.translation_model = val.trim().to_string(),
+                "translation_api_key" => cfg.translation_api_key = val.trim().to_string(),
+                "translation_app_id" => cfg.translation_app_id = val.trim().to_string(),
                 _ => return,
             }
             let cloned = cfg.clone();
@@ -1062,10 +1119,10 @@ fn ensure_settings_window(
             if PP_OCR_DOWNLOADING.swap(true, Ordering::SeqCst) {
                 return;
             }
-            let size = if st.borrow().pp_ocr_model_size == "medium" {
-                "medium".to_string()
-            } else {
+            let size = if st.borrow().pp_ocr_model_size == "small" {
                 "small".to_string()
+            } else {
+                "tiny".to_string()
             };
             let model_dir = AppConfig::pp_ocr_models_dir(&size);
             {
@@ -1165,6 +1222,26 @@ fn ensure_settings_window(
                     .map(|_| "连接成功".to_string())
                     .map_err(|e| format!("失败: {e}"));
                 send_ui_cmd(UiCmd::AiTestDone(res));
+            });
+        });
+    }
+
+    // 翻译试译测试
+    {
+        let win_weak = win.as_weak();
+        let st = state.clone();
+        win.on_test_translation(move || {
+            let trans_cfg = st.borrow().to_translation_config();
+            if let Some(w) = win_weak.upgrade() {
+                w.set_trans_test_busy(true);
+                w.set_trans_test_ok(false);
+                w.set_trans_test_status("正在测试翻译…".into());
+            }
+            thread::spawn(move || {
+                let res = test_translation(&trans_cfg)
+                    .map(|sample| format!("测试成功：{sample}"))
+                    .map_err(|e| format!("失败：{e}"));
+                send_ui_cmd(UiCmd::TransTestDone(res));
             });
         });
     }
@@ -1775,6 +1852,23 @@ fn dispatch_settings_cmd(cmd: UiCmd) {
                     }
                 }
             }
+            UiCmd::TransTestDone(res) => {
+                w.set_trans_test_busy(false);
+                match res {
+                    Ok(msg) => {
+                        w.set_trans_test_ok(true);
+                        w.set_trans_test_status(msg.into());
+                        w.set_notice_text("翻译连接测试成功".into());
+                        w.set_notice_is_error(false);
+                    }
+                    Err(msg) => {
+                        w.set_trans_test_ok(false);
+                        w.set_trans_test_status(msg.into());
+                        w.set_notice_text("翻译连接测试失败".into());
+                        w.set_notice_is_error(true);
+                    }
+                }
+            }
         }
     });
 }
@@ -1791,6 +1885,21 @@ mod tests {
         assert_eq!(ocr_engine_to_index("ppocr"), 2);
         assert_eq!(ocr_engine_to_index("ai"), 3);
         assert_eq!(ocr_engine_to_index("unknown"), 0);
+    }
+
+    #[test]
+    fn translation_provider_and_lang_map_all_keys() {
+        assert_eq!(translation_provider_to_index("ai"), 0);
+        assert_eq!(translation_provider_to_index("deepl"), 1);
+        assert_eq!(translation_provider_to_index("baidu"), 2);
+        assert_eq!(translation_provider_to_index("custom"), 3);
+        assert_eq!(translation_provider_to_index("unknown"), 0);
+
+        assert_eq!(translation_target_lang_to_index("auto"), 0);
+        assert_eq!(translation_target_lang_to_index("zh-CN"), 1);
+        assert_eq!(translation_target_lang_to_index("en"), 2);
+        assert_eq!(translation_target_lang_to_index("ja"), 3);
+        assert_eq!(translation_target_lang_to_index("ko"), 4);
     }
 
     #[test]

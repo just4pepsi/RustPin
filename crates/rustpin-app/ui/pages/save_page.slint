@@ -47,7 +47,7 @@ export component SavePage inherits ScrollView {
             SettingRow {
                 title: "文件名前缀";
                 FlatLineEdit {
-                    width: 180px;
+                    width: 240px;
                     text <=> root.file-prefix;
                     edited(s) => { root.config-string-changed("file_prefix", s); }
                 }

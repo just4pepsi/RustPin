@@ -14,8 +14,10 @@ pub use local_ocr::{detect_local_ocr_paths, DetectedLocalOcr, LocalOcrConfig, Lo
 pub use pp_ocr::{model_download_urls, model_file_names, PpOcrConfig, PpOcrEngine};
 pub use qr::{decode_qr_bgra, is_safe_http_url, QrDetection};
 pub use translate::{
-    auto_target_lang, ocr_and_translate, AiTranslator, AiTranslatorConfig, FreeWebTranslator,
-    TranslateError, TranslateLine, TranslateRequest, TranslateResult, Translator, TranslatorKind,
+    auto_target_lang, create_translator, ocr_and_translate, resolve_target_lang, test_translation,
+    translate_with_config, AiTranslator, AiTranslatorConfig, BaiduTranslator, CustomTranslator,
+    DeepLTranslator, TranslateError, TranslateLine, TranslateRequest, TranslateResult,
+    TranslationConfig, TranslationProviderKind, Translator, TranslatorKind,
 };
 pub use windows_native::{WindowsOcrConfig, WindowsOcrEngine};
 

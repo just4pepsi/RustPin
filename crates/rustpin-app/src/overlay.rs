@@ -124,13 +124,15 @@ impl Drop for BackBuffer {
 
 type PendingQrResult = Arc<Mutex<Option<(u64, Vec<rustpin_ocr::QrDetection>)>>>;
 type PendingOcrResult = Arc<Mutex<Option<(u64, Result<rustpin_ocr::OcrResult, String>)>>>;
-type PendingTransResult = Arc<Mutex<Option<(u64, crate::translate_ui::TranslationOutput)>>>;
+type PendingTransResult =
+    Arc<Mutex<Option<(u64, Result<crate::translate_ui::TranslationOutput, String>)>>>;
 
 struct SharedState {
     controller: HWND,
     session: CaptureSession,
     pin_viewport: Option<PinViewport>,
     ocr_config: rustpin_ocr::OcrConfig,
+    translate_config: rustpin_ocr::TranslationConfig,
     windows: Vec<HWND>,
     self_invalidated: Vec<bool>,
     force_full_blit: Vec<bool>,
@@ -275,10 +277,10 @@ impl SharedState {
     fn ensure_ocr_anim_timer(&mut self) {
         if !self.ocr_timer_running {
             if let Some(&hwnd) = self.windows.first() {
-                unsafe {
-                    let _ = SetTimer(hwnd, TIMER_OCR_ANIM, 33, None);
+                let id = unsafe { SetTimer(hwnd, TIMER_OCR_ANIM, 16, None) };
+                if id != 0 {
+                    self.ocr_timer_running = true;
                 }
-                self.ocr_timer_running = true;
             }
         }
     }
@@ -345,20 +347,13 @@ impl SharedState {
         let epoch = self.ocr_epoch;
         self.session.ocr_overlay.begin_translate();
         self.ensure_ocr_anim_timer();
-        let ocr_cfg = self.ocr_config.clone();
+        let trans_cfg = self.translate_config.clone();
         let full_text = self.session.ocr_overlay.source_full_text.clone();
-        let line_texts: Vec<String> = self
-            .session
-            .ocr_overlay
-            .lines
-            .iter()
-            .map(|l| l.text.clone())
-            .collect();
         let pending = Arc::clone(&self.pending_trans);
         let cancel = Arc::clone(&self.snap_cancel);
         let notify_raw = self.windows[0].0 as isize;
         std::thread::spawn(move || {
-            let output = crate::translate_ui::run_translation(&ocr_cfg, &full_text, &line_texts);
+            let output = crate::translate_ui::run_translation(&trans_cfg, &full_text);
             if cancel.load(Ordering::Relaxed) {
                 return;
             }
@@ -491,6 +486,7 @@ pub struct OverlayOptions {
     pub annotation_prefs: AnnotationPrefs,
     pub pin_viewport: Option<PinViewport>,
     pub ocr_config: rustpin_ocr::OcrConfig,
+    pub translate_config: rustpin_ocr::TranslationConfig,
 }
 
 /// 为每块显示器独立创建物理像素 1:1 贴合的全屏无边框 Overlay，规避混合 DPI 跨屏模糊与错位。
@@ -546,6 +542,7 @@ impl ActiveOverlay {
             session,
             pin_viewport: options.pin_viewport,
             ocr_config: options.ocr_config,
+            translate_config: options.translate_config,
             windows: Vec::with_capacity(monitors.len()),
             self_invalidated: vec![false; monitors.len()],
             force_full_blit: vec![false; monitors.len()],
@@ -788,7 +785,7 @@ unsafe extern "system" fn overlay_wnd_proc(
         WM_TIMER if wparam.0 == TIMER_OCR_ANIM => {
             let mut state = ctx.shared.borrow_mut();
             if state.session.ocr_overlay.is_loading() {
-                state.session.ocr_overlay.advance_anim(0.032);
+                state.session.ocr_overlay.sync_anim();
                 state.invalidate_all();
             } else {
                 state.stop_ocr_anim_timer();
@@ -821,13 +818,22 @@ unsafe extern "system" fn overlay_wnd_proc(
         WM_TRANS_OVERLAY_DONE => {
             let mut state = ctx.shared.borrow_mut();
             let ready = state.pending_trans.lock().ok().and_then(|mut g| g.take());
-            if let Some((epoch, output)) = ready {
+            if let Some((epoch, result)) = ready {
                 if epoch == state.ocr_epoch {
                     state.stop_ocr_anim_timer();
-                    state
-                        .session
-                        .ocr_overlay
-                        .apply_translation(output.full_translated, output.line_translations);
+                    match result {
+                        Ok(output) => {
+                            state.session.ocr_overlay.apply_translation(
+                                output.full_translated,
+                                output.line_translations,
+                            );
+                        }
+                        Err(err) => {
+                            tracing::warn!("inline translation failed: {err}");
+                            state.session.ocr_overlay.switch_to_source();
+                            crate::toast::show_pill_error(err);
+                        }
+                    }
                     state.invalidate_all();
                 }
             }
@@ -1818,6 +1824,7 @@ mod tests {
             session,
             pin_viewport: Some(viewport),
             ocr_config: rustpin_ocr::OcrConfig::default(),
+            translate_config: rustpin_ocr::TranslationConfig::default(),
             windows: Vec::new(),
             self_invalidated: Vec::new(),
             force_full_blit: Vec::new(),

@@ -448,6 +448,7 @@ impl AppController {
                 annotation_prefs: self.config.annotation.clone(),
                 pin_viewport: None,
                 ocr_config: self.config.to_ocr_config(),
+                translate_config: self.config.to_translation_config(),
             },
         ) {
             Ok(overlay) => {
@@ -516,6 +517,7 @@ impl AppController {
                 annotation_prefs: self.config.annotation.clone(),
                 pin_viewport,
                 ocr_config: self.config.to_ocr_config(),
+                translate_config: self.config.to_translation_config(),
             },
         ) {
             Ok(overlay) => {
@@ -667,7 +669,8 @@ impl AppController {
                     return;
                 };
                 let ocr_cfg = self.config.to_ocr_config();
-                match translate_ui::spawn_translate_window(cropped, ocr_cfg) {
+                let trans_cfg = self.config.to_translation_config();
+                match translate_ui::spawn_translate_window(cropped, ocr_cfg, trans_cfg) {
                     Ok(()) => info!("opened screenshot translation window"),
                     Err(err) => error!("failed to open translation window: {err}"),
                 }

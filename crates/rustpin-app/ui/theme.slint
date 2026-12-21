@@ -1,6 +1,15 @@
 // ---------------------------------------------------------------------------
 // 主题色板（浅色 / 深色）—— 无过渡动画，响应即时
 // ---------------------------------------------------------------------------
+// 全局悬浮提示宿主：在主窗口顶层渲染纯 Slint 矩形，既避免被 sibling/下拉框遮挡，
+// 也避免独立 OS PopupWindow 抢占鼠标悬停焦点导致的闪烁。
+export global TooltipHost {
+    in-out property <bool> visible: false;
+    in-out property <string> text: "";
+    in-out property <length> anchor-x: 0px;
+    in-out property <length> anchor-y: 0px;
+}
+
 export global Palette {
     in-out property <bool> dark: false;
 

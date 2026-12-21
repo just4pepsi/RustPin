@@ -312,7 +312,7 @@ fn format_http_error(status: u32, resp: &str) -> String {
     }
 }
 
-fn parse_url(url: &str) -> Result<(bool, String, u16, String), OcrError> {
+pub(crate) fn parse_url(url: &str) -> Result<(bool, String, u16, String), OcrError> {
     let (https, rest) = if let Some(r) = url.strip_prefix("https://") {
         (true, r)
     } else if let Some(r) = url.strip_prefix("http://") {
@@ -364,6 +364,35 @@ pub(crate) fn winhttp_post_json(
     api_key: &str,
     body: &[u8],
 ) -> Result<(u32, String), OcrError> {
+    let trimmed_key = api_key.trim();
+    let mut headers: Vec<(&str, String)> = vec![
+        ("Content-Type", "application/json".into()),
+        ("Accept", "application/json".into()),
+    ];
+    match protocol {
+        AiApiProtocol::Anthropic => {
+            headers.push(("anthropic-version", "2023-06-01".into()));
+            if !trimmed_key.is_empty() {
+                headers.push(("x-api-key", trimmed_key.to_string()));
+            }
+        }
+        AiApiProtocol::OpenAi | AiApiProtocol::Ollama => {
+            if !trimmed_key.is_empty() {
+                headers.push(("Authorization", format!("Bearer {trimmed_key}")));
+            }
+        }
+    }
+    let header_refs: Vec<(&str, &str)> = headers.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    winhttp_post_with_headers(url, &header_refs, body, 60_000)
+}
+
+/// 发送带自定义请求头的 WinHTTP POST 请求，供 AI 视觉、大模型翻译与第三方翻译 API 复用。
+pub(crate) fn winhttp_post_with_headers(
+    url: &str,
+    headers: &[(&str, &str)],
+    body: &[u8],
+    recv_timeout_ms: i32,
+) -> Result<(u32, String), OcrError> {
     let (https, host, port, path) = parse_url(url)?;
     unsafe {
         let session = WinHttpOpen(
@@ -376,8 +405,8 @@ pub(crate) fn winhttp_post_json(
         if session.is_null() {
             return Err(OcrError::Failed("WinHttpOpen 初始化失败".into()));
         }
-        // 解析 10s、连接 10s、发送 20s、接收 60s（适配视觉模型推理耗时）
-        let _ = WinHttpSetTimeouts(session, 10_000, 10_000, 20_000, 60_000);
+        // 解析 10s、连接 10s、发送 20s、接收按调用方指定（适配视觉模型推理或翻译 API）。
+        let _ = WinHttpSetTimeouts(session, 10_000, 10_000, 20_000, recv_timeout_ms);
 
         let host_w = HSTRING::from(host);
         let connect = WinHttpConnect(session, &host_w, port, 0);
@@ -407,24 +436,17 @@ pub(crate) fn winhttp_post_json(
             return Err(OcrError::Failed("WinHttpOpenRequest 创建失败".into()));
         }
 
-        let mut header_str =
-            "Content-Type: application/json\r\nAccept: application/json\r\n".to_string();
-        let trimmed_key = api_key.trim();
-        match protocol {
-            AiApiProtocol::Anthropic => {
-                header_str.push_str("anthropic-version: 2023-06-01\r\n");
-                if !trimmed_key.is_empty() {
-                    header_str.push_str(&format!("x-api-key: {trimmed_key}\r\n"));
-                }
-            }
-            AiApiProtocol::OpenAi | AiApiProtocol::Ollama => {
-                if !trimmed_key.is_empty() {
-                    header_str.push_str(&format!("Authorization: Bearer {trimmed_key}\r\n"));
-                }
-            }
+        let mut header_str = String::new();
+        for (k, v) in headers {
+            header_str.push_str(k);
+            header_str.push_str(": ");
+            header_str.push_str(v);
+            header_str.push_str("\r\n");
         }
-        let headers = HSTRING::from(header_str);
-        let _ = WinHttpAddRequestHeaders(request, headers.as_wide(), WINHTTP_ADDREQ_FLAG_ADD);
+        if !header_str.is_empty() {
+            let headers_w = HSTRING::from(header_str);
+            let _ = WinHttpAddRequestHeaders(request, headers_w.as_wide(), WINHTTP_ADDREQ_FLAG_ADD);
+        }
 
         let sent = WinHttpSendRequest(
             request,
@@ -440,7 +462,7 @@ pub(crate) fn winhttp_post_json(
             let _ = WinHttpCloseHandle(connect);
             let _ = WinHttpCloseHandle(session);
             return Err(OcrError::Failed(format!(
-                "AI 接口网络请求失败（WinHTTP 错误码 {code}），请检查地址、网络或代理"
+                "网络请求失败（WinHTTP 错误码 {code}），请检查地址、网络或代理"
             )));
         }
 
@@ -629,7 +651,7 @@ fn encode_base64(input: &[u8]) -> String {
 
 // ---------- 轻量零依赖 JSON 解析器（仅用于解析 AI API 响应） ----------
 
-enum JsonVal {
+pub(crate) enum JsonVal {
     Null,
     Bool,
     Number,
@@ -639,21 +661,21 @@ enum JsonVal {
 }
 
 impl JsonVal {
-    fn get(&self, key: &str) -> Option<&JsonVal> {
+    pub(crate) fn get(&self, key: &str) -> Option<&JsonVal> {
         let JsonVal::Object(entries) = self else {
             return None;
         };
         entries.iter().find(|(k, _)| k == key).map(|(_, v)| v)
     }
 
-    fn as_str(&self) -> Option<&str> {
+    pub(crate) fn as_str(&self) -> Option<&str> {
         match self {
             JsonVal::Str(s) => Some(s.as_str()),
             _ => None,
         }
     }
 
-    fn as_array(&self) -> Option<&[JsonVal]> {
+    pub(crate) fn as_array(&self) -> Option<&[JsonVal]> {
         match self {
             JsonVal::Array(arr) => Some(arr.as_slice()),
             _ => None,
@@ -661,13 +683,13 @@ impl JsonVal {
     }
 }
 
-struct MiniJson<'a> {
+pub(crate) struct MiniJson<'a> {
     bytes: &'a [u8],
     pos: usize,
 }
 
 impl<'a> MiniJson<'a> {
-    fn new(src: &'a str) -> Self {
+    pub(crate) fn new(src: &'a str) -> Self {
         Self {
             bytes: src.as_bytes(),
             pos: 0,
@@ -685,7 +707,7 @@ impl<'a> MiniJson<'a> {
         self.bytes.get(self.pos).copied()
     }
 
-    fn parse_value(&mut self) -> Option<JsonVal> {
+    pub(crate) fn parse_value(&mut self) -> Option<JsonVal> {
         match self.peek()? {
             b'{' => self.parse_object(),
             b'[' => self.parse_array(),
