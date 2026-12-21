@@ -24,6 +24,7 @@ use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_USER};
 
 use crate::config::AppConfig;
 
+use super::annotate::{draw_annotations_onto_frame, AnnotationShared};
 use super::hud_render::{draw_hud_onto_frame, HudGlyphCache};
 use super::hud_state::InputHudShared;
 
@@ -58,6 +59,7 @@ pub(super) struct WorkerParams {
     pub(super) audio: AudioSource,
     pub(super) scale: f32,
     pub(super) burn_hud: bool,
+    pub(super) annotations: Arc<AnnotationShared>,
     pub(super) hud: Arc<InputHudShared>,
     pub(super) glyphs: Arc<HudGlyphCache>,
     pub(super) controller_hwnd: isize,
@@ -205,6 +207,7 @@ struct EncodeParams {
     audio: AudioSource,
     scale: f32,
     burn_hud: bool,
+    annotations: Arc<AnnotationShared>,
     hud: Arc<InputHudShared>,
     glyphs: Arc<HudGlyphCache>,
     controller_hwnd: isize,
@@ -297,6 +300,8 @@ fn run_encode_loop(
                         job.captured_at,
                     );
                 }
+                // 屏幕标注图元始终烧录进成片：退出标注模式后图形仍保留在视频中。
+                draw_annotations_onto_frame(&mut frame, &params.annotations, &params.glyphs);
                 if thumbnail.is_none() {
                     thumbnail = Some((
                         THUMB_W,
@@ -397,6 +402,7 @@ fn run_worker_loop(
         audio: params.audio,
         scale: params.scale,
         burn_hud: params.burn_hud,
+        annotations: Arc::clone(&params.annotations),
         hud: Arc::clone(&params.hud),
         glyphs: Arc::clone(&params.glyphs),
         controller_hwnd: params.controller_hwnd,
@@ -463,6 +469,7 @@ fn run_worker_loop(
             continue;
         }
 
+        // 始终开启系统光标合成：录制鼠标指针（含屏幕标注时的十字/手形光标）进入成片。
         match capturer.capture_into(&mut frame, true) {
             Ok(true) => {
                 let captured_at = Instant::now();

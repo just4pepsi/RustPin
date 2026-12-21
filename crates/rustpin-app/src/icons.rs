@@ -942,6 +942,25 @@ pub(crate) fn draw_audio_icon(
     });
 }
 
+/// 录屏工具栏：屏幕标注图标（圆角矩形 + 圆形 + 斜线笔，直观对应矩形/椭圆/直线标注）。
+pub(crate) fn draw_record_annotation_icon(
+    surface: &mut Surface<'_>,
+    cx: f32,
+    cy: f32,
+    icon_scale: f32,
+    color: Rgba,
+) {
+    let box_px = toolbar_icon_box_px(icon_scale);
+    let hs = stroke_half(box_px, SW);
+    let hs_d = stroke_half(box_px, SW_DETAIL);
+    rasterize_sdf(surface, cx, cy, box_px, color, |p| {
+        let frame = sd_rounded_box(p, Vec2::new(10.0, 13.4), 6.2, 4.6, 1.1).abs() - hs;
+        let circle = sd_circle(p, Vec2::new(15.8, 7.6), 2.3).abs() - hs_d;
+        let pen = sd_segment(p, Vec2::new(6.6, 17.2), Vec2::new(18.8, 4.6)) - hs;
+        frame.min(circle).min(pen)
+    });
+}
+
 /// 录屏工具栏 & 设置快捷键导航共用的精致键盘图标。
 pub(crate) fn draw_keyboard_icon(
     surface: &mut Surface<'_>,

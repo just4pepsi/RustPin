@@ -7,6 +7,7 @@
 //! - [`worker`]：独立后台采集/编码线程（复用 GDI 缓冲、合成鼠标光标、无阻塞落盘）；
 //! - `mod.rs`：会话生命周期管理、Win32 工具栏/弹层消息分发与各层协作编排。
 
+mod annotate;
 mod hud_render;
 mod hud_state;
 mod layout;
@@ -84,6 +85,7 @@ struct RecordSessionState {
     fps_idx: usize,
     audio_idx: usize,
     show_input_hud: bool,
+    annotations: Arc<annotate::AnnotationShared>,
     hud_shared: Arc<InputHudShared>,
     hud_glyphs: Arc<HudGlyphCache>,
     _hud_hook: LowLevelInputHook,
@@ -118,6 +120,7 @@ impl RecordSessionState {
             fps_idx: self.fps_idx,
             audio_idx: self.audio_idx,
             show_input_hud: self.show_input_hud,
+            annotating: annotate::is_active(),
             elapsed_secs: self.elapsed_secs,
             hovered: self.hovered,
             active_popup: self.active_popup,
@@ -211,8 +214,10 @@ pub fn spawn_record_session(rect: PhysicalRect) -> Result<(), PlatformError> {
     }
 
     let show_input_hud = true;
+    let annotations = annotate::AnnotationShared::new(rect, scale);
     let hud_shared = InputHudShared::new(rect, show_input_hud);
     let hud_glyphs = HudGlyphCache::new();
+    let hud_glyphs_ui = Arc::clone(&hud_glyphs);
     let hud_hook = LowLevelInputHook::install(&hud_shared);
     let hud_overlay = InputHudOverlay::new(rect, scale);
 
@@ -245,6 +250,7 @@ pub fn spawn_record_session(rect: PhysicalRect) -> Result<(), PlatformError> {
         fps_idx: saved_fps_idx,
         audio_idx: 1, // 默认采集系统声音
         show_input_hud,
+        annotations: Arc::clone(&annotations),
         hud_shared,
         hud_glyphs,
         _hud_hook: hud_hook,
@@ -262,6 +268,7 @@ pub fn spawn_record_session(rect: PhysicalRect) -> Result<(), PlatformError> {
     state.sync_hud_exclusions();
 
     ACTIVE_RECORD.with(|slot| *slot.borrow_mut() = Some(state));
+    annotate::open_session(rect, scale, annotations, hud_glyphs_ui, bar_hwnd);
 
     unsafe {
         SetTimer(bar_hwnd, TIMER_HUD, HUD_REFRESH_MS, None);
@@ -302,6 +309,7 @@ fn save_record_prefs(state: &RecordSessionState) {
 
 fn close_active_record() {
     crate::countdown::hide();
+    annotate::close_session();
     let old = ACTIVE_RECORD.with(|slot| slot.borrow_mut().take());
     if let Some(state) = old {
         unsafe {
@@ -404,6 +412,7 @@ fn begin_recording_now(state: &mut RecordSessionState) {
         audio: AudioSource::ALL[state.audio_idx],
         scale: state.layout.m.scale,
         burn_hud,
+        annotations: Arc::clone(&state.annotations),
         hud: Arc::clone(&state.hud_shared),
         glyphs: Arc::clone(&state.hud_glyphs),
         controller_hwnd: CONTROLLER_HWND.load(Ordering::Relaxed),
@@ -531,11 +540,15 @@ unsafe extern "system" fn bar_wnd_proc(
             LRESULT(0)
         }
         WM_HOTKEY if wparam.0 == HOTKEY_ESC_RECORD as usize => {
-            close_active_record();
+            if !annotate::handle_escape() {
+                close_active_record();
+            }
             LRESULT(0)
         }
         WM_KEYDOWN if wparam.0 == VK_ESCAPE.0 as usize => {
-            close_active_record();
+            if !annotate::handle_escape() {
+                close_active_record();
+            }
             LRESULT(0)
         }
         WM_MOUSEMOVE => {
@@ -600,6 +613,7 @@ unsafe extern "system" fn bar_wnd_proc(
                                 && RecordFormat::ALL[s.format_idx] == RecordFormat::Mp4
                         }
                         Some(RecordBtn::KeyMouseHud) => true,
+                        Some(RecordBtn::Annotate) => !matches!(s.phase, RecordPhase::Countdown(_)),
                         Some(RecordBtn::PauseToggle) => {
                             matches!(s.phase, RecordPhase::Recording | RecordPhase::Paused)
                         }
@@ -689,6 +703,15 @@ fn handle_bar_click(hwnd: HWND, pt: rustpin_core::PhysicalPoint) {
                 }
             });
         }
+        Some(Ok(RecordBtn::Annotate)) => {
+            if ACTIVE_RECORD.with(|slot| {
+                slot.borrow()
+                    .as_ref()
+                    .is_some_and(|s| !matches!(s.phase, RecordPhase::Countdown(_)))
+            }) {
+                let _ = annotate::toggle_active();
+            }
+        }
         Some(Ok(RecordBtn::RecordToggle)) => {
             let mut stopping_worker: Option<RecorderWorker> = None;
             let mut pending_countdown: Option<(u32, PhysicalPoint)> = None;
@@ -697,6 +720,7 @@ fn handle_bar_click(hwnd: HWND, pt: rustpin_core::PhysicalPoint) {
                     set_active_popup(state, None);
                     match state.phase {
                         RecordPhase::Idle => {
+                            annotate::deactivate();
                             save_record_prefs(state);
                             let delay = DELAY_PRESETS[state.delay_idx];
                             if delay == 0 {
@@ -793,7 +817,7 @@ fn handle_bar_timer(timer_id: usize) {
     ACTIVE_RECORD.with(|slot| {
         if let Some(state) = slot.borrow_mut().as_mut() {
             if timer_id == TIMER_ESC_FALLBACK {
-                if state.esc_guard.poll_fallback_pressed() {
+                if state.esc_guard.poll_fallback_pressed() && !annotate::handle_escape() {
                     should_close = true;
                 }
             } else if timer_id == TIMER_HUD {

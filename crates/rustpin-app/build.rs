@@ -63,6 +63,45 @@ fn embed_icon_resource(rc_file: &Path) {
 }
 
 #[cfg(target_os = "windows")]
+fn windows_sdk_roots() -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    if let Ok(dir) = std::env::var("WindowsSdkDir") {
+        let dir = dir.trim();
+        if !dir.is_empty() {
+            roots.push(PathBuf::from(dir));
+        }
+    }
+
+    // 自定义安装盘符（如 D:\Windows Kits\10）不会出现在 Program Files 默认路径下，
+    // 优先以官方注册表项 KitsRoot10 定位，兼容任意 SDK 安装位置。
+    use std::os::windows::process::CommandExt;
+    if let Ok(output) = Command::new("reg")
+        .args([
+            "query",
+            r"HKLM\SOFTWARE\Microsoft\Windows Kits\Installed Roots",
+            "/v",
+            "KitsRoot10",
+        ])
+        .creation_flags(0x0800_0000)
+        .output()
+    {
+        let text = String::from_utf8_lossy(&output.stdout);
+        for line in text.lines() {
+            if let Some((_, value)) = line.split_once("REG_SZ") {
+                let path = value.trim();
+                if !path.is_empty() {
+                    roots.push(PathBuf::from(path));
+                }
+            }
+        }
+    }
+
+    roots.push(PathBuf::from(r"C:\Program Files (x86)\Windows Kits\10"));
+    roots.push(PathBuf::from(r"C:\Program Files\Windows Kits\10"));
+    roots
+}
+
+#[cfg(target_os = "windows")]
 fn find_rc_exe() -> Option<PathBuf> {
     if Command::new("rc.exe").arg("/?").output().is_ok() {
         return Some(PathBuf::from("rc.exe"));
@@ -75,11 +114,13 @@ fn find_rc_exe() -> Option<PathBuf> {
     };
 
     let mut candidates = Vec::new();
-    for root in [
-        r"C:\Program Files (x86)\Windows Kits\10\bin",
-        r"C:\Program Files\Windows Kits\10\bin",
-    ] {
-        let Ok(entries) = std::fs::read_dir(root) else {
+    for root in windows_sdk_roots() {
+        let bin_root = if root.file_name().is_some_and(|n| n == "bin") {
+            root
+        } else {
+            root.join("bin")
+        };
+        let Ok(entries) = std::fs::read_dir(&bin_root) else {
             continue;
         };
         for entry in entries.flatten() {

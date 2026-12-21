@@ -8,6 +8,8 @@ pub(crate) struct Surface<'a> {
     pub(super) width: usize,
     pub(super) height: usize,
     pub(super) bgra: &'a mut [u8],
+    /// 为 true 时按预乘 Alpha 语义合成（供分层透明浮窗使用），默认不透明画布。
+    premultiplied: bool,
 }
 
 impl<'a> Surface<'a> {
@@ -16,6 +18,16 @@ impl<'a> Surface<'a> {
             width,
             height,
             bgra,
+            premultiplied: false,
+        }
+    }
+
+    pub(crate) fn new_premultiplied(width: usize, height: usize, bgra: &'a mut [u8]) -> Self {
+        Self {
+            width,
+            height,
+            bgra,
+            premultiplied: true,
         }
     }
 
@@ -44,7 +56,15 @@ impl<'a> Surface<'a> {
             return;
         }
         let idx = (y as usize * self.width + x as usize) * 4;
-        if a == 255 {
+        if self.premultiplied {
+            let inv = 255 - a;
+            self.bgra[idx] = ((c.b as u32 * a + self.bgra[idx] as u32 * inv + 127) / 255) as u8;
+            self.bgra[idx + 1] =
+                ((c.g as u32 * a + self.bgra[idx + 1] as u32 * inv + 127) / 255) as u8;
+            self.bgra[idx + 2] =
+                ((c.r as u32 * a + self.bgra[idx + 2] as u32 * inv + 127) / 255) as u8;
+            self.bgra[idx + 3] = (a + (self.bgra[idx + 3] as u32 * inv + 127) / 255).min(255) as u8;
+        } else if a == 255 {
             self.bgra[idx] = c.b;
             self.bgra[idx + 1] = c.g;
             self.bgra[idx + 2] = c.r;
@@ -75,6 +95,20 @@ impl<'a> Surface<'a> {
                 let row = &mut self.bgra[row_start..row_start + (x1 - x0) as usize * 4];
                 for px in row.as_chunks_mut::<4>().0 {
                     *px = [c.b, c.g, c.r, 255];
+                }
+            }
+        } else if self.premultiplied {
+            let a = c.a as u32;
+            let inv = 255 - a;
+            for py in y0..y1 {
+                let row_start = (py as usize * self.width + x0 as usize) * 4;
+                let row = &mut self.bgra[row_start..row_start + (x1 - x0) as usize * 4];
+                for px in row.as_chunks_mut::<4>().0 {
+                    let dst_a = px[3] as u32;
+                    px[0] = ((c.b as u32 * a + px[0] as u32 * inv + 127) / 255) as u8;
+                    px[1] = ((c.g as u32 * a + px[1] as u32 * inv + 127) / 255) as u8;
+                    px[2] = ((c.r as u32 * a + px[2] as u32 * inv + 127) / 255) as u8;
+                    px[3] = (a + (dst_a * inv + 127) / 255).min(255) as u8;
                 }
             }
         } else {
@@ -351,6 +385,80 @@ impl<'a> Surface<'a> {
                 if cov > 0.0 {
                     self.blend_pixel(px, py, c, cov);
                 }
+            }
+        }
+    }
+    /// 抗锯齿描边椭圆（含圆形），采用一阶隐式距离近似。
+    pub(crate) fn stroke_ellipse(&mut self, rect: PhysicalRect, thickness: f32, c: Rgba) {
+        if rect.width < 2 || rect.height < 2 {
+            return;
+        }
+        let rx = rect.width as f32 * 0.5;
+        let ry = rect.height as f32 * 0.5;
+        let cx = rect.x as f32 + rx;
+        let cy = rect.y as f32 + ry;
+        let half = thickness * 0.5;
+        let pad = half + 1.5;
+        let x0 = (rect.x as f32 - pad).floor().max(0.0) as i32;
+        let y0 = (rect.y as f32 - pad).floor().max(0.0) as i32;
+        let x1 = (rect.right() as f32 + pad).ceil().min(self.width as f32) as i32;
+        let y1 = (rect.bottom() as f32 + pad).ceil().min(self.height as f32) as i32;
+        if x1 <= x0 || y1 <= y0 {
+            return;
+        }
+        let inv_rx2 = 1.0 / (rx * rx);
+        let inv_ry2 = 1.0 / (ry * ry);
+        for py in y0..y1 {
+            let dy = py as f32 + 0.5 - cy;
+            let dy2 = dy * dy * inv_ry2;
+            for px in x0..x1 {
+                let dx = px as f32 + 0.5 - cx;
+                let dx2 = dx * dx * inv_rx2;
+                let f = dx2 + dy2 - 1.0;
+                let gx = dx * inv_rx2;
+                let gy = dy * inv_ry2;
+                let grad = (gx * gx + gy * gy).sqrt();
+                if grad < 1e-6 {
+                    continue;
+                }
+                let dist = f.abs() / (2.0 * grad);
+                let cov = (half + 0.5 - dist).clamp(0.0, 1.0);
+                if cov > 0.0 {
+                    self.blend_pixel(px, py, c, cov);
+                }
+            }
+        }
+    }
+
+    /// 将 DirectWrite 灰度字形遮罩按指定颜色合成到画布。
+    pub(crate) fn blit_alpha_mask(
+        &mut self,
+        dst_x: i32,
+        dst_y: i32,
+        mask_w: usize,
+        mask_h: usize,
+        alpha: &[u8],
+        color: Rgba,
+    ) {
+        if mask_w == 0 || mask_h == 0 || alpha.len() < mask_w * mask_h {
+            return;
+        }
+        for my in 0..mask_h {
+            let py = dst_y + my as i32;
+            if py < 0 || py >= self.height as i32 {
+                continue;
+            }
+            let row = my * mask_w;
+            for mx in 0..mask_w {
+                let a = alpha[row + mx];
+                if a == 0 {
+                    continue;
+                }
+                let px = dst_x + mx as i32;
+                if px < 0 || px >= self.width as i32 {
+                    continue;
+                }
+                self.blend_pixel(px, py, color, a as f32 / 255.0);
             }
         }
     }

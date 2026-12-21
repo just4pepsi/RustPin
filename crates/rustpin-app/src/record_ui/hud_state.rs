@@ -274,6 +274,12 @@ impl InputHudShared {
 }
 
 static ACTIVE_HUD_SINK: OnceLock<Mutex<Option<Weak<InputHudShared>>>> = OnceLock::new();
+/// 屏幕标注模式下抑制点击波纹，避免标注操作产生的鼠标点击在成片中叠加提示。
+static CLICKS_SUPPRESSED: AtomicBool = AtomicBool::new(false);
+
+pub(super) fn set_clicks_suppressed(suppressed: bool) {
+    CLICKS_SUPPRESSED.store(suppressed, Ordering::Relaxed);
+}
 
 /// RAII 低级键盘 + 鼠标全局钩子守卫（随录屏会话自动安装与卸载）。
 pub(super) struct LowLevelInputHook {
@@ -340,10 +346,11 @@ unsafe extern "system" fn ll_keyboard_proc(code: i32, wparam: WPARAM, lparam: LP
         if matches!(msg, WM_KEYDOWN | WM_SYSKEYDOWN | WM_KEYUP | WM_SYSKEYUP) {
             let kb = &*(lparam.0 as *const KBDLLHOOKSTRUCT);
             let vk = kb.vkCode as u16;
+            let key_down = matches!(msg, WM_KEYDOWN | WM_SYSKEYDOWN);
             with_active_hud(|shared| {
                 if let Ok(mut inner) = shared.inner.try_lock() {
                     let now = Instant::now();
-                    if matches!(msg, WM_KEYDOWN | WM_SYSKEYDOWN) {
+                    if key_down {
                         let (ctrl, alt, shift, win) = shared.modifier_flags(&inner);
                         inner.on_key_down(vk, ctrl, alt, shift, win, now);
                     } else {
@@ -351,6 +358,20 @@ unsafe extern "system" fn ll_keyboard_proc(code: i32, wparam: WPARAM, lparam: LP
                     }
                 }
             });
+            if key_down {
+                let (ctrl, alt, shift, win) = unsafe {
+                    (
+                        GetAsyncKeyState(VK_CONTROL.0 as i32) < 0,
+                        GetAsyncKeyState(VK_MENU.0 as i32) < 0,
+                        GetAsyncKeyState(VK_SHIFT.0 as i32) < 0,
+                        GetAsyncKeyState(VK_LWIN.0 as i32) < 0
+                            || GetAsyncKeyState(VK_RWIN.0 as i32) < 0,
+                    )
+                };
+                if super::annotate::handle_shortcut(vk, ctrl, alt, shift, win) {
+                    return LRESULT(1);
+                }
+            }
         }
     }
     CallNextHookEx(HHOOK::default(), code, wparam, lparam)
@@ -365,6 +386,9 @@ unsafe extern "system" fn ll_mouse_proc(code: i32, wparam: WPARAM, lparam: LPARA
             _ => None,
         };
         if let Some(btn) = button {
+            if CLICKS_SUPPRESSED.load(Ordering::Relaxed) {
+                return CallNextHookEx(HHOOK::default(), code, wparam, lparam);
+            }
             let ms = &*(lparam.0 as *const MSLLHOOKSTRUCT);
             let pt = PhysicalPoint::new(ms.pt.x, ms.pt.y);
             with_active_hud(|shared| {

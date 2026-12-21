@@ -272,11 +272,7 @@ pub fn render_monitor(
         session.render_annotations(dst_bgra, mb, sel);
     }
 
-    let mut surface = Surface {
-        width: w,
-        height: h,
-        bgra: dst_bgra,
-    };
+    let mut surface = Surface::new(w, h, dst_bgra);
     let mut texts = Vec::with_capacity(5);
 
     if let Some((rect, with_handles)) = session.region_frame() {
@@ -822,11 +818,7 @@ pub fn render_monitor_incremental(
         }
     }
 
-    let mut surface = Surface {
-        width: w,
-        height: h,
-        bgra: dst_bgra,
-    };
+    let mut surface = Surface::new(w, h, dst_bgra);
 
     if redraw[LAYER_REGION] {
         if let Some((rect, with_handles)) = region_target {

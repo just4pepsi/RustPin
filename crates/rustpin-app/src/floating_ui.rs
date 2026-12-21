@@ -30,11 +30,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetSystemMetrics, GetWindowRect, LoadCursorW,
     LoadImageW, RegisterClassW, SendMessageW, SetCursor, SetWindowDisplayAffinity, SetWindowPos,
     ShowWindow, UpdateLayeredWindow, CS_HREDRAW, CS_VREDRAW, HTCAPTION, HTTRANSPARENT,
-    HWND_TOPMOST, ICON_BIG, ICON_SMALL, IDC_ARROW, IDC_HAND, IDC_IBEAM, IDC_SIZEALL, IMAGE_ICON,
-    LR_DEFAULTCOLOR, SM_CXICON, SM_CXSCREEN, SM_CXSMICON, SM_CYICON, SM_CYSCREEN, SM_CYSMICON,
-    SWP_NOACTIVATE, SW_HIDE, SW_SHOWNOACTIVATE, ULW_ALPHA, WDA_EXCLUDEFROMCAPTURE, WM_ERASEBKGND,
-    WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_PAINT, WM_SETICON, WNDCLASSW, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    HWND_TOPMOST, ICON_BIG, ICON_SMALL, IDC_ARROW, IDC_CROSS, IDC_HAND, IDC_IBEAM, IDC_SIZEALL,
+    IMAGE_ICON, LR_DEFAULTCOLOR, SM_CXICON, SM_CXSCREEN, SM_CXSMICON, SM_CYICON, SM_CYSCREEN,
+    SM_CYSMICON, SWP_NOACTIVATE, SW_HIDE, SW_SHOWNOACTIVATE, ULW_ALPHA, WDA_EXCLUDEFROMCAPTURE,
+    WM_ERASEBKGND, WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_PAINT, WM_SETICON, WNDCLASSW,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 use crate::icons::draw_checkmark_icon;
@@ -341,6 +341,7 @@ pub(crate) enum CursorKind {
     Hand,
     Move,
     IBeam,
+    Cross,
 }
 
 pub(crate) fn apply_cursor(kind: CursorKind) -> bool {
@@ -349,6 +350,7 @@ pub(crate) fn apply_cursor(kind: CursorKind) -> bool {
         CursorKind::Hand => IDC_HAND,
         CursorKind::Move => IDC_SIZEALL,
         CursorKind::IBeam => IDC_IBEAM,
+        CursorKind::Cross => IDC_CROSS,
     };
     unsafe {
         if let Ok(cur) = LoadCursorW(None, id) {

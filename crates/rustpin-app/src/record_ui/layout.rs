@@ -10,8 +10,8 @@ use crate::floating_ui::{
     render_popover_menu_layered, toolbar_icon_color, PopoverMenuSpec, PopoverPlacement,
 };
 use crate::icons::{
-    draw_audio_icon, draw_keyboard_icon, draw_pause_toggle_icon, draw_record_toggle_icon,
-    toolbar_icon_box_px,
+    draw_audio_icon, draw_keyboard_icon, draw_pause_toggle_icon, draw_record_annotation_icon,
+    draw_record_toggle_icon, toolbar_icon_box_px,
 };
 use crate::render::{draw_toolbar_icon, Surface};
 use crate::session::ToolbarAction;
@@ -85,6 +85,7 @@ pub(super) enum RecordBtn {
     Fps,
     Audio,
     KeyMouseHud,
+    Annotate,
     RecordToggle,
     PauseToggle,
     Cancel,
@@ -116,6 +117,7 @@ impl RecordBtn {
                     ("键鼠实时提示：已关闭", &[])
                 }
             }
+            Self::Annotate => ("屏幕标注（矩形 / 圆形 / 直线 / 序号）", &[]),
             Self::RecordToggle => match phase {
                 RecordPhase::Idle => ("开始录制", &[]),
                 RecordPhase::Countdown(_) => ("取消倒计时", &[]),
@@ -141,7 +143,7 @@ pub(super) struct RecordBarLayout {
     pub(super) width: i32,
     pub(super) grip_rect: PhysicalRect,
     pub(super) divider_x: i32,
-    pub(super) buttons: [RecordBtnRect; 8],
+    pub(super) buttons: [RecordBtnRect; 9],
 }
 
 impl RecordBarLayout {
@@ -171,6 +173,9 @@ impl RecordBarLayout {
         cx += m.btn_size + m.gap;
 
         let hud_rect = PhysicalRect::new(cx, by, m.btn_size as u32, m.btn_size as u32);
+        cx += m.btn_size + m.gap;
+
+        let annotate_rect = PhysicalRect::new(cx, by, m.btn_size as u32, m.btn_size as u32);
         cx += m.btn_size + m.gap;
 
         let record_rect = PhysicalRect::new(cx, by, m.btn_size as u32, m.btn_size as u32);
@@ -212,6 +217,10 @@ impl RecordBarLayout {
                     rect: hud_rect,
                 },
                 RecordBtnRect {
+                    kind: RecordBtn::Annotate,
+                    rect: annotate_rect,
+                },
+                RecordBtnRect {
                     kind: RecordBtn::RecordToggle,
                     rect: record_rect,
                 },
@@ -248,6 +257,7 @@ pub(super) struct RecordBarRenderView {
     pub(super) fps_idx: usize,
     pub(super) audio_idx: usize,
     pub(super) show_input_hud: bool,
+    pub(super) annotating: bool,
     pub(super) elapsed_secs: u32,
     pub(super) hovered: Option<RecordBtn>,
     pub(super) active_popup: Option<RecordPopupKind>,
@@ -403,6 +413,13 @@ pub(super) fn render_record_bar(
                     draw_toolbar_button_bg(&mut surface, btn.rect, active, hovered, false, m);
                     let ic = toolbar_icon_color(active, false);
                     draw_keyboard_icon(&mut surface, bcx, bcy, toolbar_icon_box_px(is), ic);
+                }
+                RecordBtn::Annotate => {
+                    let disabled = matches!(view.phase, RecordPhase::Countdown(_));
+                    let active = view.annotating;
+                    draw_toolbar_button_bg(&mut surface, btn.rect, active, hovered, disabled, m);
+                    let ic = toolbar_icon_color(active, disabled);
+                    draw_record_annotation_icon(&mut surface, bcx, bcy, is, ic);
                 }
                 RecordBtn::RecordToggle => {
                     let is_active =

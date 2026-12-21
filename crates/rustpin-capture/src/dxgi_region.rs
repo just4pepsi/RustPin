@@ -28,7 +28,8 @@ use windows::Win32::Graphics::Dxgi::{
     CreateDXGIFactory1, IDXGIAdapter, IDXGIAdapter1, IDXGIFactory1, IDXGIOutput, IDXGIOutput1,
     IDXGIOutput5, IDXGIOutputDuplication, IDXGIResource, DXGI_ERROR_WAIT_TIMEOUT,
     DXGI_OUTDUPL_FRAME_INFO, DXGI_OUTDUPL_POINTER_SHAPE_INFO,
-    DXGI_OUTDUPL_POINTER_SHAPE_TYPE_COLOR,
+    DXGI_OUTDUPL_POINTER_SHAPE_TYPE_COLOR, DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MASKED_COLOR,
+    DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MONOCHROME,
 };
 
 use crate::error::CaptureError;
@@ -54,7 +55,7 @@ struct CursorCache {
     position: (i32, i32),
     shape: Vec<u8>,
     info: DXGI_OUTDUPL_POINTER_SHAPE_INFO,
-    is_color: bool,
+    shape_type: i32,
 }
 
 struct OutputSession {
@@ -68,6 +69,10 @@ struct OutputSession {
     tex_w: u32,
     tex_h: u32,
     cursor: CursorCache,
+    /// staging 纹理是否已经缓存过至少一帧完整桌面内容。
+    has_content: bool,
+    /// 缓存的首帧是否已经通过 `capture_into` 交付给调用方。
+    delivered: bool,
 }
 
 impl OutputSession {
@@ -81,6 +86,7 @@ impl OutputSession {
         let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
         let mut resource: Option<IDXGIResource> = None;
         let mut fresh = false;
+        let mut pointer_changed = false;
 
         match unsafe {
             self.duplication
@@ -88,7 +94,7 @@ impl OutputSession {
         } {
             Ok(()) => {
                 let _release = FrameRelease(self.duplication.clone());
-                self.update_pointer(&info);
+                pointer_changed = self.update_pointer(&info);
 
                 // 新建会话的首帧可能是未初始化的全黑纹理（AccumulatedFrames/LastPresentTime 均为 0）。
                 let initialized = info.AccumulatedFrames > 0 || info.LastPresentTime != 0;
@@ -104,26 +110,60 @@ impl OutputSession {
             Err(err) => return Err(err.into()),
         }
 
-        if draw_cursor && self.cursor.visible {
-            self.composite_cursor(dst, bounds);
+        if fresh {
+            if draw_cursor && self.cursor.visible {
+                self.composite_cursor(dst, bounds);
+            }
+            self.delivered = true;
+            return Ok(true);
         }
-        Ok(fresh)
+
+        // 桌面静止但鼠标移动/光标形状变化时也必须产出新帧，否则鼠标轨迹不会进入视频。
+        // 先从 staging 恢复干净桌面底图（避免上一帧光标残影），再按最新指针位置合成光标。
+        if draw_cursor && pointer_changed && self.has_content {
+            self.readback_staging(dst, bounds)?;
+            if self.cursor.visible {
+                self.composite_cursor(dst, bounds);
+            }
+            self.delivered = true;
+            return Ok(true);
+        }
+
+        // warm-up 已缓存但尚未交付的首帧：即使桌面与光标都静止也先输出一帧，
+        // 保证静止桌面录制一开始就有完整画面，后续鼠标移动可直接走指针增量帧。
+        if self.has_content && !self.delivered {
+            self.readback_staging(dst, bounds)?;
+            if draw_cursor && self.cursor.visible {
+                self.composite_cursor(dst, bounds);
+            }
+            self.delivered = true;
+            return Ok(true);
+        }
+        Ok(false)
     }
 
-    fn update_pointer(&mut self, info: &DXGI_OUTDUPL_FRAME_INFO) {
+    fn update_pointer(&mut self, info: &DXGI_OUTDUPL_FRAME_INFO) -> bool {
+        let mut changed = false;
         if info.PointerPosition.Visible.as_bool() {
-            self.cursor.visible = true;
-            self.cursor.position = (
+            let pos = (
                 info.PointerPosition.Position.x,
                 info.PointerPosition.Position.y,
             );
+            if !self.cursor.visible || self.cursor.position != pos {
+                changed = true;
+            }
+            self.cursor.visible = true;
+            self.cursor.position = pos;
         } else {
+            if self.cursor.visible {
+                changed = true;
+            }
             self.cursor.visible = false;
         }
 
         let size = info.PointerShapeBufferSize;
         if size == 0 {
-            return;
+            return changed;
         }
 
         let mut shape = vec![0u8; size as usize];
@@ -139,35 +179,43 @@ impl OutputSession {
         };
         if ok.is_err() {
             debug!("GetFramePointerShape failed, cursor skipped this frame");
-            return;
+            return changed;
         }
-        self.cursor.is_color = shape_info.Type as i32 == DXGI_OUTDUPL_POINTER_SHAPE_TYPE_COLOR.0;
+        let shape_type = shape_info.Type as i32;
+        if self.cursor.shape_type != shape_type
+            || self.cursor.info != shape_info
+            || self.cursor.shape != shape
+        {
+            changed = true;
+        }
+        self.cursor.shape_type = shape_type;
         self.cursor.info = shape_info;
         self.cursor.shape = shape;
+        changed
     }
 
-    fn blit_to(
-        &mut self,
-        texture: ID3D11Texture2D,
-        dst: &mut CapturedFrame,
-        bounds: PhysicalRect,
-    ) -> Result<(), CaptureError> {
+    fn copy_dims(&self) -> Option<(u32, u32, usize, usize)> {
         let left = (self.region.x - self.output_rect.x).max(0) as u32;
         let top = (self.region.y - self.output_rect.y).max(0) as u32;
         let right = (left + self.region.width).min(self.tex_w);
         let bottom = (top + self.region.height).min(self.tex_h);
         if right <= left || bottom <= top {
-            return Ok(());
+            return None;
         }
-        let copy_w = (right - left) as usize;
-        let copy_h = (bottom - top) as usize;
+        Some((left, top, (right - left) as usize, (bottom - top) as usize))
+    }
 
+    /// 把桌面纹理中与录制选区相交的部分复制进 staging（不读回 CPU）。
+    fn cache_texture(&mut self, texture: ID3D11Texture2D) -> Result<(), CaptureError> {
+        let Some((left, top, copy_w, copy_h)) = self.copy_dims() else {
+            return Ok(());
+        };
         let region = D3D11_BOX {
             left,
             top,
             front: 0,
-            right,
-            bottom,
+            right: left + copy_w as u32,
+            bottom: top + copy_h as u32,
             back: 1,
         };
         unsafe {
@@ -182,7 +230,45 @@ impl OutputSession {
                 Some(&region),
             );
         }
+        self.has_content = true;
+        Ok(())
+    }
 
+    fn blit_to(
+        &mut self,
+        texture: ID3D11Texture2D,
+        dst: &mut CapturedFrame,
+        bounds: PhysicalRect,
+    ) -> Result<(), CaptureError> {
+        self.cache_texture(texture)?;
+        if !self.has_content {
+            return Ok(());
+        }
+        let Some((_, _, copy_w, copy_h)) = self.copy_dims() else {
+            return Ok(());
+        };
+        self.copy_staging_to_frame(dst, bounds, copy_w, copy_h)?;
+        Ok(())
+    }
+
+    fn readback_staging(
+        &mut self,
+        dst: &mut CapturedFrame,
+        bounds: PhysicalRect,
+    ) -> Result<(), CaptureError> {
+        let Some((_, _, copy_w, copy_h)) = self.copy_dims() else {
+            return Ok(());
+        };
+        self.copy_staging_to_frame(dst, bounds, copy_w, copy_h)
+    }
+
+    fn copy_staging_to_frame(
+        &mut self,
+        dst: &mut CapturedFrame,
+        bounds: PhysicalRect,
+        copy_w: usize,
+        copy_h: usize,
+    ) -> Result<(), CaptureError> {
         let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
         unsafe {
             self.context
@@ -212,50 +298,213 @@ impl OutputSession {
 
     fn composite_cursor(&self, dst: &mut CapturedFrame, bounds: PhysicalRect) {
         let cursor = &self.cursor;
-        if !cursor.is_color || cursor.shape.is_empty() {
-            // 单色 / 掩码光标极少见，且 Windows 10+ 默认使用彩色光标；跳过时不阻塞录制。
+        if cursor.shape.is_empty() {
             return;
         }
-        let info = &cursor.info;
-        if info.Width == 0 || info.Height == 0 {
-            return;
-        }
-        let shape_w = info.Width as usize;
-        let shape_h = info.Height as usize;
-        let pitch = info.Pitch as usize;
-        if pitch < shape_w * 4 || cursor.shape.len() < pitch * shape_h {
-            return;
-        }
+        let origin_x = self.output_rect.x + cursor.position.0 - bounds.x;
+        let origin_y = self.output_rect.y + cursor.position.1 - bounds.y;
+        composite_pointer(
+            &mut dst.bgra,
+            bounds.width as usize,
+            bounds.height as usize,
+            origin_x,
+            origin_y,
+            &cursor.shape,
+            &cursor.info,
+            cursor.shape_type,
+        );
+    }
+}
 
-        let dst_w = bounds.width as usize;
-        let dst_h = bounds.height as usize;
-        let origin_x = self.output_rect.x + cursor.position.0;
-        let origin_y = self.output_rect.y + cursor.position.1;
+/// 将 DXGI 指针形状合成到 BGRA 帧：支持单色 AND/XOR、32bpp 预乘彩色与 masked color。
+#[allow(clippy::too_many_arguments)]
+fn composite_pointer(
+    dst: &mut [u8],
+    dst_w: usize,
+    dst_h: usize,
+    origin_x: i32,
+    origin_y: i32,
+    shape: &[u8],
+    info: &DXGI_OUTDUPL_POINTER_SHAPE_INFO,
+    shape_type: i32,
+) {
+    if dst_w == 0 || dst_h == 0 || dst.len() < dst_w * dst_h * 4 {
+        return;
+    }
+    if info.Width == 0 || info.Height == 0 || shape.is_empty() {
+        return;
+    }
+    if shape_type == DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MONOCHROME.0 {
+        composite_monochrome_pointer(dst, dst_w, dst_h, origin_x, origin_y, shape, info);
+    } else if shape_type == DXGI_OUTDUPL_POINTER_SHAPE_TYPE_COLOR.0 {
+        composite_color_pointer(dst, dst_w, dst_h, origin_x, origin_y, shape, info);
+    } else if shape_type == DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MASKED_COLOR.0 {
+        composite_masked_color_pointer(dst, dst_w, dst_h, origin_x, origin_y, shape, info);
+    }
+}
 
-        for row in 0..shape_h {
-            let dst_y = origin_y - bounds.y + row as i32;
-            if dst_y < 0 || dst_y >= dst_h as i32 {
+fn composite_monochrome_pointer(
+    dst: &mut [u8],
+    dst_w: usize,
+    dst_h: usize,
+    origin_x: i32,
+    origin_y: i32,
+    shape: &[u8],
+    info: &DXGI_OUTDUPL_POINTER_SHAPE_INFO,
+) {
+    let mask_w = info.Width as usize;
+    let full_h = info.Height as usize;
+    let pitch = if info.Pitch == 0 {
+        mask_w.div_ceil(32) * 4
+    } else {
+        info.Pitch as usize
+    };
+    if mask_w == 0 || full_h == 0 || pitch == 0 {
+        return;
+    }
+    // 规范布局为 AND mask + 同尺寸 XOR mask（各 Height 行）；同时兼容 Height 已含两份 mask 的驱动。
+    let (mask_h, mask_bytes) = if shape.len() >= pitch.saturating_mul(full_h).saturating_mul(2) {
+        (full_h, pitch * full_h)
+    } else if full_h >= 2 && shape.len() >= pitch.saturating_mul(full_h) {
+        (full_h / 2, pitch * (full_h / 2))
+    } else {
+        return;
+    };
+    if mask_bytes == 0 || shape.len() < mask_bytes * 2 {
+        return;
+    }
+    let and_mask = &shape[..mask_bytes];
+    let xor_mask = &shape[mask_bytes..mask_bytes * 2];
+
+    for row in 0..mask_h {
+        let dst_y = origin_y + row as i32;
+        if dst_y < 0 || dst_y >= dst_h as i32 {
+            continue;
+        }
+        let row_off = row * pitch;
+        for col in 0..mask_w {
+            let dst_x = origin_x + col as i32;
+            if dst_x < 0 || dst_x >= dst_w as i32 {
                 continue;
             }
-            for col in 0..shape_w {
-                let dst_x = origin_x - bounds.x + col as i32;
-                if dst_x < 0 || dst_x >= dst_w as i32 {
-                    continue;
-                }
-                let src = row * pitch + col * 4;
-                let alpha = cursor.shape[src + 3] as u32;
-                if alpha == 0 {
-                    continue;
-                }
-                let dst_idx = (dst_y as usize * dst_w + dst_x as usize) * 4;
-                // DXGI 彩色光标为预乘 alpha：dst = src + dst * (1 - a)。
-                let inv = 255 - alpha;
+            let byte_idx = row_off + col / 8;
+            if byte_idx >= mask_bytes {
+                break;
+            }
+            let bit = 7 - (col & 7);
+            let and_bit = (and_mask[byte_idx] >> bit) & 1;
+            let xor_bit = (xor_mask[byte_idx] >> bit) & 1;
+            if and_bit == 1 && xor_bit == 0 {
+                continue;
+            }
+            let dst_idx = (dst_y as usize * dst_w + dst_x as usize) * 4;
+            let base = if and_bit == 1 {
+                [dst[dst_idx], dst[dst_idx + 1], dst[dst_idx + 2]]
+            } else {
+                [0, 0, 0]
+            };
+            for channel in 0..3 {
+                dst[dst_idx + channel] = if xor_bit == 1 {
+                    255 - base[channel]
+                } else {
+                    base[channel]
+                };
+            }
+            dst[dst_idx + 3] = 255;
+        }
+    }
+}
+
+fn composite_color_pointer(
+    dst: &mut [u8],
+    dst_w: usize,
+    dst_h: usize,
+    origin_x: i32,
+    origin_y: i32,
+    shape: &[u8],
+    info: &DXGI_OUTDUPL_POINTER_SHAPE_INFO,
+) {
+    let shape_w = info.Width as usize;
+    let shape_h = info.Height as usize;
+    let pitch = if info.Pitch == 0 {
+        shape_w * 4
+    } else {
+        info.Pitch as usize
+    };
+    if pitch < shape_w * 4 || shape.len() < pitch.saturating_mul(shape_h) {
+        return;
+    }
+
+    for row in 0..shape_h {
+        let dst_y = origin_y + row as i32;
+        if dst_y < 0 || dst_y >= dst_h as i32 {
+            continue;
+        }
+        for col in 0..shape_w {
+            let dst_x = origin_x + col as i32;
+            if dst_x < 0 || dst_x >= dst_w as i32 {
+                continue;
+            }
+            let src = row * pitch + col * 4;
+            let alpha = shape[src + 3] as u32;
+            if alpha == 0 {
+                continue;
+            }
+            let dst_idx = (dst_y as usize * dst_w + dst_x as usize) * 4;
+            // DXGI 彩色光标为预乘 alpha：dst = src + dst * (1 - a)。
+            let inv = 255 - alpha;
+            for channel in 0..3 {
+                let value = shape[src + channel] as u32 + dst[dst_idx + channel] as u32 * inv / 255;
+                dst[dst_idx + channel] = value.min(255) as u8;
+            }
+            dst[dst_idx + 3] = 255;
+        }
+    }
+}
+
+fn composite_masked_color_pointer(
+    dst: &mut [u8],
+    dst_w: usize,
+    dst_h: usize,
+    origin_x: i32,
+    origin_y: i32,
+    shape: &[u8],
+    info: &DXGI_OUTDUPL_POINTER_SHAPE_INFO,
+) {
+    let shape_w = info.Width as usize;
+    let shape_h = info.Height as usize;
+    let pitch = if info.Pitch == 0 {
+        shape_w * 4
+    } else {
+        info.Pitch as usize
+    };
+    if pitch < shape_w * 4 || shape.len() < pitch.saturating_mul(shape_h) {
+        return;
+    }
+
+    for row in 0..shape_h {
+        let dst_y = origin_y + row as i32;
+        if dst_y < 0 || dst_y >= dst_h as i32 {
+            continue;
+        }
+        for col in 0..shape_w {
+            let dst_x = origin_x + col as i32;
+            if dst_x < 0 || dst_x >= dst_w as i32 {
+                continue;
+            }
+            let src = row * pitch + col * 4;
+            let mask = shape[src + 3];
+            let dst_idx = (dst_y as usize * dst_w + dst_x as usize) * 4;
+            if mask == 0 {
+                // mask=0：RGB 直接替换屏幕像素。
+                dst[dst_idx..dst_idx + 3].copy_from_slice(&shape[src..src + 3]);
+            } else {
+                // mask=0xFF：RGB 与屏幕像素异或。
                 for channel in 0..3 {
-                    let value = cursor.shape[src + channel] as u32
-                        + dst.bgra[dst_idx + channel] as u32 * inv / 255;
-                    dst.bgra[dst_idx + channel] = value.min(255) as u8;
+                    dst[dst_idx + channel] ^= shape[src + channel];
                 }
             }
+            dst[dst_idx + 3] = 255;
         }
     }
 }
@@ -346,6 +595,8 @@ impl DxgiRegionCapturer {
                     tex_w,
                     tex_h,
                     cursor: CursorCache::default(),
+                    has_content: false,
+                    delivered: false,
                 });
             }
         }
@@ -382,6 +633,11 @@ impl DxgiRegionCapturer {
                         let _release = FrameRelease(session.duplication.clone());
                         session.update_pointer(&info);
                         if info.AccumulatedFrames > 0 || info.LastPresentTime != 0 {
+                            if let Some(res) = resource {
+                                if let Ok(texture) = res.cast::<ID3D11Texture2D>() {
+                                    let _ = session.cache_texture(texture);
+                                }
+                            }
                             got = true;
                         }
                     }
@@ -528,5 +784,54 @@ mod tests {
             right.intersect(&selection),
             Some(PhysicalRect::from_ltrb(0, 300, 500, 900))
         );
+    }
+
+    #[test]
+    fn composites_monochrome_cursor_with_and_xor_masks() {
+        // 2×2 BGRA 背景，BGR 与 alpha 均为 255。
+        let mut dst = vec![
+            10, 20, 30, 255, 40, 50, 60, 255, 70, 80, 90, 255, 100, 110, 120, 255,
+        ];
+        // AND mask（前 8 字节）与 XOR mask（后 8 字节）：Pitch=4，每 mask 2 行。
+        let mut shape = vec![0u8; 16];
+        shape[0] = 0x80; // row0 col0：AND=1，col1：AND=0
+        shape[4] = 0x40; // row1 col0：AND=0，col1：AND=1
+        shape[8] = 0x80; // row0 col0：XOR=1，col1：XOR=0
+        shape[12] = 0x40; // row1 col0：XOR=0，col1：XOR=1
+        let info = DXGI_OUTDUPL_POINTER_SHAPE_INFO {
+            Type: DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MONOCHROME.0 as u32,
+            Width: 2,
+            Height: 2,
+            Pitch: 4,
+            ..Default::default()
+        };
+        composite_pointer(&mut dst, 2, 2, 0, 0, &shape, &info, info.Type as i32);
+
+        // (0,0) 反色；(0,1)/(1,0) 置黑；(1,1) 反色。
+        assert_eq!(&dst[0..4], &[245, 235, 225, 255]);
+        assert_eq!(&dst[4..8], &[0, 0, 0, 255]);
+        assert_eq!(&dst[8..12], &[0, 0, 0, 255]);
+        assert_eq!(&dst[12..16], &[155, 145, 135, 255]);
+    }
+
+    #[test]
+    fn composites_masked_color_cursor_replace_and_xor() {
+        let mut dst = vec![0u8; 8];
+        dst[0..4].copy_from_slice(&[9, 9, 9, 255]);
+        dst[4..8].copy_from_slice(&[1, 2, 3, 255]);
+        let shape = vec![
+            1, 2, 3, 0, // mask=0：RGB 直接替换
+            0x10, 0x20, 0x30, 0xFF, // mask=0xFF：与屏幕像素异或
+        ];
+        let info = DXGI_OUTDUPL_POINTER_SHAPE_INFO {
+            Type: DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MASKED_COLOR.0 as u32,
+            Width: 2,
+            Height: 1,
+            Pitch: 8,
+            ..Default::default()
+        };
+        composite_pointer(&mut dst, 2, 1, 0, 0, &shape, &info, info.Type as i32);
+        assert_eq!(&dst[0..4], &[1, 2, 3, 255]);
+        assert_eq!(&dst[4..8], &[0x11, 0x22, 0x33, 255]);
     }
 }
