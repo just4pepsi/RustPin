@@ -15,6 +15,7 @@ export component TranslatePage inherits ScrollView {
     in-out property <string> trans-model: "";
     in-out property <string> trans-api-key: "";
     in-out property <string> trans-app-id: "";
+    in-out property <string> trans-region: "";
     in-out property <bool> trans-key-visible: false;
     in-out property <string> trans-test-status: "";
     in-out property <bool> trans-test-ok: false;
@@ -34,11 +35,11 @@ export component TranslatePage inherits ScrollView {
             title: "翻译引擎";
 
             SettingRow {
-                title: "首选翻译服务";
+                title: "翻译服务";
 
                 FlatComboBox {
-                    width: 260px;
-                    model: ["AI 翻译", "DeepL", "百度", "自定义 URL / API Key"];
+                    width: 150px;
+                    model: ["AI 翻译", "DeepL", "百度", "腾讯", "有道", "火山", "微软"];
                     current-index <=> root.trans-provider-index;
                     selected => { root.config-index-changed("translation_provider", root.trans-provider-index); }
                 }
@@ -49,7 +50,7 @@ export component TranslatePage inherits ScrollView {
                 divider: false;
 
                 FlatComboBox {
-                    width: 260px;
+                    width: 150px;
                     model: ["自动（中英互译）", "简体中文", "英语", "日语", "韩语"];
                     current-index <=> root.trans-target-lang-index;
                     selected => { root.config-index-changed("translation_target_lang", root.trans-target-lang-index); }
@@ -114,7 +115,7 @@ export component TranslatePage inherits ScrollView {
             }
 
             SettingRow {
-                title: "自定义接口地址";
+                title: "代理地址";
                 title-tooltip: "留空自动区分官方 Free / Pro 域名，亦可填入自建代理地址";
                 divider: false;
 
@@ -156,23 +157,60 @@ export component TranslatePage inherits ScrollView {
         }
 
         if root.trans-provider-index == 3: SectionCard {
-            title: "自定义接口配置";
+            title: "腾讯翻译配置";
 
             SettingRow {
-                title: "接口地址 (URL)";
-                title-tooltip: "发送 POST JSON（text / source_lang / target_lang），兼容常见译文字段响应";
+                title: "Secret ID";
 
                 FlatLineEdit {
                     width: 260px;
-                    placeholder-text: "https://translate.example.com/api";
-                    text <=> root.trans-endpoint;
-                    edited(s) => { root.config-string-changed("translation_endpoint", s); }
+                    placeholder-text: "腾讯云 SecretId";
+                    text <=> root.trans-app-id;
+                    edited(s) => { root.config-string-changed("translation_app_id", s); }
                 }
             }
 
             SettingRow {
-                title: "API Key";
-                title-tooltip: "可选；填写后以 Authorization: Bearer <key> 请求头发送";
+                title: "Secret Key";
+
+                FlatLineEdit {
+                    width: 260px;
+                    is-password: true;
+                    password-visible <=> root.trans-key-visible;
+                    text <=> root.trans-api-key;
+                    edited(s) => { root.config-string-changed("translation_api_key", s); }
+                }
+            }
+
+            SettingRow {
+                title: "地域";
+                divider: false;
+
+                FlatLineEdit {
+                    width: 260px;
+                    placeholder-text: "ap-guangzhou";
+                    text <=> root.trans-region;
+                    edited(s) => { root.config-string-changed("translation_region", s); }
+                }
+            }
+        }
+
+        if root.trans-provider-index == 4: SectionCard {
+            title: "有道翻译配置";
+
+            SettingRow {
+                title: "应用 ID";
+
+                FlatLineEdit {
+                    width: 260px;
+                    placeholder-text: "有道智云应用 ID";
+                    text <=> root.trans-app-id;
+                    edited(s) => { root.config-string-changed("translation_app_id", s); }
+                }
+            }
+
+            SettingRow {
+                title: "应用密钥";
                 divider: false;
 
                 FlatLineEdit {
@@ -181,6 +219,62 @@ export component TranslatePage inherits ScrollView {
                     password-visible <=> root.trans-key-visible;
                     text <=> root.trans-api-key;
                     edited(s) => { root.config-string-changed("translation_api_key", s); }
+                }
+            }
+        }
+
+        if root.trans-provider-index == 5: SectionCard {
+            title: "火山翻译配置";
+
+            SettingRow {
+                title: "Access Key";
+
+                FlatLineEdit {
+                    width: 260px;
+                    placeholder-text: "火山引擎 Access Key";
+                    text <=> root.trans-app-id;
+                    edited(s) => { root.config-string-changed("translation_app_id", s); }
+                }
+            }
+
+            SettingRow {
+                title: "Secret Key";
+                divider: false;
+
+                FlatLineEdit {
+                    width: 260px;
+                    is-password: true;
+                    password-visible <=> root.trans-key-visible;
+                    text <=> root.trans-api-key;
+                    edited(s) => { root.config-string-changed("translation_api_key", s); }
+                }
+            }
+        }
+
+        if root.trans-provider-index == 6: SectionCard {
+            title: "微软翻译配置";
+
+            SettingRow {
+                title: "API Key";
+
+                FlatLineEdit {
+                    width: 260px;
+                    is-password: true;
+                    password-visible <=> root.trans-key-visible;
+                    text <=> root.trans-api-key;
+                    edited(s) => { root.config-string-changed("translation_api_key", s); }
+                }
+            }
+
+            SettingRow {
+                title: "资源地域";
+                divider: false;
+
+                FlatLineEdit {
+                    width: 260px;
+                    placeholder-text: "例如 eastasia；global 可留空";
+                    text <=> root.trans-region;
+                    edited(s) => { root.config-string-changed("translation_region", s); }
                 }
             }
         }

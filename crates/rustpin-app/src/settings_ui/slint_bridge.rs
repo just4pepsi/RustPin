@@ -365,7 +365,10 @@ fn translation_provider_to_index(key: &str) -> i32 {
     match key {
         "deepl" => 1,
         "baidu" => 2,
-        "custom" => 3,
+        "tencent" => 3,
+        "youdao" => 4,
+        "volcano" => 5,
+        "microsoft" => 6,
         _ => 0,
     }
 }
@@ -378,6 +381,65 @@ fn translation_target_lang_to_index(key: &str) -> i32 {
         "ko" => 4,
         _ => 0,
     }
+}
+
+fn sync_translation_provider_to_ui(win: &SettingsWindow, cfg: &AppConfig) {
+    let (endpoint, model, api_key, app_id, region) = match cfg.translation_provider.as_str() {
+        "deepl" => (
+            cfg.translation_deepl_endpoint.as_str(),
+            "",
+            cfg.translation_deepl_api_key.as_str(),
+            "",
+            "",
+        ),
+        "baidu" => (
+            "",
+            "",
+            cfg.translation_baidu_secret_key.as_str(),
+            cfg.translation_baidu_app_id.as_str(),
+            "",
+        ),
+        "tencent" => (
+            "",
+            "",
+            cfg.translation_tencent_secret_key.as_str(),
+            cfg.translation_tencent_secret_id.as_str(),
+            cfg.translation_tencent_region.as_str(),
+        ),
+        "youdao" => (
+            "",
+            "",
+            cfg.translation_youdao_secret_key.as_str(),
+            cfg.translation_youdao_app_id.as_str(),
+            "",
+        ),
+        "volcano" => (
+            "",
+            "",
+            cfg.translation_volcano_secret_key.as_str(),
+            cfg.translation_volcano_access_key.as_str(),
+            "",
+        ),
+        "microsoft" => (
+            "",
+            "",
+            cfg.translation_microsoft_key.as_str(),
+            "",
+            cfg.translation_microsoft_region.as_str(),
+        ),
+        _ => (
+            cfg.translation_ai_endpoint.as_str(),
+            cfg.translation_ai_model.as_str(),
+            cfg.translation_ai_api_key.as_str(),
+            "",
+            "",
+        ),
+    };
+    win.set_trans_endpoint(endpoint.into());
+    win.set_trans_model(model.into());
+    win.set_trans_api_key(api_key.into());
+    win.set_trans_app_id(app_id.into());
+    win.set_trans_region(region.into());
 }
 
 fn apply_config_to_ui(win: &SettingsWindow, cfg: &AppConfig) {
@@ -448,10 +510,7 @@ fn apply_config_to_ui(win: &SettingsWindow, cfg: &AppConfig) {
     win.set_trans_target_lang_index(translation_target_lang_to_index(
         &cfg.translation_target_lang,
     ));
-    win.set_trans_endpoint(cfg.translation_endpoint.clone().into());
-    win.set_trans_model(cfg.translation_model.clone().into());
-    win.set_trans_api_key(cfg.translation_api_key.clone().into());
-    win.set_trans_app_id(cfg.translation_app_id.clone().into());
+    sync_translation_provider_to_ui(win, cfg);
 
     // 快捷键
     win.set_hotkey_capture(cfg.hotkey_capture.clone().into());
@@ -714,13 +773,17 @@ fn ensure_settings_window(
                     cfg.translation_provider = match idx {
                         1 => "deepl",
                         2 => "baidu",
-                        3 => "custom",
+                        3 => "tencent",
+                        4 => "youdao",
+                        5 => "volcano",
+                        6 => "microsoft",
                         _ => "ai",
                     }
                     .into();
                     if let Some(w) = win_weak.upgrade() {
                         w.set_trans_test_status("".into());
                         w.set_trans_test_ok(false);
+                        sync_translation_provider_to_ui(&w, &cfg);
                     }
                 }
                 "translation_target_lang" => {
@@ -766,10 +829,32 @@ fn ensure_settings_window(
                 "ai_endpoint" => cfg.ai_ocr_endpoint = val.to_string(),
                 "ai_model" => cfg.ai_ocr_model = val.to_string(),
                 "ai_api_key" => cfg.ai_ocr_api_key = val.to_string(),
-                "translation_endpoint" => cfg.translation_endpoint = val.trim().to_string(),
-                "translation_model" => cfg.translation_model = val.trim().to_string(),
-                "translation_api_key" => cfg.translation_api_key = val.trim().to_string(),
-                "translation_app_id" => cfg.translation_app_id = val.trim().to_string(),
+                "translation_endpoint" => match cfg.translation_provider.as_str() {
+                    "deepl" => cfg.translation_deepl_endpoint = val.trim().to_string(),
+                    _ => cfg.translation_ai_endpoint = val.trim().to_string(),
+                },
+                "translation_model" => cfg.translation_ai_model = val.trim().to_string(),
+                "translation_api_key" => match cfg.translation_provider.as_str() {
+                    "deepl" => cfg.translation_deepl_api_key = val.trim().to_string(),
+                    "baidu" => cfg.translation_baidu_secret_key = val.trim().to_string(),
+                    "tencent" => cfg.translation_tencent_secret_key = val.trim().to_string(),
+                    "youdao" => cfg.translation_youdao_secret_key = val.trim().to_string(),
+                    "volcano" => cfg.translation_volcano_secret_key = val.trim().to_string(),
+                    "microsoft" => cfg.translation_microsoft_key = val.trim().to_string(),
+                    _ => cfg.translation_ai_api_key = val.trim().to_string(),
+                },
+                "translation_app_id" => match cfg.translation_provider.as_str() {
+                    "baidu" => cfg.translation_baidu_app_id = val.trim().to_string(),
+                    "tencent" => cfg.translation_tencent_secret_id = val.trim().to_string(),
+                    "youdao" => cfg.translation_youdao_app_id = val.trim().to_string(),
+                    "volcano" => cfg.translation_volcano_access_key = val.trim().to_string(),
+                    _ => {}
+                },
+                "translation_region" => match cfg.translation_provider.as_str() {
+                    "tencent" => cfg.translation_tencent_region = val.trim().to_string(),
+                    "microsoft" => cfg.translation_microsoft_region = val.trim().to_string(),
+                    _ => {}
+                },
                 _ => return,
             }
             let cloned = cfg.clone();
@@ -1892,7 +1977,10 @@ mod tests {
         assert_eq!(translation_provider_to_index("ai"), 0);
         assert_eq!(translation_provider_to_index("deepl"), 1);
         assert_eq!(translation_provider_to_index("baidu"), 2);
-        assert_eq!(translation_provider_to_index("custom"), 3);
+        assert_eq!(translation_provider_to_index("tencent"), 3);
+        assert_eq!(translation_provider_to_index("youdao"), 4);
+        assert_eq!(translation_provider_to_index("volcano"), 5);
+        assert_eq!(translation_provider_to_index("microsoft"), 6);
         assert_eq!(translation_provider_to_index("unknown"), 0);
 
         assert_eq!(translation_target_lang_to_index("auto"), 0);

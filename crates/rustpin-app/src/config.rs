@@ -119,14 +119,46 @@ pub struct AppConfig {
     pub translation_provider: String,
     /// 翻译目标语言：`auto` / `zh-CN` / `en` / `ja` / `ko`。
     pub translation_target_lang: String,
-    /// 翻译接口地址（AI 翻译 / 自定义接口 / 可选 DeepL 覆盖地址）。
+    /// 旧版翻译接口地址（仅用于迁移旧配置）。
     pub translation_endpoint: String,
-    /// 翻译 API Key（AI / DeepL / 自定义接口）或百度翻译密钥。
+    /// 旧版翻译 API Key（仅用于迁移旧配置）。
     pub translation_api_key: String,
     /// 百度翻译 App ID。
     pub translation_app_id: String,
     /// AI 翻译模型名称。
     pub translation_model: String,
+    /// AI 翻译接口地址。
+    pub translation_ai_endpoint: String,
+    /// AI 翻译模型名称。
+    pub translation_ai_model: String,
+    /// AI 翻译 API Key。
+    pub translation_ai_api_key: String,
+    /// DeepL 自定义接口地址。
+    pub translation_deepl_endpoint: String,
+    /// DeepL API Key。
+    pub translation_deepl_api_key: String,
+    /// 百度翻译 App ID。
+    pub translation_baidu_app_id: String,
+    /// 百度翻译密钥。
+    pub translation_baidu_secret_key: String,
+    /// 腾讯机器翻译 Secret ID。
+    pub translation_tencent_secret_id: String,
+    /// 腾讯机器翻译 Secret Key。
+    pub translation_tencent_secret_key: String,
+    /// 腾讯机器翻译地域。
+    pub translation_tencent_region: String,
+    /// 有道翻译应用 ID。
+    pub translation_youdao_app_id: String,
+    /// 有道翻译应用密钥。
+    pub translation_youdao_secret_key: String,
+    /// 火山翻译 Access Key。
+    pub translation_volcano_access_key: String,
+    /// 火山翻译 Secret Key。
+    pub translation_volcano_secret_key: String,
+    /// 微软翻译 API Key。
+    pub translation_microsoft_key: String,
+    /// 微软翻译资源地域。
+    pub translation_microsoft_region: String,
     pub auto_start: bool,
     /// 是否在启动进入系统托盘后显示提示通知。
     pub notify_on_startup: bool,
@@ -211,6 +243,22 @@ impl Default for AppConfig {
             translation_api_key: String::new(),
             translation_app_id: String::new(),
             translation_model: String::new(),
+            translation_ai_endpoint: String::new(),
+            translation_ai_model: String::new(),
+            translation_ai_api_key: String::new(),
+            translation_deepl_endpoint: String::new(),
+            translation_deepl_api_key: String::new(),
+            translation_baidu_app_id: String::new(),
+            translation_baidu_secret_key: String::new(),
+            translation_tencent_secret_id: String::new(),
+            translation_tencent_secret_key: String::new(),
+            translation_tencent_region: "ap-guangzhou".into(),
+            translation_youdao_app_id: String::new(),
+            translation_youdao_secret_key: String::new(),
+            translation_volcano_access_key: String::new(),
+            translation_volcano_secret_key: String::new(),
+            translation_microsoft_key: String::new(),
+            translation_microsoft_region: String::new(),
             auto_start: false,
             notify_on_startup: true,
             theme_mode: "system".into(),
@@ -472,6 +520,65 @@ impl AppConfig {
 
     /// 将应用持久化配置转换为独立的 `rustpin-ocr` 翻译运行时配置。
     pub fn to_translation_config(&self) -> TranslationConfig {
+        let (endpoint, api_key, app_id, model, secret_key, region) =
+            match self.translation_provider.as_str() {
+                "deepl" => (
+                    self.translation_deepl_endpoint.as_str(),
+                    self.translation_deepl_api_key.as_str(),
+                    "",
+                    "",
+                    "",
+                    "",
+                ),
+                "baidu" => (
+                    "",
+                    self.translation_baidu_secret_key.as_str(),
+                    self.translation_baidu_app_id.as_str(),
+                    "",
+                    "",
+                    "",
+                ),
+                "tencent" => (
+                    "",
+                    "",
+                    self.translation_tencent_secret_id.as_str(),
+                    "",
+                    self.translation_tencent_secret_key.as_str(),
+                    self.translation_tencent_region.as_str(),
+                ),
+                "youdao" => (
+                    "",
+                    self.translation_youdao_secret_key.as_str(),
+                    self.translation_youdao_app_id.as_str(),
+                    "",
+                    "",
+                    "",
+                ),
+                "volcano" => (
+                    "",
+                    "",
+                    self.translation_volcano_access_key.as_str(),
+                    "",
+                    self.translation_volcano_secret_key.as_str(),
+                    "",
+                ),
+                "microsoft" => (
+                    "",
+                    self.translation_microsoft_key.as_str(),
+                    "",
+                    "",
+                    "",
+                    self.translation_microsoft_region.as_str(),
+                ),
+                _ => (
+                    self.translation_ai_endpoint.as_str(),
+                    self.translation_ai_api_key.as_str(),
+                    "",
+                    self.translation_ai_model.as_str(),
+                    "",
+                    "",
+                ),
+            };
         TranslationConfig {
             provider: TranslationProviderKind::from_key(&self.translation_provider),
             target_lang: if self.translation_target_lang.trim().is_empty() {
@@ -479,10 +586,55 @@ impl AppConfig {
             } else {
                 self.translation_target_lang.trim().to_string()
             },
-            endpoint: self.translation_endpoint.trim().to_string(),
-            api_key: self.translation_api_key.trim().to_string(),
-            app_id: self.translation_app_id.trim().to_string(),
-            model: self.translation_model.trim().to_string(),
+            endpoint: endpoint.trim().to_string(),
+            api_key: api_key.trim().to_string(),
+            app_id: app_id.trim().to_string(),
+            model: model.trim().to_string(),
+            secret_key: secret_key.trim().to_string(),
+            region: region.trim().to_string(),
+        }
+    }
+
+    fn migrate_legacy_translation_fields(&mut self) {
+        if self.translation_provider == "custom" {
+            self.translation_provider = "ai".into();
+        }
+        match self.translation_provider.as_str() {
+            "ai" => {
+                if self.translation_ai_endpoint.is_empty() {
+                    self.translation_ai_endpoint
+                        .clone_from(&self.translation_endpoint);
+                }
+                if self.translation_ai_model.is_empty() {
+                    self.translation_ai_model
+                        .clone_from(&self.translation_model);
+                }
+                if self.translation_ai_api_key.is_empty() {
+                    self.translation_ai_api_key
+                        .clone_from(&self.translation_api_key);
+                }
+            }
+            "deepl" => {
+                if self.translation_deepl_endpoint.is_empty() {
+                    self.translation_deepl_endpoint
+                        .clone_from(&self.translation_endpoint);
+                }
+                if self.translation_deepl_api_key.is_empty() {
+                    self.translation_deepl_api_key
+                        .clone_from(&self.translation_api_key);
+                }
+            }
+            "baidu" => {
+                if self.translation_baidu_app_id.is_empty() {
+                    self.translation_baidu_app_id
+                        .clone_from(&self.translation_app_id);
+                }
+                if self.translation_baidu_secret_key.is_empty() {
+                    self.translation_baidu_secret_key
+                        .clone_from(&self.translation_api_key);
+                }
+            }
+            _ => {}
         }
     }
 
@@ -576,30 +728,6 @@ impl AppConfig {
         out.push_str(&format!(
             "ai_ocr_api_key = \"{}\"\n",
             escape_toml(&self.ai_ocr_api_key)
-        ));
-        out.push_str(&format!(
-            "translation_provider = \"{}\"\n",
-            escape_toml(&self.translation_provider)
-        ));
-        out.push_str(&format!(
-            "translation_target_lang = \"{}\"\n",
-            escape_toml(&self.translation_target_lang)
-        ));
-        out.push_str(&format!(
-            "translation_endpoint = \"{}\"\n",
-            escape_toml(&self.translation_endpoint)
-        ));
-        out.push_str(&format!(
-            "translation_api_key = \"{}\"\n",
-            escape_toml(&self.translation_api_key)
-        ));
-        out.push_str(&format!(
-            "translation_app_id = \"{}\"\n",
-            escape_toml(&self.translation_app_id)
-        ));
-        out.push_str(&format!(
-            "translation_model = \"{}\"\n",
-            escape_toml(&self.translation_model)
         ));
         out.push_str(&format!("auto_start = {}\n", self.auto_start));
         out.push_str(&format!("notify_on_startup = {}\n", self.notify_on_startup));
@@ -784,15 +912,63 @@ impl AppConfig {
             "anno_text_group_watermark = {}\n",
             a.text_group_watermark
         ));
+        out.push_str(&format!(
+            "\n[translation]\nprovider = \"{}\"\ntarget_lang = \"{}\"\n",
+            escape_toml(&self.translation_provider),
+            escape_toml(&self.translation_target_lang)
+        ));
+        out.push_str(&format!(
+            "\n[translation.ai]\nendpoint = \"{}\"\nmodel = \"{}\"\napi_key = \"{}\"\n",
+            escape_toml(&self.translation_ai_endpoint),
+            escape_toml(&self.translation_ai_model),
+            escape_toml(&self.translation_ai_api_key)
+        ));
+        out.push_str(&format!(
+            "\n[translation.deepl]\nendpoint = \"{}\"\napi_key = \"{}\"\n",
+            escape_toml(&self.translation_deepl_endpoint),
+            escape_toml(&self.translation_deepl_api_key)
+        ));
+        out.push_str(&format!(
+            "\n[translation.baidu]\napp_id = \"{}\"\nsecret_key = \"{}\"\n",
+            escape_toml(&self.translation_baidu_app_id),
+            escape_toml(&self.translation_baidu_secret_key)
+        ));
+        out.push_str(&format!(
+            "\n[translation.tencent]\nsecret_id = \"{}\"\nsecret_key = \"{}\"\nregion = \"{}\"\n",
+            escape_toml(&self.translation_tencent_secret_id),
+            escape_toml(&self.translation_tencent_secret_key),
+            escape_toml(&self.translation_tencent_region)
+        ));
+        out.push_str(&format!(
+            "\n[translation.youdao]\napp_id = \"{}\"\nsecret_key = \"{}\"\n",
+            escape_toml(&self.translation_youdao_app_id),
+            escape_toml(&self.translation_youdao_secret_key)
+        ));
+        out.push_str(&format!(
+            "\n[translation.volcano]\naccess_key = \"{}\"\nsecret_key = \"{}\"\n",
+            escape_toml(&self.translation_volcano_access_key),
+            escape_toml(&self.translation_volcano_secret_key)
+        ));
+        out.push_str(&format!(
+            "\n[translation.microsoft]\napi_key = \"{}\"\nregion = \"{}\"\n",
+            escape_toml(&self.translation_microsoft_key),
+            escape_toml(&self.translation_microsoft_region)
+        ));
         out
     }
 
     pub fn from_toml_str(src: &str) -> Self {
         let mut cfg = Self::default();
         let mut has_interval = false;
+        let mut table = String::new();
         for raw in src.lines() {
             let line = raw.trim();
             if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            if line.starts_with('[') && line.ends_with(']') {
+                table.clear();
+                table.push_str(&line[1..line.len() - 1]);
                 continue;
             }
             let Some((k, v)) = line.split_once('=') else {
@@ -800,6 +976,9 @@ impl AppConfig {
             };
             let key = k.trim();
             let val = v.trim();
+            if apply_translation_table_value(&mut cfg, &table, key, val) {
+                continue;
+            }
             match key {
                 "auto_save" => {
                     if let Ok(b) = val.parse::<bool>() {
@@ -947,7 +1126,10 @@ impl AppConfig {
                 "ai_ocr_api_key" => cfg.ai_ocr_api_key = unescape_toml(val),
                 "translation_provider" => {
                     let s = unescape_toml(val);
-                    if matches!(s.as_str(), "ai" | "deepl" | "baidu" | "custom") {
+                    if matches!(
+                        s.as_str(),
+                        "ai" | "deepl" | "baidu" | "tencent" | "youdao" | "volcano" | "microsoft"
+                    ) {
                         cfg.translation_provider = s;
                     }
                 }
@@ -961,6 +1143,36 @@ impl AppConfig {
                 "translation_api_key" => cfg.translation_api_key = unescape_toml(val),
                 "translation_app_id" => cfg.translation_app_id = unescape_toml(val),
                 "translation_model" => cfg.translation_model = unescape_toml(val),
+                "translation_ai_endpoint" => cfg.translation_ai_endpoint = unescape_toml(val),
+                "translation_ai_model" => cfg.translation_ai_model = unescape_toml(val),
+                "translation_ai_api_key" => cfg.translation_ai_api_key = unescape_toml(val),
+                "translation_deepl_endpoint" => cfg.translation_deepl_endpoint = unescape_toml(val),
+                "translation_deepl_api_key" => cfg.translation_deepl_api_key = unescape_toml(val),
+                "translation_baidu_app_id" => cfg.translation_baidu_app_id = unescape_toml(val),
+                "translation_baidu_secret_key" => {
+                    cfg.translation_baidu_secret_key = unescape_toml(val)
+                }
+                "translation_tencent_secret_id" => {
+                    cfg.translation_tencent_secret_id = unescape_toml(val)
+                }
+                "translation_tencent_secret_key" => {
+                    cfg.translation_tencent_secret_key = unescape_toml(val)
+                }
+                "translation_tencent_region" => cfg.translation_tencent_region = unescape_toml(val),
+                "translation_youdao_app_id" => cfg.translation_youdao_app_id = unescape_toml(val),
+                "translation_youdao_secret_key" => {
+                    cfg.translation_youdao_secret_key = unescape_toml(val)
+                }
+                "translation_volcano_access_key" => {
+                    cfg.translation_volcano_access_key = unescape_toml(val)
+                }
+                "translation_volcano_secret_key" => {
+                    cfg.translation_volcano_secret_key = unescape_toml(val)
+                }
+                "translation_microsoft_key" => cfg.translation_microsoft_key = unescape_toml(val),
+                "translation_microsoft_region" => {
+                    cfg.translation_microsoft_region = unescape_toml(val)
+                }
                 "hotkey_capture" => cfg.hotkey_capture = unescape_toml(val),
                 "hotkey_capture_extra" => {
                     let s = unescape_toml(val);
@@ -1147,8 +1359,46 @@ impl AppConfig {
         cfg.auto_check_update = cfg.update_check_interval != "manual";
         cfg.hotkey_capture_extra =
             normalize_extra_capture_hotkeys(&cfg.hotkey_capture, cfg.hotkey_capture_extra);
+        cfg.migrate_legacy_translation_fields();
         cfg
     }
+}
+
+fn apply_translation_table_value(cfg: &mut AppConfig, table: &str, key: &str, val: &str) -> bool {
+    let value = unescape_toml(val);
+    match (table, key) {
+        ("translation", "provider") => {
+            if matches!(
+                value.as_str(),
+                "ai" | "deepl" | "baidu" | "tencent" | "youdao" | "volcano" | "microsoft"
+            ) {
+                cfg.translation_provider = value;
+            }
+        }
+        ("translation", "target_lang") => {
+            if matches!(value.as_str(), "auto" | "zh-CN" | "en" | "ja" | "ko") {
+                cfg.translation_target_lang = value;
+            }
+        }
+        ("translation.ai", "endpoint") => cfg.translation_ai_endpoint = value,
+        ("translation.ai", "model") => cfg.translation_ai_model = value,
+        ("translation.ai", "api_key") => cfg.translation_ai_api_key = value,
+        ("translation.deepl", "endpoint") => cfg.translation_deepl_endpoint = value,
+        ("translation.deepl", "api_key") => cfg.translation_deepl_api_key = value,
+        ("translation.baidu", "app_id") => cfg.translation_baidu_app_id = value,
+        ("translation.baidu", "secret_key") => cfg.translation_baidu_secret_key = value,
+        ("translation.tencent", "secret_id") => cfg.translation_tencent_secret_id = value,
+        ("translation.tencent", "secret_key") => cfg.translation_tencent_secret_key = value,
+        ("translation.tencent", "region") => cfg.translation_tencent_region = value,
+        ("translation.youdao", "app_id") => cfg.translation_youdao_app_id = value,
+        ("translation.youdao", "secret_key") => cfg.translation_youdao_secret_key = value,
+        ("translation.volcano", "access_key") => cfg.translation_volcano_access_key = value,
+        ("translation.volcano", "secret_key") => cfg.translation_volcano_secret_key = value,
+        ("translation.microsoft", "api_key") => cfg.translation_microsoft_key = value,
+        ("translation.microsoft", "region") => cfg.translation_microsoft_region = value,
+        _ => return false,
+    }
+    true
 }
 
 /// 切换配置与数据目录的结果。
@@ -1558,10 +1808,26 @@ mod tests {
             ai_ocr_api_key: "sk-test-123".into(),
             translation_provider: "deepl".into(),
             translation_target_lang: "ja".into(),
-            translation_endpoint: "https://proxy.example/v2/translate".into(),
-            translation_api_key: "dl-key:fx".into(),
-            translation_app_id: "20260001".into(),
-            translation_model: "deepseek-chat".into(),
+            translation_endpoint: String::new(),
+            translation_api_key: String::new(),
+            translation_app_id: String::new(),
+            translation_model: String::new(),
+            translation_ai_endpoint: "https://api.example.com/v1".into(),
+            translation_ai_model: "gpt-4o-mini".into(),
+            translation_ai_api_key: "ai-key".into(),
+            translation_deepl_endpoint: "https://proxy.example/v2/translate".into(),
+            translation_deepl_api_key: "dl-key:fx".into(),
+            translation_baidu_app_id: "baidu-id".into(),
+            translation_baidu_secret_key: "baidu-key".into(),
+            translation_tencent_secret_id: "tencent-id".into(),
+            translation_tencent_secret_key: "tencent-key".into(),
+            translation_tencent_region: "ap-shanghai".into(),
+            translation_youdao_app_id: "youdao-id".into(),
+            translation_youdao_secret_key: "youdao-key".into(),
+            translation_volcano_access_key: "volcano-key".into(),
+            translation_volcano_secret_key: "volcano-secret".into(),
+            translation_microsoft_key: "microsoft-key".into(),
+            translation_microsoft_region: "eastasia".into(),
             auto_start: true,
             notify_on_startup: false,
             theme_mode: "dark".into(),
@@ -1633,6 +1899,45 @@ mod tests {
         let defaults = AppConfig::from_toml_str("");
         assert!(defaults.notify_on_startup);
         assert!(!AppConfig::from_toml_str("notify_on_startup = false\n").notify_on_startup);
+    }
+
+    #[test]
+    fn legacy_translation_credentials_migrate_to_provider_specific_fields() {
+        let cfg = AppConfig::from_toml_str(
+            r#"translation_provider = "deepl"
+translation_endpoint = "https://proxy.example/v2/translate"
+translation_api_key = "legacy-deepl-key"
+"#,
+        );
+        assert_eq!(
+            cfg.translation_deepl_endpoint,
+            "https://proxy.example/v2/translate"
+        );
+        assert_eq!(cfg.translation_deepl_api_key, "legacy-deepl-key");
+
+        let cfg = AppConfig::from_toml_str(
+            r#"translation_provider = "baidu"
+translation_app_id = "legacy-baidu-id"
+translation_api_key = "legacy-baidu-key"
+"#,
+        );
+        assert_eq!(cfg.translation_baidu_app_id, "legacy-baidu-id");
+        assert_eq!(cfg.translation_baidu_secret_key, "legacy-baidu-key");
+    }
+
+    #[test]
+    fn translation_config_uses_nested_provider_tables() {
+        let toml = AppConfig::default().to_toml_string();
+        assert!(toml.contains("\n[translation]\n"));
+        assert!(toml.contains("\n[translation.ai]\n"));
+        assert!(toml.contains("\n[translation.deepl]\n"));
+        assert!(toml.contains("\n[translation.baidu]\n"));
+        assert!(toml.contains("\n[translation.tencent]\n"));
+        assert!(toml.contains("\n[translation.youdao]\n"));
+        assert!(toml.contains("\n[translation.volcano]\n"));
+        assert!(toml.contains("\n[translation.microsoft]\n"));
+        assert!(!toml.contains("translation_provider ="));
+        assert!(!toml.contains("translation_ai_api_key ="));
     }
 
     #[test]

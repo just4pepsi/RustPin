@@ -78,6 +78,7 @@ export component SettingsWindow inherits Window {
     in-out property <string> trans-model: "";
     in-out property <string> trans-api-key: "";
     in-out property <string> trans-app-id: "";
+    in-out property <string> trans-region: "";
     in-out property <bool> trans-key-visible: false;
     in-out property <string> trans-test-status: "";
     in-out property <bool> trans-test-ok: false;
@@ -416,6 +417,7 @@ export component SettingsWindow inherits Window {
                 trans-model <=> root.trans-model;
                 trans-api-key <=> root.trans-api-key;
                 trans-app-id <=> root.trans-app-id;
+                trans-region <=> root.trans-region;
                 trans-key-visible <=> root.trans-key-visible;
                 trans-test-status <=> root.trans-test-status;
                 trans-test-ok <=> root.trans-test-ok;

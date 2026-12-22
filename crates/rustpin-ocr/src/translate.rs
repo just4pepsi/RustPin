@@ -1,6 +1,6 @@
 //! 多引擎翻译抽象与实现模块（独立于 OCR 引擎配置）。
 //!
-//! 仅保留 4 类常用后端：AI 翻译（OpenAI 兼容接口）、DeepL、百度翻译、自定义 URL / API Key。
+//! 仅保留 7 类常用后端：AI 翻译、DeepL、百度、腾讯、有道、火山、微软翻译。
 //! 零新增第三方依赖：统一复用 `ai_ocr` 中的 WinHTTP 与轻量 JSON 解析工具，
 //! 并内置纯 Rust RFC 1321 MD5 签名以支持百度翻译 API。
 
@@ -13,6 +13,7 @@ use crate::ai_ocr::{
     normalize_endpoint, parse_ai_response_content, parse_url, winhttp_post_json,
     winhttp_post_with_headers, AiApiProtocol, JsonVal, MiniJson,
 };
+use crate::sha256::{bytes_to_hex, hmac_sha256, sha256_hex};
 use crate::{OcrError, OcrLine, OcrManager, OcrResult};
 use rustpin_core::CapturedFrame;
 
@@ -60,8 +61,14 @@ pub enum TranslatorKind {
     DeepL,
     /// 百度翻译开放平台 API
     Baidu,
-    /// 自定义 HTTP/HTTPS 翻译接口（URL + 可选 API Key）
-    CustomEndpoint,
+    /// 腾讯机器翻译 API
+    Tencent,
+    /// 有道文本翻译 API
+    Youdao,
+    /// 火山引擎机器翻译 API
+    Volcano,
+    /// 微软 Translator V3 API
+    Microsoft,
 }
 
 /// 持久化配置中使用的独立翻译服务类型。
@@ -74,8 +81,14 @@ pub enum TranslationProviderKind {
     DeepL,
     /// 百度翻译 API（App ID + 密钥）
     Baidu,
-    /// 自定义 URL / API Key 翻译接口
-    Custom,
+    /// 腾讯机器翻译 API（Secret ID + Secret Key）
+    Tencent,
+    /// 有道文本翻译 API（App ID + 应用密钥）
+    Youdao,
+    /// 火山引擎机器翻译 API（Access Key + Secret Key）
+    Volcano,
+    /// 微软 Translator V3 API（Key + 可选地域）
+    Microsoft,
 }
 
 impl TranslationProviderKind {
@@ -83,7 +96,10 @@ impl TranslationProviderKind {
         match key.trim().to_ascii_lowercase().as_str() {
             "deepl" => Self::DeepL,
             "baidu" => Self::Baidu,
-            "custom" => Self::Custom,
+            "tencent" => Self::Tencent,
+            "youdao" => Self::Youdao,
+            "volcano" => Self::Volcano,
+            "microsoft" => Self::Microsoft,
             _ => Self::Ai,
         }
     }
@@ -93,7 +109,10 @@ impl TranslationProviderKind {
             Self::Ai => "ai",
             Self::DeepL => "deepl",
             Self::Baidu => "baidu",
-            Self::Custom => "custom",
+            Self::Tencent => "tencent",
+            Self::Youdao => "youdao",
+            Self::Volcano => "volcano",
+            Self::Microsoft => "microsoft",
         }
     }
 }
@@ -104,14 +123,18 @@ pub struct TranslationConfig {
     pub provider: TranslationProviderKind,
     /// 目标语言：`"auto"` / `"zh-CN"` / `"en"` / `"ja"` / `"ko"`
     pub target_lang: String,
-    /// 接口地址（AI 翻译 / 自定义接口必填，DeepL 可选覆盖）
+    /// 接口地址（AI 翻译必填，DeepL 可选覆盖）
     pub endpoint: String,
-    /// API Key（AI / DeepL / 自定义接口）或百度翻译密钥
+    /// API Key（AI / DeepL）或百度翻译密钥
     pub api_key: String,
     /// 百度翻译 App ID
     pub app_id: String,
     /// AI 翻译模型名称
     pub model: String,
+    /// 服务端签名密钥（腾讯 Secret Key / 火山 Secret Key）。
+    pub secret_key: String,
+    /// 腾讯地域或微软资源地域。
+    pub region: String,
 }
 
 impl Default for TranslationConfig {
@@ -123,6 +146,8 @@ impl Default for TranslationConfig {
             api_key: String::new(),
             app_id: String::new(),
             model: String::new(),
+            secret_key: String::new(),
+            region: String::new(),
         }
     }
 }
@@ -171,9 +196,22 @@ pub fn create_translator(config: &TranslationConfig) -> Box<dyn Translator> {
             app_id: config.app_id.trim().to_string(),
             secret_key: config.api_key.trim().to_string(),
         }),
-        TranslationProviderKind::Custom => Box::new(CustomTranslator {
-            endpoint: config.endpoint.trim().to_string(),
+        TranslationProviderKind::Tencent => Box::new(TencentTranslator {
+            secret_id: config.app_id.trim().to_string(),
+            secret_key: config.secret_key.trim().to_string(),
+            region: config.region.trim().to_string(),
+        }),
+        TranslationProviderKind::Youdao => Box::new(YoudaoTranslator {
+            app_id: config.app_id.trim().to_string(),
+            secret_key: config.api_key.trim().to_string(),
+        }),
+        TranslationProviderKind::Volcano => Box::new(VolcanoTranslator {
+            access_key: config.app_id.trim().to_string(),
+            secret_key: config.secret_key.trim().to_string(),
+        }),
+        TranslationProviderKind::Microsoft => Box::new(MicrosoftTranslator {
             api_key: config.api_key.trim().to_string(),
+            region: config.region.trim().to_string(),
         }),
     }
 }
@@ -482,112 +520,438 @@ fn parse_baidu_response(json: &str) -> Result<String, TranslateError> {
     }
 }
 
-/// 自定义 URL / API Key 翻译接口。
-///
-/// 发送 `POST {"text":"...","source_lang":"auto","target_lang":"..."}`，
-/// 若填写了 API Key 则附带 `Authorization: Bearer <key>`，并兼容常见响应 JSON 字段。
-pub struct CustomTranslator {
-    pub endpoint: String,
-    pub api_key: String,
+/// 腾讯机器翻译（TC3-HMAC-SHA256 签名）。
+pub struct TencentTranslator {
+    pub secret_id: String,
+    pub secret_key: String,
+    pub region: String,
 }
 
-impl Translator for CustomTranslator {
+impl Translator for TencentTranslator {
     fn kind(&self) -> TranslatorKind {
-        TranslatorKind::CustomEndpoint
+        TranslatorKind::Tencent
     }
 
     fn name(&self) -> &'static str {
-        "自定义接口"
+        "腾讯翻译"
     }
 
     fn is_available(&self) -> bool {
-        let ep = self.endpoint.trim();
-        !ep.is_empty() && parse_url(ep).is_ok()
+        !self.secret_id.trim().is_empty()
+            && !self.secret_key.trim().is_empty()
+            && !self.region.trim().is_empty()
     }
 
     fn translate(&self, req: &TranslateRequest) -> Result<String, TranslateError> {
         if !self.is_available() {
             return Err(TranslateError::NotConfigured(
-                "请先填写有效的自定义接口 URL（以 http:// 或 https:// 开头）".into(),
+                "请先填写腾讯翻译 Secret ID、Secret Key 与地域".into(),
             ));
         }
         if req.text.trim().is_empty() {
             return Ok(String::new());
         }
-        let target = resolve_target_lang(&req.target_lang, &req.text);
+        let target = map_tencent_lang(resolve_target_lang(&req.target_lang, &req.text));
         let body = format!(
-            r#"{{"text":"{}","source_lang":"{}","target_lang":"{}"}}"#,
+            r#"{{"SourceText":"{}","Source":"auto","Target":"{}","ProjectId":0}}"#,
             escape_json(&req.text),
-            escape_json(&req.source_lang),
             escape_json(target)
         );
-        let mut headers: Vec<(&str, String)> = vec![
-            ("Content-Type", "application/json".into()),
-            ("Accept", "application/json".into()),
+        let timestamp = unix_timestamp();
+        let (date, _) = utc_datetime(timestamp);
+        let nonce = (SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(timestamp as u128)
+            % 2_147_483_647) as u64;
+        let canonical_headers =
+            "content-type:application/json; charset=utf-8\nhost:tmt.tencentcloudapi.com\n";
+        let canonical_request = format!(
+            "POST\n/\n\n{canonical_headers}\ncontent-type;host\n{}",
+            sha256_hex(body.as_bytes())
+        );
+        let credential_scope = format!("{date}/tmt/tc3_request");
+        let string_to_sign = format!(
+            "TC3-HMAC-SHA256\n{timestamp}\n{credential_scope}\n{}",
+            sha256_hex(canonical_request.as_bytes())
+        );
+        let date_key = hmac_sha256(self.secret_key.as_bytes(), date.as_bytes());
+        let service_key = hmac_sha256(&date_key, b"tmt");
+        let signing_key = hmac_sha256(&service_key, b"tc3_request");
+        let signature = bytes_to_hex(&hmac_sha256(&signing_key, string_to_sign.as_bytes()));
+        let authorization = format!(
+            "TC3-HMAC-SHA256 Credential={}/{}, SignedHeaders=content-type;host, Signature={}",
+            self.secret_id.trim(),
+            credential_scope,
+            signature
+        );
+        let timestamp_header = timestamp.to_string();
+        let nonce_header = nonce.to_string();
+        let region = self.region.trim();
+        let headers = [
+            ("Content-Type", "application/json; charset=utf-8"),
+            ("Host", "tmt.tencentcloudapi.com"),
+            ("X-TC-Action", "TextTranslate"),
+            ("X-TC-Version", "2018-03-21"),
+            ("X-TC-Region", region),
+            ("X-TC-Timestamp", timestamp_header.as_str()),
+            ("X-TC-Nonce", nonce_header.as_str()),
+            ("Authorization", authorization.as_str()),
         ];
-        let trimmed_key = self.api_key.trim();
-        if !trimmed_key.is_empty() {
-            headers.push(("Authorization", format!("Bearer {trimmed_key}")));
-        }
-        let header_refs: Vec<(&str, &str)> =
-            headers.iter().map(|(k, v)| (*k, v.as_str())).collect();
-        let (status, resp) =
-            winhttp_post_with_headers(self.endpoint.trim(), &header_refs, body.as_bytes(), 15_000)
-                .map_err(|e| TranslateError::Failed(e.to_string()))?;
+        let (status, resp) = winhttp_post_with_headers(
+            "https://tmt.tencentcloudapi.com",
+            &headers,
+            body.as_bytes(),
+            15_000,
+        )
+        .map_err(|e| TranslateError::Failed(e.to_string()))?;
         if !(200..300).contains(&status) {
-            let detail = extract_error_message(&resp).unwrap_or_else(|| format!("HTTP {status}"));
             return Err(TranslateError::Failed(format!(
-                "自定义翻译接口失败：{detail}"
+                "腾讯翻译返回 HTTP {status}"
             )));
         }
-        parse_custom_response(&resp)
-            .ok_or_else(|| TranslateError::Failed("未能从自定义接口响应中解析出译文".into()))
+        parse_tencent_response(&resp)
     }
 }
 
-/// 兼容常见自建/代理翻译服务的 JSON 响应格式（亦支持纯文本响应）。
-fn parse_custom_response(raw: &str) -> Option<String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return None;
+fn map_tencent_lang(lang: &str) -> &'static str {
+    match lang.trim().to_ascii_lowercase().as_str() {
+        "zh-cn" | "zh" | "zh-hans" => "zh",
+        "en" => "en",
+        "ja" => "jp",
+        "ko" => "kr",
+        _ => "zh",
     }
-    if let Some(val) = MiniJson::new(trimmed).parse_value() {
-        for key in [
-            "translated_text",
-            "translatedText",
-            "translation",
-            "translated",
-            "result",
-            "data",
-            "text",
-        ] {
-            if let Some(s) = val.get(key).and_then(JsonVal::as_str) {
-                if !s.trim().is_empty() {
-                    return Some(s.to_string());
-                }
-            }
-        }
-        if let Some(items) = val.get("translations").and_then(JsonVal::as_array) {
-            let parts: Vec<&str> = items
-                .iter()
-                .filter_map(|item| item.get("text").and_then(JsonVal::as_str))
-                .collect();
-            if !parts.is_empty() {
-                return Some(parts.join("\n"));
-            }
-        }
-        if let Some(s) = val
-            .get("data")
-            .and_then(|d| d.get("text"))
+}
+
+fn parse_tencent_response(json: &str) -> Result<String, TranslateError> {
+    let val = MiniJson::new(json)
+        .parse_value()
+        .ok_or_else(|| TranslateError::Failed("解析腾讯翻译响应失败".into()))?;
+    if let Some(error) = val.get("Response").and_then(|r| r.get("Error")) {
+        let code = error
+            .get("Code")
             .and_then(JsonVal::as_str)
-        {
-            if !s.trim().is_empty() {
-                return Some(s.to_string());
-            }
-        }
-        return parse_ai_response_content(AiApiProtocol::OpenAi, trimmed);
+            .unwrap_or("未知错误");
+        let message = error
+            .get("Message")
+            .and_then(JsonVal::as_str)
+            .unwrap_or("未知错误");
+        return Err(TranslateError::Failed(format!(
+            "腾讯翻译错误 ({code})：{message}"
+        )));
     }
-    Some(trimmed.to_string())
+    val.get("Response")
+        .and_then(|r| r.get("TargetText"))
+        .and_then(JsonVal::as_str)
+        .filter(|text| !text.trim().is_empty())
+        .map(ToString::to_string)
+        .ok_or_else(|| TranslateError::Failed("腾讯翻译未返回译文".into()))
+}
+
+/// 有道文本翻译 API。
+pub struct YoudaoTranslator {
+    pub app_id: String,
+    pub secret_key: String,
+}
+
+impl Translator for YoudaoTranslator {
+    fn kind(&self) -> TranslatorKind {
+        TranslatorKind::Youdao
+    }
+
+    fn name(&self) -> &'static str {
+        "有道翻译"
+    }
+
+    fn is_available(&self) -> bool {
+        !self.app_id.trim().is_empty() && !self.secret_key.trim().is_empty()
+    }
+
+    fn translate(&self, req: &TranslateRequest) -> Result<String, TranslateError> {
+        if !self.is_available() {
+            return Err(TranslateError::NotConfigured(
+                "请先填写有道翻译应用 ID 与应用密钥".into(),
+            ));
+        }
+        if req.text.trim().is_empty() {
+            return Ok(String::new());
+        }
+        let target = map_youdao_lang(resolve_target_lang(&req.target_lang, &req.text));
+        let app_id = self.app_id.trim();
+        let salt = unix_timestamp().to_string();
+        let curtime = unix_timestamp().to_string();
+        let sign_input = format!(
+            "{app_id}{}{salt}{curtime}{secret}",
+            truncate_youdao_q(&req.text),
+            secret = self.secret_key.trim()
+        );
+        let sign = sha256_hex(sign_input.as_bytes());
+        let form = format!(
+            "q={}&from=auto&to={}&appKey={}&salt={}&signType=v3&curtime={}&sign={}",
+            url_encode(&req.text),
+            url_encode(target),
+            url_encode(app_id),
+            url_encode(&salt),
+            url_encode(&curtime),
+            url_encode(&sign)
+        );
+        let headers = [
+            ("Content-Type", "application/x-www-form-urlencoded"),
+            ("Accept", "application/json"),
+        ];
+        let (status, resp) = winhttp_post_with_headers(
+            "https://openapi.youdao.com/api",
+            &headers,
+            form.as_bytes(),
+            15_000,
+        )
+        .map_err(|e| TranslateError::Failed(e.to_string()))?;
+        if !(200..300).contains(&status) {
+            return Err(TranslateError::Failed(format!(
+                "有道翻译返回 HTTP {status}"
+            )));
+        }
+        parse_youdao_response(&resp)
+    }
+}
+
+fn map_youdao_lang(lang: &str) -> &'static str {
+    match lang.trim().to_ascii_lowercase().as_str() {
+        "zh-cn" | "zh" | "zh-hans" => "zh-CHS",
+        "en" => "en",
+        "ja" => "ja",
+        "ko" => "ko",
+        _ => "zh-CHS",
+    }
+}
+
+fn truncate_youdao_q(q: &str) -> String {
+    let chars: Vec<char> = q.chars().collect();
+    if chars.len() <= 20 {
+        return q.to_string();
+    }
+    let first: String = chars[..10].iter().collect();
+    let last: String = chars[chars.len() - 10..].iter().collect();
+    format!("{first}{len}{last}", len = chars.len())
+}
+
+fn parse_youdao_response(json: &str) -> Result<String, TranslateError> {
+    let val = MiniJson::new(json)
+        .parse_value()
+        .ok_or_else(|| TranslateError::Failed("解析有道翻译响应失败".into()))?;
+    if let Some(code) = val.get("errorCode").and_then(JsonVal::as_str) {
+        if code != "0" {
+            return Err(TranslateError::Failed(format!("有道翻译错误 ({code})")));
+        }
+    }
+    let items = val
+        .get("translation")
+        .and_then(JsonVal::as_array)
+        .ok_or_else(|| TranslateError::Failed("有道翻译响应缺少 translation".into()))?;
+    let parts: Vec<&str> = items.iter().filter_map(|item| item.as_str()).collect();
+    if parts.is_empty() {
+        Err(TranslateError::Failed("有道翻译未返回译文".into()))
+    } else {
+        Ok(parts.join("\n"))
+    }
+}
+
+/// 火山引擎机器翻译（HMAC-SHA256 签名）。
+pub struct VolcanoTranslator {
+    pub access_key: String,
+    pub secret_key: String,
+}
+
+impl Translator for VolcanoTranslator {
+    fn kind(&self) -> TranslatorKind {
+        TranslatorKind::Volcano
+    }
+
+    fn name(&self) -> &'static str {
+        "火山翻译"
+    }
+
+    fn is_available(&self) -> bool {
+        !self.access_key.trim().is_empty() && !self.secret_key.trim().is_empty()
+    }
+
+    fn translate(&self, req: &TranslateRequest) -> Result<String, TranslateError> {
+        if !self.is_available() {
+            return Err(TranslateError::NotConfigured(
+                "请先填写火山翻译 Access Key 与 Secret Key".into(),
+            ));
+        }
+        if req.text.trim().is_empty() {
+            return Ok(String::new());
+        }
+        let target = map_volcano_lang(resolve_target_lang(&req.target_lang, &req.text));
+        let body = format!(
+            r#"{{"SourceLanguage":"auto","TargetLanguage":"{}","TextList":["{}"]}}"#,
+            escape_json(target),
+            escape_json(&req.text)
+        );
+        let timestamp = unix_timestamp();
+        let (short_date, datetime) = utc_datetime(timestamp);
+        let payload_hash = sha256_hex(body.as_bytes());
+        let canonical_headers = format!(
+                "content-type:application/json\nhost:translate.volcengineapi.com\nx-content-sha256:{payload_hash}\nx-date:{datetime}\n"
+            );
+        let canonical_request = format!(
+                "POST\n/\n\n{canonical_headers}\ncontent-type;host;x-content-sha256;x-date\n{payload_hash}"
+            );
+        let credential_scope = format!("{short_date}/cn-north-1/translate/request");
+        let string_to_sign = format!(
+            "HMAC-SHA256\n{datetime}\n{credential_scope}\n{}",
+            sha256_hex(canonical_request.as_bytes())
+        );
+        let date_key = hmac_sha256(self.secret_key.as_bytes(), short_date.as_bytes());
+        let region_key = hmac_sha256(&date_key, b"cn-north-1");
+        let service_key = hmac_sha256(&region_key, b"translate");
+        let signing_key = hmac_sha256(&service_key, b"request");
+        let signature = bytes_to_hex(&hmac_sha256(&signing_key, string_to_sign.as_bytes()));
+        let authorization = format!(
+                "HMAC-SHA256 Credential={}/{}, SignedHeaders=content-type;host;x-content-sha256;x-date, Signature={}",
+                self.access_key.trim(),
+                credential_scope,
+                signature
+            );
+        let headers = [
+            ("Content-Type", "application/json"),
+            ("Host", "translate.volcengineapi.com"),
+            ("X-Date", datetime.as_str()),
+            ("X-Content-Sha256", payload_hash.as_str()),
+            ("Authorization", authorization.as_str()),
+        ];
+        let (status, resp) = winhttp_post_with_headers(
+            "https://translate.volcengineapi.com",
+            &headers,
+            body.as_bytes(),
+            15_000,
+        )
+        .map_err(|e| TranslateError::Failed(e.to_string()))?;
+        if !(200..300).contains(&status) {
+            return Err(TranslateError::Failed(format!(
+                "火山翻译返回 HTTP {status}"
+            )));
+        }
+        parse_volcano_response(&resp)
+    }
+}
+
+fn map_volcano_lang(lang: &str) -> &'static str {
+    match lang.trim().to_ascii_lowercase().as_str() {
+        "zh-cn" | "zh" | "zh-hans" => "zh",
+        "en" => "en",
+        "ja" => "ja",
+        "ko" => "ko",
+        _ => "zh",
+    }
+}
+
+fn parse_volcano_response(json: &str) -> Result<String, TranslateError> {
+    let val = MiniJson::new(json)
+        .parse_value()
+        .ok_or_else(|| TranslateError::Failed("解析火山翻译响应失败".into()))?;
+    let items = val
+        .get("TranslationList")
+        .and_then(JsonVal::as_array)
+        .ok_or_else(|| TranslateError::Failed("火山翻译响应缺少 TranslationList".into()))?;
+    let parts: Vec<&str> = items
+        .iter()
+        .filter_map(|item| item.get("Translation").and_then(JsonVal::as_str))
+        .collect();
+    if parts.is_empty() {
+        Err(TranslateError::Failed("火山翻译未返回译文".into()))
+    } else {
+        Ok(parts.join("\n"))
+    }
+}
+
+/// 微软 Translator V3 文本翻译 API。
+pub struct MicrosoftTranslator {
+    pub api_key: String,
+    pub region: String,
+}
+
+impl Translator for MicrosoftTranslator {
+    fn kind(&self) -> TranslatorKind {
+        TranslatorKind::Microsoft
+    }
+
+    fn name(&self) -> &'static str {
+        "微软翻译"
+    }
+
+    fn is_available(&self) -> bool {
+        !self.api_key.trim().is_empty()
+    }
+
+    fn translate(&self, req: &TranslateRequest) -> Result<String, TranslateError> {
+        if !self.is_available() {
+            return Err(TranslateError::NotConfigured(
+                "请先填写微软翻译 API Key".into(),
+            ));
+        }
+        if req.text.trim().is_empty() {
+            return Ok(String::new());
+        }
+        let target = map_microsoft_lang(resolve_target_lang(&req.target_lang, &req.text));
+        let endpoint = format!(
+            "https://api.cognitive.microsofttranslator.com/translate?api-version=3.0&to={target}"
+        );
+        let body = format!(r#"[{{"Text":"{}"}}]"#, escape_json(&req.text));
+        let mut headers = vec![
+            ("Content-Type", "application/json"),
+            ("Accept", "application/json"),
+            ("Ocp-Apim-Subscription-Key", self.api_key.trim()),
+        ];
+        if !self.region.trim().is_empty() {
+            headers.push(("Ocp-Apim-Subscription-Region", self.region.trim()));
+        }
+        let (status, resp) =
+            winhttp_post_with_headers(&endpoint, &headers, body.as_bytes(), 15_000)
+                .map_err(|e| TranslateError::Failed(e.to_string()))?;
+        if !(200..300).contains(&status) {
+            let detail = extract_error_message(&resp).unwrap_or_else(|| format!("HTTP {status}"));
+            return Err(TranslateError::Failed(format!("微软翻译失败：{detail}")));
+        }
+        parse_microsoft_response(&resp)
+    }
+}
+
+fn map_microsoft_lang(lang: &str) -> &'static str {
+    match lang.trim().to_ascii_lowercase().as_str() {
+        "zh-cn" | "zh" | "zh-hans" => "zh-Hans",
+        "en" => "en",
+        "ja" => "ja",
+        "ko" => "ko",
+        _ => "zh-Hans",
+    }
+}
+
+fn parse_microsoft_response(json: &str) -> Result<String, TranslateError> {
+    let val = MiniJson::new(json)
+        .parse_value()
+        .ok_or_else(|| TranslateError::Failed("解析微软翻译响应失败".into()))?;
+    let items = val
+        .as_array()
+        .ok_or_else(|| TranslateError::Failed("微软翻译响应格式错误".into()))?;
+    let parts: Vec<&str> = items
+        .iter()
+        .filter_map(|item| {
+            item.get("translations")
+                .and_then(JsonVal::as_array)?
+                .first()
+                .and_then(|t| t.get("text"))
+                .and_then(JsonVal::as_str)
+        })
+        .collect();
+    if parts.is_empty() {
+        Err(TranslateError::Failed("微软翻译未返回译文".into()))
+    } else {
+        Ok(parts.join("\n"))
+    }
 }
 
 /// 若配置为 `"auto"`（或空），根据原文中文占比自动选择英/中；否则使用指定目标语言。
@@ -626,6 +990,7 @@ fn url_encode(input: &str) -> String {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
                 out.push(b as char);
             }
+
             _ => {
                 out.push('%');
                 out.push(HEX[(b >> 4) as usize] as char);
@@ -634,6 +999,41 @@ fn url_encode(input: &str) -> String {
         }
     }
     out
+}
+
+fn unix_timestamp() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn utc_datetime(timestamp: u64) -> (String, String) {
+    let days = (timestamp / 86_400) as i64;
+    let seconds = (timestamp % 86_400) as u32;
+    let (year, month, day) = civil_from_days(days);
+    let hour = seconds / 3_600;
+    let minute = (seconds % 3_600) / 60;
+    let second = seconds % 60;
+    (
+        format!("{year:04}{month:02}{day:02}"),
+        format!("{year:04}{month:02}{day:02}T{hour:02}{minute:02}{second:02}Z"),
+    )
+}
+
+fn civil_from_days(days: i64) -> (i64, u32, u32) {
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let day_of_era = z - era * 146_097;
+    let year_of_era =
+        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let mut year = year_of_era + era * 400;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_prime = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * month_prime + 2) / 5 + 1;
+    let month = month_prime + if month_prime < 10 { 3 } else { -9 };
+    year += i64::from(month <= 2);
+    (year, month as u32, day as u32)
 }
 
 const HEX: &[u8; 16] = b"0123456789ABCDEF";
@@ -793,7 +1193,7 @@ mod tests {
     }
 
     #[test]
-    fn parses_deepl_baidu_and_custom_responses() {
+    fn parses_supported_provider_responses() {
         let deepl = r#"{"translations":[{"detected_source_language":"EN","text":"你好，世界"}]}"#;
         assert_eq!(parse_deepl_response(deepl).as_deref(), Some("你好，世界"));
 
@@ -803,33 +1203,21 @@ mod tests {
         let baidu_err = r#"{"error_code":"54003","error_msg":"Invalid Access Limit"}"#;
         assert!(parse_baidu_response(baidu_err).is_err());
 
-        assert_eq!(
-            parse_custom_response(r#"{"translated_text":"こんにちは"}"#).as_deref(),
-            Some("こんにちは")
-        );
-        assert_eq!(
-            parse_custom_response(r#"{"data":{"text":"你好"}}"#).as_deref(),
-            Some("你好")
-        );
-        assert_eq!(
-            parse_custom_response("纯文本译文").as_deref(),
-            Some("纯文本译文")
-        );
+        let tencent = r#"{"Response":{"TargetText":"你好","RequestId":"test"}}"#;
+        assert_eq!(parse_tencent_response(tencent).unwrap(), "你好");
+
+        let youdao = r#"{"errorCode":"0","translation":["你好"]}"#;
+        assert_eq!(parse_youdao_response(youdao).unwrap(), "你好");
+
+        let volcano = r#"{"TranslationList":[{"Translation":"你好"}]}"#;
+        assert_eq!(parse_volcano_response(volcano).unwrap(), "你好");
+
+        let microsoft = r#"[{"translations":[{"text":"你好","to":"zh-Hans"}]}]"#;
+        assert_eq!(parse_microsoft_response(microsoft).unwrap(), "你好");
     }
 
     #[test]
-    fn validates_availability_for_four_providers() {
-        let custom_ok = TranslationConfig {
-            provider: TranslationProviderKind::Custom,
-            endpoint: "https://translate.example/api".into(),
-            ..TranslationConfig::default()
-        };
-        assert_eq!(
-            create_translator(&custom_ok).kind(),
-            TranslatorKind::CustomEndpoint
-        );
-        assert!(create_translator(&custom_ok).is_available());
-
+    fn validates_provider_availability() {
         let deepl_missing = TranslationConfig {
             provider: TranslationProviderKind::DeepL,
             ..TranslationConfig::default()
@@ -842,6 +1230,22 @@ mod tests {
             ..TranslationConfig::default()
         };
         assert!(!create_translator(&baidu_missing).is_available());
+
+        let tencent_ok = TranslationConfig {
+            provider: TranslationProviderKind::Tencent,
+            app_id: "secret-id".into(),
+            secret_key: "secret-key".into(),
+            region: "ap-guangzhou".into(),
+            ..TranslationConfig::default()
+        };
+        assert!(create_translator(&tencent_ok).is_available());
+
+        let microsoft_ok = TranslationConfig {
+            provider: TranslationProviderKind::Microsoft,
+            api_key: "key".into(),
+            ..TranslationConfig::default()
+        };
+        assert!(create_translator(&microsoft_ok).is_available());
     }
 
     #[test]
