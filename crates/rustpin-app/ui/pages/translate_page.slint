@@ -1,6 +1,10 @@
 import { ScrollView } from "std-widgets.slint";
 import { Palette } from "../theme.slint";
-import { ActionButton, SectionCard, SettingRow } from "../components/common.slint";
+import {
+    ActionButton,
+    SectionCard,
+    SettingRow,
+} from "../components/common.slint";
 import { FlatComboBox, FlatLineEdit } from "../components/inputs.slint";
 
 // Tab 3: 翻译（独立于 OCR 识别引擎）
@@ -28,9 +32,10 @@ export component TranslatePage inherits ScrollView {
 
         SectionCard {
             title: "翻译引擎";
+
             SettingRow {
                 title: "首选翻译服务";
-                title-tooltip: "翻译与文字识别完全解耦，可搭配任意 OCR 引擎使用";
+
                 FlatComboBox {
                     width: 260px;
                     model: ["AI 翻译", "DeepL", "百度", "自定义 URL / API Key"];
@@ -38,9 +43,11 @@ export component TranslatePage inherits ScrollView {
                     selected => { root.config-index-changed("translation_provider", root.trans-provider-index); }
                 }
             }
+
             SettingRow {
                 title: "目标语言";
                 divider: false;
+
                 FlatComboBox {
                     width: 260px;
                     model: ["自动（中英互译）", "简体中文", "英语", "日语", "韩语"];
@@ -50,11 +57,13 @@ export component TranslatePage inherits ScrollView {
             }
         }
 
-        if root.trans-provider-index == 0 : SectionCard {
+        if root.trans-provider-index == 0: SectionCard {
             title: "AI 翻译配置";
+
             SettingRow {
                 title: "接口地址 (Endpoint)";
                 title-tooltip: "支持 OpenAI、DeepSeek、通义千问、硅基流动等 OpenAI 兼容接口";
+
                 FlatLineEdit {
                     width: 260px;
                     placeholder-text: "https://api.deepseek.com/v1";
@@ -62,8 +71,10 @@ export component TranslatePage inherits ScrollView {
                     edited(s) => { root.config-string-changed("translation_endpoint", s); }
                 }
             }
+
             SettingRow {
                 title: "模型名称";
+
                 FlatLineEdit {
                     width: 260px;
                     placeholder-text: "deepseek-chat / gpt-4o-mini";
@@ -71,9 +82,11 @@ export component TranslatePage inherits ScrollView {
                     edited(s) => { root.config-string-changed("translation_model", s); }
                 }
             }
+
             SettingRow {
                 title: "API Key";
                 divider: false;
+
                 FlatLineEdit {
                     width: 260px;
                     is-password: true;
@@ -84,11 +97,13 @@ export component TranslatePage inherits ScrollView {
             }
         }
 
-        if root.trans-provider-index == 1 : SectionCard {
+        if root.trans-provider-index == 1: SectionCard {
             title: "DeepL 配置";
+
             SettingRow {
                 title: "API Key";
                 title-tooltip: "密钥以 :fx 结尾时自动使用 Free 接口，否则使用 Pro 接口";
+
                 FlatLineEdit {
                     width: 260px;
                     is-password: true;
@@ -97,10 +112,12 @@ export component TranslatePage inherits ScrollView {
                     edited(s) => { root.config-string-changed("translation_api_key", s); }
                 }
             }
+
             SettingRow {
                 title: "自定义接口地址";
                 title-tooltip: "留空自动区分官方 Free / Pro 域名，亦可填入自建代理地址";
                 divider: false;
+
                 FlatLineEdit {
                     width: 260px;
                     placeholder-text: "留空自动区分 Free / Pro";
@@ -110,10 +127,12 @@ export component TranslatePage inherits ScrollView {
             }
         }
 
-        if root.trans-provider-index == 2 : SectionCard {
+        if root.trans-provider-index == 2: SectionCard {
             title: "百度翻译配置";
+
             SettingRow {
                 title: "App ID";
+
                 FlatLineEdit {
                     width: 260px;
                     placeholder-text: "百度翻译开放平台 APP ID";
@@ -121,9 +140,11 @@ export component TranslatePage inherits ScrollView {
                     edited(s) => { root.config-string-changed("translation_app_id", s); }
                 }
             }
+
             SettingRow {
                 title: "密钥 (Key)";
                 divider: false;
+
                 FlatLineEdit {
                     width: 260px;
                     is-password: true;
@@ -134,11 +155,13 @@ export component TranslatePage inherits ScrollView {
             }
         }
 
-        if root.trans-provider-index == 3 : SectionCard {
+        if root.trans-provider-index == 3: SectionCard {
             title: "自定义接口配置";
+
             SettingRow {
                 title: "接口地址 (URL)";
                 title-tooltip: "发送 POST JSON（text / source_lang / target_lang），兼容常见译文字段响应";
+
                 FlatLineEdit {
                     width: 260px;
                     placeholder-text: "https://translate.example.com/api";
@@ -146,10 +169,12 @@ export component TranslatePage inherits ScrollView {
                     edited(s) => { root.config-string-changed("translation_endpoint", s); }
                 }
             }
+
             SettingRow {
                 title: "API Key";
                 title-tooltip: "可选；填写后以 Authorization: Bearer <key> 请求头发送";
                 divider: false;
+
                 FlatLineEdit {
                     width: 260px;
                     is-password: true;
@@ -162,6 +187,7 @@ export component TranslatePage inherits ScrollView {
 
         SectionCard {
             title: "连接测试";
+
             SettingRow {
                 title: "试译测试";
                 title-tooltip: "发送示例短句验证当前翻译服务与密钥是否可用";
@@ -170,6 +196,7 @@ export component TranslatePage inherits ScrollView {
                     ? (Palette.dark ? Palette.success : #16a34a)
                     : Palette.text-muted;
                 divider: false;
+
                 ActionButton {
                     text: root.trans-test-busy ? "测试中…" : "测试翻译";
                     primary: true;

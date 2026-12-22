@@ -1,6 +1,10 @@
 import { ScrollView } from "std-widgets.slint";
 import { Palette } from "../theme.slint";
-import { ActionButton, SectionCard, SettingRow } from "../components/common.slint";
+import {
+    ActionButton,
+    SectionCard,
+    SettingRow,
+} from "../components/common.slint";
 
 component HotkeyRow inherits SettingRow {
     in property <string> hotkey-value;
@@ -17,6 +21,7 @@ component HotkeyRow inherits SettingRow {
         min-w: 56px;
         clicked => { root.record-toggle-clicked(); }
     }
+
     @children
 }
 
@@ -45,8 +50,7 @@ export component ShortcutsPage inherits FocusScope {
                     event.text,
                     event.modifiers.control,
                     event.modifiers.alt,
-                    event.modifiers.shift
-                );
+                    event.modifiers.shift);
             }
             accept
         } else {
@@ -66,6 +70,7 @@ export component ShortcutsPage inherits FocusScope {
 
             SectionCard {
                 title: "全局快捷键";
+
                 HotkeyRow {
                     title: "开始截图";
                     hotkey-value: root.hotkey-capture;
@@ -78,9 +83,20 @@ export component ShortcutsPage inherits FocusScope {
                             root.focus();
                         }
                     }
-                    ActionButton { text: "F1"; min-w: 48px; clicked => { root.hotkey-preset-clicked("capture:F1"); } }
-                    ActionButton { text: "Ctrl+Shift+A"; min-w: 94px; clicked => { root.hotkey-preset-clicked("capture:Ctrl+Shift+A"); } }
+
+                    ActionButton {
+                        text: "F1";
+                        min-w: 48px;
+                        clicked => { root.hotkey-preset-clicked("capture:F1"); }
+                    }
+
+                    ActionButton {
+                        text: "Ctrl+Shift+A";
+                        min-w: 94px;
+                        clicked => { root.hotkey-preset-clicked("capture:Ctrl+Shift+A"); }
+                    }
                 }
+
                 HotkeyRow {
                     title: "贴图（剪贴板）";
                     hotkey-value: root.hotkey-pin;
@@ -93,9 +109,20 @@ export component ShortcutsPage inherits FocusScope {
                             root.focus();
                         }
                     }
-                    ActionButton { text: "F3"; min-w: 48px; clicked => { root.hotkey-preset-clicked("pin:F3"); } }
-                    ActionButton { text: "Ctrl+Shift+T"; min-w: 94px; clicked => { root.hotkey-preset-clicked("pin:Ctrl+Shift+T"); } }
+
+                    ActionButton {
+                        text: "F3";
+                        min-w: 48px;
+                        clicked => { root.hotkey-preset-clicked("pin:F3"); }
+                    }
+
+                    ActionButton {
+                        text: "Ctrl+Shift+T";
+                        min-w: 94px;
+                        clicked => { root.hotkey-preset-clicked("pin:Ctrl+Shift+T"); }
+                    }
                 }
+
                 HotkeyRow {
                     title: "快速复制上次选区";
                     hotkey-value: root.hotkey-quick-copy;
@@ -108,8 +135,13 @@ export component ShortcutsPage inherits FocusScope {
                             root.focus();
                         }
                     }
-                    if root.hotkey-quick-copy != "" : ActionButton { text: "清空"; min-w: 52px; clicked => { root.clear-hotkey("quick_copy"); } }
+                    if root.hotkey-quick-copy != "": ActionButton {
+                        text: "清空";
+                        min-w: 52px;
+                        clicked => { root.clear-hotkey("quick_copy"); }
+                    }
                 }
+
                 HotkeyRow {
                     title: "延迟截图";
                     hotkey-value: root.hotkey-delayed;
@@ -122,8 +154,13 @@ export component ShortcutsPage inherits FocusScope {
                             root.focus();
                         }
                     }
-                    if root.hotkey-delayed != "" : ActionButton { text: "清空"; min-w: 52px; clicked => { root.clear-hotkey("delayed"); } }
+                    if root.hotkey-delayed != "": ActionButton {
+                        text: "清空";
+                        min-w: 52px;
+                        clicked => { root.clear-hotkey("delayed"); }
+                    }
                 }
+
                 HotkeyRow {
                     title: "显示 / 隐藏所有贴图";
                     hotkey-value: root.hotkey-toggle-pins;
@@ -137,7 +174,11 @@ export component ShortcutsPage inherits FocusScope {
                             root.focus();
                         }
                     }
-                    if root.hotkey-toggle-pins != "" : ActionButton { text: "清空"; min-w: 52px; clicked => { root.clear-hotkey("toggle_pins"); } }
+                    if root.hotkey-toggle-pins != "": ActionButton {
+                        text: "清空";
+                        min-w: 52px;
+                        clicked => { root.clear-hotkey("toggle_pins"); }
+                    }
                 }
             }
 

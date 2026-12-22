@@ -20,7 +20,7 @@ export component FlatComboBox inherits Rectangle {
         ? (ta.has-hover ? Palette.bg-plain-hover : transparent)
         : (ta.has-hover ? Palette.bg-btn-hover : Palette.bg-input);
 
-    if !borderless : Text {
+    if !borderless: Text {
         x: 10px;
         y: 0px;
         width: parent.width - 32px;
@@ -34,7 +34,7 @@ export component FlatComboBox inherits Rectangle {
         overflow: elide;
     }
 
-    if !borderless : Image {
+    if !borderless: Image {
         x: parent.width - 22px;
         y: (parent.height - self.height) / 2;
         width: 14px;
@@ -44,7 +44,7 @@ export component FlatComboBox inherits Rectangle {
         image-fit: contain;
     }
 
-    if borderless : HorizontalLayout {
+    if borderless: HorizontalLayout {
         alignment: center;
         spacing: 3px;
 
@@ -87,7 +87,7 @@ export component FlatComboBox inherits Rectangle {
                 padding: 4px;
                 spacing: 2px;
 
-                for item[idx] in root.model : Rectangle {
+                for item[idx] in root.model: Rectangle {
                     height: 30px;
                     border-radius: 6px;
                     background: idx == root.current-index
@@ -144,7 +144,7 @@ export component FlatLineEdit inherits Rectangle {
         height: parent.height;
         clip: true;
 
-        if root.text == "" && root.placeholder-text != "" : Text {
+        if root.text == "" && root.placeholder-text != "": Text {
             x: 0px;
             y: 0px;
             width: parent.width;
@@ -175,7 +175,7 @@ export component FlatLineEdit inherits Rectangle {
         }
     }
 
-    if root.is-password : Rectangle {
+    if root.is-password: Rectangle {
         x: parent.width - 30px;
         y: 3px;
         width: 26px;
@@ -231,7 +231,7 @@ export component PathPickerField inherits Rectangle {
             horizontal-stretch: 1;
             clip: true;
 
-            if root.text == "" && root.placeholder-text != "" : Text {
+            if root.text == "" && root.placeholder-text != "": Text {
                 x: 10px;
                 y: 0px;
                 width: parent.width - 14px;
@@ -261,11 +261,11 @@ export component PathPickerField inherits Rectangle {
         }
 
         // 内联打开目录按钮（文件夹非空且启用时显示）
-        if root.show-open-btn && root.text != "" : Rectangle {
+        if root.show-open-btn && root.text != "": Rectangle {
             width: 1px;
             background: Palette.border;
         }
-        if root.show-open-btn && root.text != "" : Rectangle {
+        if root.show-open-btn && root.text != "": Rectangle {
             width: 32px;
             background: open-ta.has-hover ? Palette.bg-btn-hover : transparent;
             border-top-right-radius: root.show-browse-btn ? 0px : 6px;
@@ -286,7 +286,7 @@ export component PathPickerField inherits Rectangle {
                 clicked => { root.open-clicked(); }
             }
 
-            if open-ta.has-hover : Rectangle {
+            if open-ta.has-hover: Rectangle {
                 x: parent.width - open-tip.preferred-width - 14px;
                 y: -28px;
                 width: open-tip.preferred-width + 14px;
@@ -306,13 +306,13 @@ export component PathPickerField inherits Rectangle {
         }
 
         // 垂直分隔线
-        if root.show-browse-btn : Rectangle {
+        if root.show-browse-btn: Rectangle {
             width: 1px;
             background: Palette.border;
         }
 
         // 右侧复合浏览按钮（文件夹 / 文件图标）
-        if root.show-browse-btn : Rectangle {
+        if root.show-browse-btn: Rectangle {
             width: 36px;
             background: brw-ta.has-hover ? Palette.bg-plain-hover : Palette.bg-row-subtle;
             border-top-right-radius: 6px;
@@ -335,7 +335,7 @@ export component PathPickerField inherits Rectangle {
                 clicked => { root.browse-clicked(); }
             }
 
-            if brw-ta.has-hover : Rectangle {
+            if brw-ta.has-hover: Rectangle {
                 x: parent.width - brw-tip.preferred-width - 14px;
                 y: -28px;
                 width: brw-tip.preferred-width + 14px;
@@ -374,10 +374,10 @@ export component PathSettingRow inherits VerticalLayout {
 
     @children
 
-    if divider : Rectangle {
+    if divider: Rectangle {
         height: 4px;
     }
-    if divider : Rectangle {
+    if divider: Rectangle {
         height: 1px;
         background: Palette.border.with-alpha(0.65);
     }

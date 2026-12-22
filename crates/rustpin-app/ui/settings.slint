@@ -8,7 +8,9 @@ import { ShortcutsPage } from "pages/shortcuts_page.slint";
 import { AboutPage } from "pages/about_page.slint";
 import { TopBanner } from "components/top_banner.slint";
 
-export { TopBanner }
+export {
+    TopBanner,
+}
 
 // ---------------------------------------------------------------------------
 // 主窗口外壳（侧边栏 + 顶部标题栏 + 各设置分页）
@@ -162,15 +164,18 @@ export component SettingsWindow inherits Window {
                     source: @image-url("../../../assets/icon.png");
                     image-fit: contain;
                 }
+
                 VerticalLayout {
                     alignment: center;
                     spacing: 1px;
+
                     Text {
                         text: "RustPin";
                         font-size: 15px;
                         font-weight: 700;
                         color: Palette.text-primary;
                     }
+
                     Text {
                         text: "配置中心";
                         font-size: 12px;
@@ -186,30 +191,35 @@ export component SettingsWindow inherits Window {
                 active: active-tab == 0;
                 clicked => { active-tab = 0; tab-changed(0); }
             }
+
             NavItem {
                 label: "保存";
                 icon-src: @image-url("../../../assets/icons/download.svg");
                 active: active-tab == 1;
                 clicked => { active-tab = 1; tab-changed(1); }
             }
+
             NavItem {
                 label: "文字识别";
                 icon-src: @image-url("../../../assets/icons/scan-text.svg");
                 active: active-tab == 2;
                 clicked => { active-tab = 2; tab-changed(2); }
             }
+
             NavItem {
                 label: "翻译";
                 icon-src: @image-url("../../../assets/icons/languages.svg");
                 active: active-tab == 3;
                 clicked => { active-tab = 3; tab-changed(3); }
             }
+
             NavItem {
                 label: "快捷键";
                 icon-src: @image-url("../../../assets/icons/keyboard.svg");
                 active: active-tab == 4;
                 clicked => { active-tab = 4; tab-changed(4); }
             }
+
             NavItem {
                 label: "关于";
                 icon-src: @image-url("../../../assets/icons/info.svg");
@@ -218,7 +228,9 @@ export component SettingsWindow inherits Window {
                 clicked => { active-tab = 5; tab-changed(5); }
             }
 
-            Rectangle { vertical-stretch: 1; }
+            Rectangle {
+                vertical-stretch: 1;
+            }
 
             // 恢复默认按钮
             ActionButton {
@@ -231,11 +243,14 @@ export component SettingsWindow inherits Window {
                 clicked => { reset-defaults-clicked(); }
             }
 
-            Rectangle { height: 6px; }
+            Rectangle {
+                height: 6px;
+            }
 
             // 底部居中版本 Tag
             HorizontalLayout {
                 alignment: center;
+
                 Tag {
                     text: root.app-version;
                     bg: Palette.bg-tag;
@@ -271,7 +286,7 @@ export component SettingsWindow inherits Window {
 
         // 关于页右上角装饰底纹：无圆角 clip、无 cache-rendering-hint、无渐变遮罩，
         // 四边羽化已预烘焙至图片中，确保 femtovg 仅绘制单个纹理矩形（缩放零离屏 FBO 开销）。
-        if active-tab == 5 && !Palette.dark : Image {
+        if active-tab == 5 && !Palette.dark: Image {
             x: parent.width - self.width - 10px;
             y: 10px;
             width: 320px;
@@ -280,7 +295,7 @@ export component SettingsWindow inherits Window {
             image-fit: fill;
         }
         // 深色模式使用无裁剪轻量半透明光晕（避免亮色 JPG 底框与离屏 FBO）
-        if active-tab == 5 && Palette.dark : Rectangle {
+        if active-tab == 5 && Palette.dark: Rectangle {
             x: parent.width - 220px;
             y: 18px;
             width: 190px;
@@ -310,7 +325,7 @@ export component SettingsWindow inherits Window {
                 color: Palette.text-primary;
             }
 
-            if notice-text != "" : Tag {
+            if notice-text != "": Tag {
                 x: parent.width - self.width;
                 y: 4px;
                 text: root.notice-text;
@@ -336,7 +351,7 @@ export component SettingsWindow inherits Window {
             width: parent.width - 48px;
             height: parent.height - 90px;
 
-            if active-tab == 0 : SystemPage {
+            if active-tab == 0: SystemPage {
                 width: parent.width;
                 height: parent.height;
                 theme-mode-index <=> root.theme-mode-index;
@@ -347,7 +362,7 @@ export component SettingsWindow inherits Window {
                 config-index-changed(k, idx) => { root.config-index-changed(k, idx); }
             }
 
-            if active-tab == 1 : SavePage {
+            if active-tab == 1: SavePage {
                 width: parent.width;
                 height: parent.height;
                 auto-save <=> root.auto-save;
@@ -361,7 +376,7 @@ export component SettingsWindow inherits Window {
                 open-save-dir => { root.open-save-dir(); }
             }
 
-            if active-tab == 2 : OcrPage {
+            if active-tab == 2: OcrPage {
                 width: parent.width;
                 height: parent.height;
                 ocr-engine-index <=> root.ocr-engine-index;
@@ -392,7 +407,7 @@ export component SettingsWindow inherits Window {
                 test-ai-ocr => { root.test-ai-ocr(); }
             }
 
-            if active-tab == 3 : TranslatePage {
+            if active-tab == 3: TranslatePage {
                 width: parent.width;
                 height: parent.height;
                 trans-provider-index <=> root.trans-provider-index;
@@ -410,7 +425,7 @@ export component SettingsWindow inherits Window {
                 test-translation => { root.test-translation(); }
             }
 
-            if active-tab == 4 : ShortcutsPage {
+            if active-tab == 4: ShortcutsPage {
                 width: parent.width;
                 height: parent.height;
                 hotkey-capture <=> root.hotkey-capture;
@@ -427,7 +442,7 @@ export component SettingsWindow inherits Window {
                 hotkey-preset-clicked(p) => { root.hotkey-preset-clicked(p); }
             }
 
-            if active-tab == 5 : AboutPage {
+            if active-tab == 5: AboutPage {
                 width: parent.width;
                 height: parent.height;
                 app-version <=> root.app-version;
@@ -455,13 +470,22 @@ export component SettingsWindow inherits Window {
     }
 
     // 顶层无交互悬浮提示浮层（不抢占鼠标悬停焦点，绝不闪烁、不被任何控件遮挡）
-    if TooltipHost.visible && TooltipHost.text != "" : Rectangle {
+    if TooltipHost.visible && TooltipHost.text != "": Rectangle {
         property <length> box-w: tip-lbl.preferred-width + 18px;
         property <length> box-h: tip-lbl.preferred-height + 12px;
-        x: max(12px, min(root.width - self.box-w - 12px, TooltipHost.anchor-x - 8px));
-        y: TooltipHost.anchor-y - self.box-h - 6px < 12px
+        property <bool> below:
+            TooltipHost.anchor-y - self.box-h - 6px < 12px;
+        property <length> tip-x:
+            max(12px, min(root.width - self.box-w - 12px, TooltipHost.anchor-x - 8px));
+        property <length> tip-y:
+            self.below
             ? TooltipHost.anchor-y + 22px
             : TooltipHost.anchor-y - self.box-h - 6px;
+        property <length> arrow-x:
+            max(10px, min(self.box-w - 10px,
+                TooltipHost.anchor-x - self.tip-x)) - 5px;
+        x: self.tip-x;
+        y: self.tip-y;
         width: self.box-w;
         height: self.box-h;
         border-radius: 6px;
@@ -475,6 +499,24 @@ export component SettingsWindow inherits Window {
             font-size: 12px;
             color: #ffffff;
             wrap: word-wrap;
+        }
+
+        if !self.below: Path {
+            x: parent.arrow-x;
+            y: parent.box-h - 1px;
+            width: 10px;
+            height: 6px;
+            commands: "M 0 0 L 10 0 L 5 6 Z";
+            fill: Palette.bg-tooltip;
+        }
+
+        if self.below: Path {
+            x: parent.arrow-x;
+            y: -5px;
+            width: 10px;
+            height: 6px;
+            commands: "M 0 6 L 10 6 L 5 0 Z";
+            fill: Palette.bg-tooltip;
         }
     }
 }

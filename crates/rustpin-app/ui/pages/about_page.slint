@@ -28,7 +28,9 @@ export component AboutPage inherits VerticalLayout {
 
     spacing: 0px;
 
-    Rectangle { vertical-stretch: 1; }
+    Rectangle {
+        vertical-stretch: 1;
+    }
 
     // 居中 Hero 区域
     VerticalLayout {
@@ -37,6 +39,7 @@ export component AboutPage inherits VerticalLayout {
 
         HorizontalLayout {
             alignment: center;
+
             Rectangle {
                 width: 84px;
                 height: 84px;
@@ -67,11 +70,13 @@ export component AboutPage inherits VerticalLayout {
         HorizontalLayout {
             alignment: center;
             spacing: 8px;
+
             Tag {
                 text: root.app-version;
                 bg: Palette.bg-tag;
                 fg: Palette.text-secondary;
             }
+
             Tag {
                 text: root.env-badge-text;
                 bg: Palette.bg-tag-blue;
@@ -82,12 +87,15 @@ export component AboutPage inherits VerticalLayout {
             }
         }
 
-        Rectangle { height: 2px; }
+        Rectangle {
+            height: 2px;
+        }
 
         // 3 个居中主操作按钮
         HorizontalLayout {
             alignment: center;
             spacing: 10px;
+
             ActionButton {
                 text: root.update-button-label;
                 has-icon: true;
@@ -98,6 +106,7 @@ export component AboutPage inherits VerticalLayout {
                 btn-h: 34px;
                 clicked => { root.check-update-clicked(); }
             }
+
             ActionButton {
                 text: "反馈问题";
                 has-icon: true;
@@ -106,6 +115,7 @@ export component AboutPage inherits VerticalLayout {
                 btn-h: 34px;
                 clicked => { root.open-external-link("issues"); }
             }
+
             ActionButton {
                 text: "开源仓库";
                 has-icon: true;
@@ -128,12 +138,14 @@ export component AboutPage inherits VerticalLayout {
                 border-radius: 4px;
                 background: root.update-status-color;
             }
+
             Text {
                 text: root.update-status-text;
                 font-size: 12px;
                 color: Palette.text-secondary;
                 vertical-alignment: center;
             }
+
             FlatComboBox {
                 borderless: true;
                 width: 64px;
@@ -142,6 +154,7 @@ export component AboutPage inherits VerticalLayout {
                 current-index <=> root.update-interval-index;
                 selected => { root.config-index-changed("update_interval", root.update-interval-index); }
             }
+
             FlatComboBox {
                 borderless: true;
                 width: 100px;
@@ -153,7 +166,7 @@ export component AboutPage inherits VerticalLayout {
         }
 
         // 下载与安装进度条（仅在下载更新时显示）
-        if root.update-downloading : HorizontalLayout {
+        if root.update-downloading: HorizontalLayout {
             alignment: center;
             spacing: 10px;
 
@@ -183,14 +196,19 @@ export component AboutPage inherits VerticalLayout {
         }
     }
 
-    Rectangle { vertical-stretch: 1; }
+    Rectangle {
+        vertical-stretch: 1;
+    }
 
     // 页脚分隔线
     Rectangle {
         height: 1px;
         background: Palette.border;
     }
-    Rectangle { height: 10px; }
+
+    Rectangle {
+        height: 10px;
+    }
 
     // 页脚第一行：Element Plus text plain 悬浮风格
     HorizontalLayout {
@@ -202,13 +220,25 @@ export component AboutPage inherits VerticalLayout {
             tooltip-text: "从本地 TOML 文件导入配置";
             clicked => { root.import-config(); }
         }
-        Text { text: "·"; color: Palette.text-muted; vertical-alignment: center; }
+
+        Text {
+            text: "·";
+            color: Palette.text-muted;
+            vertical-alignment: center;
+        }
+
         PlainTextButton {
             text: "导出配置";
             tooltip-text: "导出当前配置备份";
             clicked => { root.export-config(); }
         }
-        Text { text: "·"; color: Palette.text-muted; vertical-alignment: center; }
+
+        Text {
+            text: "·";
+            color: Palette.text-muted;
+            vertical-alignment: center;
+        }
+
         PlainTextButton {
             text: "配置目录";
             has-icon: true;
@@ -229,7 +259,13 @@ export component AboutPage inherits VerticalLayout {
             color: Palette.text-muted;
             vertical-alignment: center;
         }
-        Text { text: "·"; color: Palette.text-muted; vertical-alignment: center; }
+
+        Text {
+            text: "·";
+            color: Palette.text-muted;
+            vertical-alignment: center;
+        }
+
         PlainTextButton {
             text: "运行日志";
             has-icon: true;
@@ -237,13 +273,23 @@ export component AboutPage inherits VerticalLayout {
             tooltip-text: "打开日志目录";
             clicked => { root.open-logs-dir(); }
         }
-        Text { text: "·"; color: Palette.text-muted; vertical-alignment: center; }
+
+        Text {
+            text: "·";
+            color: Palette.text-muted;
+            vertical-alignment: center;
+        }
+
         PlainTextButton {
             text: "更新日志";
             tooltip-text: "查看版本发布记录";
             clicked => { root.open-external-link("releases"); }
         }
-        Rectangle { horizontal-stretch: 1; }
+
+        Rectangle {
+            horizontal-stretch: 1;
+        }
+
         PlainTextButton {
             text: "RustPin 问题反馈";
             has-icon: true;

@@ -1,5 +1,9 @@
 import { ScrollView } from "std-widgets.slint";
-import { SectionCard, SettingRow, ToggleSwitch } from "../components/common.slint";
+import {
+    SectionCard,
+    SettingRow,
+    ToggleSwitch,
+} from "../components/common.slint";
 import { FlatComboBox } from "../components/inputs.slint";
 
 // Tab 0: 系统
@@ -20,8 +24,10 @@ export component SystemPage inherits ScrollView {
 
         SectionCard {
             title: "外观与常规";
+
             SettingRow {
                 title: "界面主题";
+
                 FlatComboBox {
                     width: 170px;
                     model: ["跟随系统（推荐）", "浅色", "深色"];
@@ -29,24 +35,30 @@ export component SystemPage inherits ScrollView {
                     selected => { root.config-index-changed("theme_mode", root.theme-mode-index); }
                 }
             }
+
             SettingRow {
                 title: "开机自动启动";
+
                 ToggleSwitch {
                     checked <=> root.auto-start;
                     toggled(v) => { root.config-bool-changed("auto_start", v); }
                 }
             }
+
             SettingRow {
                 title: "启动后托盘通知";
+
                 ToggleSwitch {
                     checked <=> root.notify-on-startup;
                     toggled(v) => { root.config-bool-changed("notify_on_startup", v); }
                 }
             }
+
             SettingRow {
                 title: "截图时显示快捷键引导";
                 title-tooltip: "选区状态下在角落提示常用按键";
                 divider: false;
+
                 ToggleSwitch {
                     checked <=> root.show-shortcut-guide;
                     toggled(v) => { root.config-bool-changed("show_shortcut_guide", v); }
