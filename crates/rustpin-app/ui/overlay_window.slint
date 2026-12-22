@@ -1,0 +1,153 @@
+// ---------------------------------------------------------------------------
+// 全屏截图选择与标注蒙层窗口（每块显示器独立一扇无边框置顶窗口，1:1 物理像素贴合）
+// ---------------------------------------------------------------------------
+export component OverlayWindow inherits Window {
+    title: root.win-title;
+    no-frame: true;
+    always-on-top: true;
+    background: #202020;
+
+    in-out property <string> win-title: "RustPin Overlay";
+    in-out property <image> frame-image;
+    // 0=arrow 1=hand 2=cross 3=sizeall 4=ibeam 5=ns 6=ew 7=nwse 8=nesw
+    in-out property <int> cursor-kind: 2;
+
+    callback pointer-moved(float, float, bool);
+    callback pointer-down(float, float, int, bool); // button: 0=left 1=right 2=middle
+    callback pointer-up(float, float, int, bool);
+    callback pointer-double-clicked(float, float);
+    callback wheel-scrolled(float, float, float, float, bool, bool); // lx, ly, dx, dy, ctrl, shift
+    callback key-pressed-event(string, bool, bool); // text, ctrl, shift
+    callback key-released-event(string, bool, bool); // text, ctrl, shift
+
+    public function focus-input() {
+        focus-scope.focus();
+    }
+
+    focus-scope := FocusScope {
+        width: root.width;
+        height: root.height;
+        key-pressed(event) => {
+            root.key-pressed-event(
+                event.text,
+                event.modifiers.control || event.modifiers.meta,
+                event.modifiers.shift
+            );
+            accept
+        }
+        key-released(event) => {
+            root.key-released-event(
+                event.text,
+                event.modifiers.control || event.modifiers.meta,
+                event.modifiers.shift
+            );
+            accept
+        }
+
+        Image {
+            x: 0px;
+            y: 0px;
+            width: root.width;
+            height: root.height;
+            source: root.frame-image;
+            image-fit: fill;
+        }
+
+        TouchArea {
+            x: 0px;
+            y: 0px;
+            width: root.width;
+            height: root.height;
+            mouse-cursor:
+                root.cursor-kind == 1 ? MouseCursor.pointer :
+                root.cursor-kind == 2 ? MouseCursor.crosshair :
+                root.cursor-kind == 3 ? MouseCursor.move :
+                root.cursor-kind == 4 ? MouseCursor.text :
+                root.cursor-kind == 5 ? MouseCursor.ns-resize :
+                root.cursor-kind == 6 ? MouseCursor.ew-resize :
+                root.cursor-kind == 7 ? MouseCursor.nwse-resize :
+                root.cursor-kind == 8 ? MouseCursor.nesw-resize :
+                MouseCursor.default;
+
+            pointer-event(event) => {
+                if event.kind == PointerEventKind.down {
+                    focus-scope.focus();
+                    if event.button == PointerEventButton.left {
+                        root.pointer-down(
+                            self.mouse-x / 1px,
+                            self.mouse-y / 1px,
+                            0,
+                            event.modifiers.shift
+                        );
+                    } else if event.button == PointerEventButton.right {
+                        root.pointer-down(
+                            self.mouse-x / 1px,
+                            self.mouse-y / 1px,
+                            1,
+                            event.modifiers.shift
+                        );
+                    } else if event.button == PointerEventButton.middle {
+                        root.pointer-down(
+                            self.mouse-x / 1px,
+                            self.mouse-y / 1px,
+                            2,
+                            event.modifiers.shift
+                        );
+                    }
+                } else if event.kind == PointerEventKind.up {
+                    if event.button == PointerEventButton.left {
+                        root.pointer-up(
+                            self.mouse-x / 1px,
+                            self.mouse-y / 1px,
+                            0,
+                            event.modifiers.shift
+                        );
+                    } else if event.button == PointerEventButton.right {
+                        root.pointer-up(
+                            self.mouse-x / 1px,
+                            self.mouse-y / 1px,
+                            1,
+                            event.modifiers.shift
+                        );
+                    } else if event.button == PointerEventButton.middle {
+                        root.pointer-up(
+                            self.mouse-x / 1px,
+                            self.mouse-y / 1px,
+                            2,
+                            event.modifiers.shift
+                        );
+                    }
+                } else if event.kind == PointerEventKind.cancel {
+                    root.pointer-up(
+                        self.mouse-x / 1px,
+                        self.mouse-y / 1px,
+                        0,
+                        event.modifiers.shift
+                    );
+                } else if event.kind == PointerEventKind.move {
+                    root.pointer-moved(
+                        self.mouse-x / 1px,
+                        self.mouse-y / 1px,
+                        event.modifiers.shift
+                    );
+                }
+            }
+
+            double-clicked => {
+                root.pointer-double-clicked(self.mouse-x / 1px, self.mouse-y / 1px);
+            }
+
+            scroll-event(event) => {
+                root.wheel-scrolled(
+                    self.mouse-x / 1px,
+                    self.mouse-y / 1px,
+                    event.delta-x / 1px,
+                    event.delta-y / 1px,
+                    event.modifiers.control || event.modifiers.meta,
+                    event.modifiers.shift
+                );
+                accept
+            }
+        }
+    }
+}

@@ -16,17 +16,12 @@ use windows::Win32::System::Memory::{
 };
 
 use crate::error::PlatformError;
+use crate::traits::ClipboardContent;
 
 const CF_DIB: u32 = 8;
 const CF_UNICODETEXT: u32 = 13;
 const CF_DIBV5: u32 = 17;
 const LCS_SRGB: u32 = 0x7352_4742;
-
-#[derive(Debug, Clone)]
-pub enum ClipboardContent {
-    Image(CapturedFrame),
-    Text(String),
-}
 
 struct ClipboardGuard;
 

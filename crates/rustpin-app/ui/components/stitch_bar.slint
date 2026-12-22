@@ -1,0 +1,271 @@
+import { Palette } from "../theme.slint";
+
+component StitchIconBtn inherits Rectangle {
+    in property <image> icon-src;
+    in property <bool> active: false;
+    in property <bool> spinning: false;
+    in property <bool> primary-tint: false;
+    in property <color> icon-color: Palette.text-primary;
+    callback clicked(float);
+
+    width: 30px;
+    height: 30px;
+    border-radius: 7px;
+    background: root.primary-tint
+        ? (ta.has-hover ? Palette.accent-hover : Palette.accent)
+        : root.active
+        ? Palette.bg-nav-active
+        : (ta.has-hover ? Palette.bg-btn-hover : transparent);
+
+    Image {
+        width: 17px;
+        height: 17px;
+        source: root.icon-src;
+        colorize: root.primary-tint
+            ? #ffffff
+            : root.active ? Palette.text-accent : root.icon-color;
+        transform-rotation: root.spinning ? mod(animation-tick(), 1200ms) / 1200ms * 360deg : 0deg;
+        image-fit: contain;
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked((root.absolute-position.x + root.width / 2) / 1px);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 长截图浮动控制工具栏（无边框、置顶、深浅色自适应）
+// ---------------------------------------------------------------------------
+export component StitchBarWindow inherits Window {
+    title: "RustPin.StitchBar";
+    default-font-family: "Microsoft YaHei UI";
+    default-font-size: 12px;
+    no-frame: true;
+    always-on-top: true;
+    background: transparent;
+    width: 378px;
+    height: 54px;
+
+    in-out property <bool> dark-mode: false;
+    changed dark-mode => { Palette.dark = self.dark-mode; }
+
+    in-out property <string> size-label: "0×0";
+    in-out property <bool> is-horizontal: false;
+    in-out property <bool> auto-scrolling: false;
+    in-out property <bool> popup-open: false;
+
+    callback btn-clicked(string, float);
+    callback drag-started();
+    callback drag-moved(float, float);
+    callback drag-ended();
+    callback escape-pressed();
+
+    property <bool> dragging: false;
+    property <length> press-x: 0px;
+    property <length> press-y: 0px;
+
+    FocusScope {
+        width: root.width;
+        height: root.height;
+        key-pressed(event) => {
+            if event.text == Key.Escape {
+                root.escape-pressed();
+                return accept;
+            }
+            reject
+        }
+
+        Rectangle {
+            x: 6px;
+            y: 5px;
+            width: parent.width - 12px;
+            height: 44px;
+            border-radius: 12px;
+            background: Palette.bg-card;
+            border-width: 1px;
+            border-color: Palette.border;
+            drop-shadow-blur: 10px;
+            drop-shadow-offset-y: 2px;
+            drop-shadow-color: Palette.dark ? #00000066 : #0f172a20;
+
+            HorizontalLayout {
+                padding-left: 6px;
+                padding-right: 8px;
+                spacing: 4px;
+                alignment: start;
+
+                // 左侧 6 点抓手拖拽区
+                Rectangle {
+                    width: 16px;
+                    height: 36px;
+                    y: (parent.height - self.height) / 2;
+
+                    for row in 3: Rectangle {
+                        for col in 2: Rectangle {
+                            x: 3px + col * 6px;
+                            y: 9px + row * 7px;
+                            width: 3px;
+                            height: 3px;
+                            border-radius: 2px;
+                            background: Palette.text-muted.with-alpha(0.55);
+                        }
+                    }
+
+                    TouchArea {
+                        mouse-cursor: move;
+                        pointer-event(event) => {
+                            if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                                root.dragging = true;
+                                root.press-x = self.mouse-x;
+                                root.press-y = self.mouse-y;
+                                root.drag-started();
+                            } else if event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel {
+                                if root.dragging {
+                                    root.dragging = false;
+                                    root.drag-ended();
+                                }
+                            }
+                        }
+                        moved => {
+                            if root.dragging {
+                                root.drag-moved(
+                                    (self.mouse-x - root.press-x) / 1px,
+                                    (self.mouse-y - root.press-y) / 1px
+                                );
+                            }
+                        }
+                    }
+                }
+
+                // 方向与实时尺寸下拉芯片
+                Rectangle {
+                    y: (parent.height - self.height) / 2;
+                    height: 30px;
+                    width: 120px;
+                    border-radius: 7px;
+                    background: root.popup-open
+                        ? Palette.bg-nav-active
+                        : (dir-ta.has-hover ? Palette.bg-btn-hover : transparent);
+                    border-width: root.popup-open ? 1px : 0px;
+                    border-color: root.popup-open ? Palette.accent.with-alpha(0.35) : transparent;
+
+                    HorizontalLayout {
+                        padding-left: 7px;
+                        padding-right: 5px;
+                        spacing: 4px;
+                        alignment: center;
+
+                        Image {
+                            width: 14px;
+                            height: 14px;
+                            y: (parent.height - self.height) / 2;
+                            source: root.is-horizontal
+                                ? @image-url("../../../../assets/icons/move-horizontal.svg")
+                                : @image-url("../../../../assets/icons/move-vertical.svg");
+                            colorize: root.popup-open ? Palette.text-accent : Palette.text-secondary;
+                            image-fit: contain;
+                        }
+
+                        Text {
+                            text: root.size-label;
+                            font-size: 12px;
+                            font-weight: 600;
+                            color: root.popup-open ? Palette.text-accent : Palette.text-primary;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
+                        }
+
+                        Image {
+                            width: 12px;
+                            height: 12px;
+                            y: (parent.height - self.height) / 2;
+                            source: @image-url("../../../../assets/icons/chevron-down.svg");
+                            colorize: root.popup-open ? Palette.text-accent : Palette.text-muted;
+                            image-fit: contain;
+                        }
+                    }
+
+                    dir-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.btn-clicked("direction", (parent.absolute-position.x + parent.width / 2) / 1px);
+                        }
+                    }
+                }
+
+                Rectangle {
+                    width: 1px;
+                    height: 22px;
+                    y: (parent.height - self.height) / 2;
+                    background: Palette.border;
+                }
+
+                StitchIconBtn {
+                    y: (parent.height - self.height) / 2;
+                    icon-src: root.auto-scrolling
+                        ? @image-url("../../../../assets/icons/refresh-cw.svg")
+                        : (root.is-horizontal
+                            ? @image-url("../../../../assets/icons/circle-chevrons-right.svg")
+                            : @image-url("../../../../assets/icons/circle-chevrons-down.svg"));
+                    active: root.auto-scrolling;
+                    spinning: root.auto-scrolling;
+                    clicked(ax) => { root.btn-clicked("auto_scroll", ax); }
+                }
+
+                StitchIconBtn {
+                    y: (parent.height - self.height) / 2;
+                    icon-src: @image-url("../../../../assets/icons/pencil.svg");
+                    clicked(ax) => { root.btn-clicked("annotate", ax); }
+                }
+
+                StitchIconBtn {
+                    y: (parent.height - self.height) / 2;
+                    icon-src: @image-url("../../../../assets/icons/pin.svg");
+                    clicked(ax) => { root.btn-clicked("pin", ax); }
+                }
+
+                StitchIconBtn {
+                    y: (parent.height - self.height) / 2;
+                    icon-src: @image-url("../../../../assets/icons/download.svg");
+                    clicked(ax) => { root.btn-clicked("save", ax); }
+                }
+
+                StitchIconBtn {
+                    y: (parent.height - self.height) / 2;
+                    icon-src: @image-url("../../../../assets/icons/x.svg");
+                    icon-color: Palette.text-secondary;
+                    clicked(ax) => { root.btn-clicked("cancel", ax); }
+                }
+
+                StitchIconBtn {
+                    y: (parent.height - self.height) / 2;
+                    icon-src: @image-url("../../../../assets/icons/check.svg");
+                    primary-tint: true;
+                    clicked(ax) => { root.btn-clicked("copy", ax); }
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 长截图侧边实时缩略图预览窗（无边框、置顶、纯画面缩略图与采集区高亮框）
+// ---------------------------------------------------------------------------
+export component StitchPreviewWindow inherits Window {
+    title: "RustPin.StitchPreview";
+    no-frame: true;
+    always-on-top: true;
+    background: #14161a;
+
+    in-out property <image> preview-image;
+
+    Image {
+        width: parent.width;
+        height: parent.height;
+        source: root.preview-image;
+        image-fit: fill;
+    }
+}

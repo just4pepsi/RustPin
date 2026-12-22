@@ -2165,7 +2165,7 @@ mod tests {
             frame,
             vec![monitor],
             vec![SnapWindow {
-                hwnd: 1,
+                handle: 1,
                 bounds: PhysicalRect::new(200, 200, 600, 400),
                 elements: vec![
                     PhysicalRect::new(200, 200, 180, 400),

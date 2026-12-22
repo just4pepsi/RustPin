@@ -1,0 +1,265 @@
+// ---------------------------------------------------------------------------
+// 独立图像编辑窗口（无边框、圆角边缘缩放、标题栏拖拽、全画布 BGRA 像素缓冲与鼠键交互）
+// ---------------------------------------------------------------------------
+export component ImageEditorWindow inherits Window {
+    title: root.win-title;
+    icon: @image-url("../../../assets/icon.png");
+    no-frame: true;
+    always-on-top: root.topmost;
+    min-width: 720px;
+    min-height: 480px;
+    background: #FFFFFF;
+
+    in-out property <string> win-title: "RustPin 图像编辑";
+    in-out property <bool> topmost: true;
+    in-out property <image> frame-image;
+    // 0=arrow 1=hand 2=cross 3=sizeall 4=ibeam 5=ns 6=ew 7=nwse 8=nesw
+    in-out property <int> cursor-kind: 0;
+
+    callback viewport-resized(float, float);
+    callback pointer-moved(float, float, bool);
+    callback pointer-down(float, float, int, bool); // button: 0=left 1=right 2=middle
+    callback pointer-up(float, float, int);
+    callback pointer-exited();
+    callback pointer-double-clicked(float, float);
+    callback wheel-scrolled(float, float, float, bool);
+    callback key-action(string, bool, bool); // text, ctrl, shift
+    callback edge-drag-delta(int, float, float); // edge mask: 1=L 2=R 4=T 8=B
+
+    changed width => {
+        root.viewport-resized(self.width / 1px, self.height / 1px);
+    }
+    changed height => {
+        root.viewport-resized(self.width / 1px, self.height / 1px);
+    }
+
+    focus-scope := FocusScope {
+        width: root.width;
+        height: root.height;
+        key-pressed(event) => {
+            root.key-action(
+                event.text,
+                event.modifiers.control || event.modifiers.meta,
+                event.modifiers.shift
+            );
+            accept
+        }
+
+        Image {
+            x: 0px;
+            y: 0px;
+            width: root.width;
+            height: root.height;
+            source: root.frame-image;
+            image-fit: fill;
+        }
+
+        TouchArea {
+            x: 0px;
+            y: 0px;
+            width: root.width;
+            height: root.height;
+            mouse-cursor:
+                root.cursor-kind == 1 ? MouseCursor.pointer :
+                root.cursor-kind == 2 ? MouseCursor.crosshair :
+                root.cursor-kind == 3 ? MouseCursor.move :
+                root.cursor-kind == 4 ? MouseCursor.text :
+                root.cursor-kind == 5 ? MouseCursor.ns-resize :
+                root.cursor-kind == 6 ? MouseCursor.ew-resize :
+                root.cursor-kind == 7 ? MouseCursor.nwse-resize :
+                root.cursor-kind == 8 ? MouseCursor.nesw-resize :
+                MouseCursor.default;
+
+            changed has-hover => {
+                if !self.has-hover {
+                    root.pointer-exited();
+                }
+            }
+
+            pointer-event(event) => {
+                if event.kind == PointerEventKind.down {
+                    focus-scope.focus();
+                    if event.button == PointerEventButton.left {
+                        root.pointer-down(
+                            self.mouse-x / 1px,
+                            self.mouse-y / 1px,
+                            0,
+                            event.modifiers.shift
+                        );
+                    } else if event.button == PointerEventButton.right {
+                        root.pointer-down(
+                            self.mouse-x / 1px,
+                            self.mouse-y / 1px,
+                            1,
+                            event.modifiers.shift
+                        );
+                    } else if event.button == PointerEventButton.middle {
+                        root.pointer-down(
+                            self.mouse-x / 1px,
+                            self.mouse-y / 1px,
+                            2,
+                            event.modifiers.shift
+                        );
+                    }
+                } else if event.kind == PointerEventKind.up {
+                    if event.button == PointerEventButton.left {
+                        root.pointer-up(self.mouse-x / 1px, self.mouse-y / 1px, 0);
+                    } else if event.button == PointerEventButton.right {
+                        root.pointer-up(self.mouse-x / 1px, self.mouse-y / 1px, 1);
+                    } else if event.button == PointerEventButton.middle {
+                        root.pointer-up(self.mouse-x / 1px, self.mouse-y / 1px, 2);
+                    }
+                } else if event.kind == PointerEventKind.cancel {
+                    root.pointer-up(self.mouse-x / 1px, self.mouse-y / 1px, 0);
+                } else if event.kind == PointerEventKind.move {
+                    root.pointer-moved(
+                        self.mouse-x / 1px,
+                        self.mouse-y / 1px,
+                        event.modifiers.shift
+                    );
+                }
+            }
+
+            double-clicked => {
+                root.pointer-double-clicked(self.mouse-x / 1px, self.mouse-y / 1px);
+            }
+
+            scroll-event(event) => {
+                root.wheel-scrolled(
+                    self.mouse-x / 1px,
+                    self.mouse-y / 1px,
+                    event.delta-y / 1px,
+                    event.modifiers.shift
+                );
+                accept
+            }
+        }
+
+        // 无边框窗口四边与四角缩放热区（6px，避免遮挡标题栏与画布交互）
+        // 左边
+        edge-l := TouchArea {
+            x: 0px; y: 8px; width: 6px; height: root.height - 16px;
+            mouse-cursor: MouseCursor.ew-resize;
+            property <bool> dragging: false;
+            property <length> px: 0px;
+            property <length> py: 0px;
+            pointer-event(e) => {
+                if e.kind == PointerEventKind.down && e.button == PointerEventButton.left {
+                    self.dragging = true; self.px = self.mouse-x; self.py = self.mouse-y;
+                } else if e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel {
+                    self.dragging = false;
+                }
+            }
+            moved => { if self.dragging { root.edge-drag-delta(1, (self.mouse-x - self.px) / 1px, 0); } }
+        }
+        // 右边
+        edge-r := TouchArea {
+            x: root.width - 6px; y: 8px; width: 6px; height: root.height - 16px;
+            mouse-cursor: MouseCursor.ew-resize;
+            property <bool> dragging: false;
+            property <length> px: 0px;
+            pointer-event(e) => {
+                if e.kind == PointerEventKind.down && e.button == PointerEventButton.left {
+                    self.dragging = true; self.px = self.mouse-x;
+                } else if e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel {
+                    self.dragging = false;
+                }
+            }
+            moved => { if self.dragging { root.edge-drag-delta(2, (self.mouse-x - self.px) / 1px, 0); } }
+        }
+        // 顶边
+        edge-t := TouchArea {
+            x: 8px; y: 0px; width: root.width - 16px; height: 6px;
+            mouse-cursor: MouseCursor.ns-resize;
+            property <bool> dragging: false;
+            property <length> py: 0px;
+            pointer-event(e) => {
+                if e.kind == PointerEventKind.down && e.button == PointerEventButton.left {
+                    self.dragging = true; self.py = self.mouse-y;
+                } else if e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel {
+                    self.dragging = false;
+                }
+            }
+            moved => { if self.dragging { root.edge-drag-delta(4, 0, (self.mouse-y - self.py) / 1px); } }
+        }
+        // 底边
+        edge-b := TouchArea {
+            x: 8px; y: root.height - 6px; width: root.width - 16px; height: 6px;
+            mouse-cursor: MouseCursor.ns-resize;
+            property <bool> dragging: false;
+            property <length> py: 0px;
+            pointer-event(e) => {
+                if e.kind == PointerEventKind.down && e.button == PointerEventButton.left {
+                    self.dragging = true; self.py = self.mouse-y;
+                } else if e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel {
+                    self.dragging = false;
+                }
+            }
+            moved => { if self.dragging { root.edge-drag-delta(8, 0, (self.mouse-y - self.py) / 1px); } }
+        }
+        // 右下角
+        edge-br := TouchArea {
+            x: root.width - 10px; y: root.height - 10px; width: 10px; height: 10px;
+            mouse-cursor: MouseCursor.nwse-resize;
+            property <bool> dragging: false;
+            property <length> px: 0px;
+            property <length> py: 0px;
+            pointer-event(e) => {
+                if e.kind == PointerEventKind.down && e.button == PointerEventButton.left {
+                    self.dragging = true; self.px = self.mouse-x; self.py = self.mouse-y;
+                } else if e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel {
+                    self.dragging = false;
+                }
+            }
+            moved => { if self.dragging { root.edge-drag-delta(10, (self.mouse-x - self.px) / 1px, (self.mouse-y - self.py) / 1px); } }
+        }
+        // 左下角
+        edge-bl := TouchArea {
+            x: 0px; y: root.height - 10px; width: 10px; height: 10px;
+            mouse-cursor: MouseCursor.nesw-resize;
+            property <bool> dragging: false;
+            property <length> px: 0px;
+            property <length> py: 0px;
+            pointer-event(e) => {
+                if e.kind == PointerEventKind.down && e.button == PointerEventButton.left {
+                    self.dragging = true; self.px = self.mouse-x; self.py = self.mouse-y;
+                } else if e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel {
+                    self.dragging = false;
+                }
+            }
+            moved => { if self.dragging { root.edge-drag-delta(9, (self.mouse-x - self.px) / 1px, (self.mouse-y - self.py) / 1px); } }
+        }
+        // 右上角
+        edge-tr := TouchArea {
+            x: root.width - 10px; y: 0px; width: 10px; height: 10px;
+            mouse-cursor: MouseCursor.nesw-resize;
+            property <bool> dragging: false;
+            property <length> px: 0px;
+            property <length> py: 0px;
+            pointer-event(e) => {
+                if e.kind == PointerEventKind.down && e.button == PointerEventButton.left {
+                    self.dragging = true; self.px = self.mouse-x; self.py = self.mouse-y;
+                } else if e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel {
+                    self.dragging = false;
+                }
+            }
+            moved => { if self.dragging { root.edge-drag-delta(6, (self.mouse-x - self.px) / 1px, (self.mouse-y - self.py) / 1px); } }
+        }
+        // 左上角
+        edge-tl := TouchArea {
+            x: 0px; y: 0px; width: 10px; height: 10px;
+            mouse-cursor: MouseCursor.nwse-resize;
+            property <bool> dragging: false;
+            property <length> px: 0px;
+            property <length> py: 0px;
+            pointer-event(e) => {
+                if e.kind == PointerEventKind.down && e.button == PointerEventButton.left {
+                    self.dragging = true; self.px = self.mouse-x; self.py = self.mouse-y;
+                } else if e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel {
+                    self.dragging = false;
+                }
+            }
+            moved => { if self.dragging { root.edge-drag-delta(5, (self.mouse-x - self.px) / 1px, (self.mouse-y - self.py) / 1px); } }
+        }
+    }
+}

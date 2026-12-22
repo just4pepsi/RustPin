@@ -14,10 +14,8 @@ mod overlays;
 mod surface;
 mod toolbar;
 
-pub(crate) use crate::icons::draw_toolbar_icon;
 pub(crate) use overlays::compute_region_pill_local_rect;
 pub(crate) use surface::Surface;
-pub(crate) use toolbar::draw_toolbar_grip;
 
 use rustpin_core::{CapturedFrame, MonitorInfo, PhysicalPoint, PhysicalRect, Rgba};
 
@@ -63,27 +61,7 @@ impl MonitorCache {
         let byte_len = w * h * 4;
 
         let mut veiled_bgra = vec![0u8; byte_len];
-
-        for y in 0..h {
-            let Some(src_row) = snapshot.row_bytes((src_y0 + y) as u32) else {
-                continue;
-            };
-            let src_slice = &src_row[src_x0 * 4..(src_x0 + w) * 4];
-            let dst_range = y * w * 4..(y + 1) * w * 4;
-            for (&[b, g, r, _], d) in src_slice
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .zip(veiled_bgra[dst_range].as_chunks_mut::<4>().0.iter_mut())
-            {
-                *d = [
-                    ((b as u32 * 138) >> 8) as u8,
-                    ((g as u32 * 138) >> 8) as u8,
-                    ((r as u32 * 138) >> 8) as u8,
-                    255,
-                ];
-            }
-        }
+        rustpin_core::darken_bgra_region(snapshot, src_x0, src_y0, w, h, &mut veiled_bgra);
 
         Self {
             veiled_bgra,
@@ -1152,7 +1130,7 @@ mod tests {
             frame,
             vec![monitor.clone()],
             vec![SnapWindow {
-                hwnd: 1,
+                handle: 1,
                 bounds: PhysicalRect::new(120, 80, 900, 620),
                 elements: vec![
                     PhysicalRect::new(140, 100, 320, 400),

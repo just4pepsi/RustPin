@@ -20,6 +20,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::error::PlatformError;
+use crate::traits::{TrayHandle, TrayMenuState, WindowHandle};
+
+use super::to_hwnd;
 
 pub const WM_TRAY_ICON: u32 = WM_USER + 101;
 pub const CMD_CAPTURE: usize = 1001;
@@ -43,8 +46,9 @@ pub struct TrayIcon {
     icon: HICON,
 }
 
-impl TrayIcon {
-    pub fn create(hwnd: HWND, tooltip: &str) -> Result<Self, PlatformError> {
+impl TrayHandle for TrayIcon {
+    fn create(owner: WindowHandle, tooltip: &str) -> Result<Self, PlatformError> {
+        let hwnd = to_hwnd(owner);
         let icon = create_app_icon()?;
         let mut nid = NOTIFYICONDATAW {
             cbSize: size_of::<NOTIFYICONDATAW>() as u32,
@@ -71,7 +75,7 @@ impl TrayIcon {
         Ok(Self { hwnd, id: 1, icon })
     }
 
-    pub fn update_tooltip(&self, tooltip: &str) {
+    fn update_tooltip(&self, tooltip: &str) {
         let mut nid = NOTIFYICONDATAW {
             cbSize: size_of::<NOTIFYICONDATAW>() as u32,
             hWnd: self.hwnd,
@@ -87,7 +91,7 @@ impl TrayIcon {
         }
     }
 
-    pub fn show_notification(&self, title: &str, message: &str) -> bool {
+    fn show_notification(&self, title: &str, message: &str) -> bool {
         let mut nid = NOTIFYICONDATAW {
             cbSize: size_of::<NOTIFYICONDATAW>() as u32,
             hWnd: self.hwnd,
@@ -114,15 +118,14 @@ impl TrayIcon {
         unsafe { Shell_NotifyIconW(NIM_MODIFY, &nid).as_bool() }
     }
 
-    pub fn show_context_menu(
-        hwnd: HWND,
-        capture_hotkey: &str,
-        pin_hotkey: Option<&str>,
-        toggle_pins_hotkey: Option<&str>,
-        pins_hidden: bool,
-        recent_colors: &[String],
-        available_update: Option<&str>,
-    ) {
+    fn show_context_menu(owner: WindowHandle, state: &TrayMenuState<'_>) {
+        let hwnd = to_hwnd(owner);
+        let capture_hotkey = state.capture_hotkey;
+        let pin_hotkey = state.pin_hotkey;
+        let toggle_pins_hotkey = state.toggle_pins_hotkey;
+        let pins_hidden = state.pins_hidden;
+        let recent_colors = state.recent_colors;
+        let available_update = state.available_update;
         unsafe {
             let Ok(menu) = CreatePopupMenu() else {
                 return;

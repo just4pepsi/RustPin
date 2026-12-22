@@ -14,25 +14,21 @@ use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use crate::config::AppConfig;
+use crate::controller_bus::{self, ControllerMsg};
 use rustpin_capture::RecordingCapturer;
 use rustpin_core::{CapturedFrame, PhysicalRect};
 use rustpin_platform::local_datetime_stamp;
 use rustpin_recorder::{AudioSource, GifRecorder, Mp4Recorder, RecordConfig, RecordFormat};
 use tracing::{error, info, warn};
-use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
-use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_USER};
-
-use crate::config::AppConfig;
 
 use super::hud_render::{draw_hud_onto_frame, HudGlyphCache};
 use super::hud_state::InputHudShared;
 
-pub const WM_RECORD_FINISHED: u32 = WM_USER + 206;
-
 /// GIF 没有帧间压缩，采集/编码帧率上限（体积约束）。
 const GIF_MAX_FPS: u32 = 15;
 
-/// 录屏落盘完成后的主线程通知载荷（由 `WM_RECORD_FINISHED` 接收并释放）。
+/// 录屏落盘完成后的主线程通知载荷。
 #[derive(Default)]
 pub struct RecordFinishNotice {
     pub title: String,
@@ -60,7 +56,6 @@ pub(super) struct WorkerParams {
     pub(super) burn_hud: bool,
     pub(super) hud: Arc<InputHudShared>,
     pub(super) glyphs: Arc<HudGlyphCache>,
-    pub(super) controller_hwnd: isize,
 }
 
 enum ActiveEncoder {
@@ -207,7 +202,6 @@ struct EncodeParams {
     burn_hud: bool,
     hud: Arc<InputHudShared>,
     glyphs: Arc<HudGlyphCache>,
-    controller_hwnd: isize,
 }
 
 fn build_encoder(params: &EncodeParams) -> ActiveEncoder {
@@ -324,7 +318,6 @@ fn run_encode_loop(
     finalize_encoder(
         encoder,
         save_on_stop.load(Ordering::Acquire),
-        params.controller_hwnd,
         last_pts as u64,
         dropped.load(Ordering::Relaxed),
         thumbnail,
@@ -366,15 +359,12 @@ fn run_worker_loop(
         Ok(c) => c,
         Err(err) => {
             error!("failed to create recording capturer: {err}");
-            post_notice(
-                params.controller_hwnd,
-                RecordFinishNotice {
-                    title: "录屏初始化失败".into(),
-                    subtitle: format!("{err}"),
-                    saved_path: None,
-                    ..Default::default()
-                },
-            );
+            post_notice(RecordFinishNotice {
+                title: "录屏初始化失败".into(),
+                subtitle: format!("{err}"),
+                saved_path: None,
+                ..Default::default()
+            });
             return;
         }
     };
@@ -399,7 +389,6 @@ fn run_worker_loop(
         burn_hud: params.burn_hud,
         hud: Arc::clone(&params.hud),
         glyphs: Arc::clone(&params.glyphs),
-        controller_hwnd: params.controller_hwnd,
     };
     let dropped_frames = Arc::new(AtomicU32::new(0));
     let encoder_save = Arc::clone(&save_on_stop);
@@ -529,7 +518,6 @@ fn run_worker_loop(
 fn finalize_encoder(
     encoder: ActiveEncoder,
     should_save: bool,
-    controller_hwnd: isize,
     duration_ms: u64,
     dropped: u32,
     thumbnail: Option<(u32, u32, Vec<u8>)>,
@@ -555,31 +543,25 @@ fn finalize_encoder(
                         .map(|n| n.to_string_lossy().into_owned())
                         .unwrap_or_else(|| path.display().to_string());
                     let bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-                    post_notice(
-                        controller_hwnd,
-                        RecordFinishNotice {
-                            title: format!("MP4 录屏已保存{audio_hint}"),
-                            subtitle: format!("共 {frames} 帧 · 点击查看 {file_name}"),
-                            saved_path: Some(path),
-                            duration_ms,
-                            bytes,
-                            frames: frames as u32,
-                            dropped,
-                            thumbnail,
-                        },
-                    );
+                    post_notice(RecordFinishNotice {
+                        title: format!("MP4 录屏已保存{audio_hint}"),
+                        subtitle: format!("共 {frames} 帧 · 点击查看 {file_name}"),
+                        saved_path: Some(path),
+                        duration_ms,
+                        bytes,
+                        frames: frames as u32,
+                        dropped,
+                        thumbnail,
+                    });
                 }
                 Err(err) => {
                     error!("failed to finalize MP4: {err}");
-                    post_notice(
-                        controller_hwnd,
-                        RecordFinishNotice {
-                            title: "MP4 录屏保存失败".into(),
-                            subtitle: format!("{err}"),
-                            saved_path: None,
-                            ..Default::default()
-                        },
-                    );
+                    post_notice(RecordFinishNotice {
+                        title: "MP4 录屏保存失败".into(),
+                        subtitle: format!("{err}"),
+                        saved_path: None,
+                        ..Default::default()
+                    });
                 }
             }
         }
@@ -591,47 +573,30 @@ fn finalize_encoder(
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_else(|| path.display().to_string());
                 let bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-                post_notice(
-                    controller_hwnd,
-                    RecordFinishNotice {
-                        title: "GIF 录屏已保存".into(),
-                        subtitle: format!("共 {frames} 帧 · 点击查看 {file_name}"),
-                        saved_path: Some(path),
-                        duration_ms,
-                        bytes,
-                        frames: frames as u32,
-                        dropped,
-                        thumbnail,
-                    },
-                );
+                post_notice(RecordFinishNotice {
+                    title: "GIF 录屏已保存".into(),
+                    subtitle: format!("共 {frames} 帧 · 点击查看 {file_name}"),
+                    saved_path: Some(path),
+                    duration_ms,
+                    bytes,
+                    frames: frames as u32,
+                    dropped,
+                    thumbnail,
+                });
             }
             Err(err) => {
                 error!("failed to save GIF: {err}");
-                post_notice(
-                    controller_hwnd,
-                    RecordFinishNotice {
-                        title: "GIF 录屏保存失败".into(),
-                        subtitle: format!("{err}"),
-                        saved_path: None,
-                        ..Default::default()
-                    },
-                );
+                post_notice(RecordFinishNotice {
+                    title: "GIF 录屏保存失败".into(),
+                    subtitle: format!("{err}"),
+                    saved_path: None,
+                    ..Default::default()
+                });
             }
         },
     }
 }
 
-fn post_notice(controller_hwnd: isize, notice: RecordFinishNotice) {
-    if controller_hwnd == 0 {
-        return;
-    }
-    let payload = Box::into_raw(Box::new(notice));
-    unsafe {
-        let _ = PostMessageW(
-            HWND(controller_hwnd as *mut _),
-            WM_RECORD_FINISHED,
-            WPARAM(0),
-            LPARAM(payload as isize),
-        );
-    }
+fn post_notice(notice: RecordFinishNotice) {
+    controller_bus::send(ControllerMsg::RecordFinished(Box::new(notice)));
 }

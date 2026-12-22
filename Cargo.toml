@@ -22,11 +22,61 @@ rustpin-capture = { path = "crates/rustpin-capture" }
 rustpin-ocr = { path = "crates/rustpin-ocr" }
 rustpin-stitch = { path = "crates/rustpin-stitch" }
 rustpin-recorder = { path = "crates/rustpin-recorder" }
+parley = "0.12"
 png = "0.18"
+resvg = { version = "0.49", default-features = false }
 rqrr = { version = "0.9", default-features = false }
+swash = { version = "0.2", features = ["scale"] }
 thiserror = "2"
 tracing = { version = "0.1", features = ["release_max_level_warn"] }
+ureq = { version = "3", default-features = false, features = ["native-tls"] }
 windows = "0.58"
+
+# 开发期也对纯像素/截屏/文本排版/SVG/GPU 渲染底层启用优化，保持 F1 毫秒级响应且不拖慢 rustpin-app 增量编译
+[profile.dev.package.rustpin-core]
+opt-level = 3
+
+[profile.dev.package.rustpin-capture]
+opt-level = 3
+
+[profile.dev.package.rustpin-stitch]
+opt-level = 3
+
+[profile.dev.package.rustpin-recorder]
+opt-level = 3
+
+[profile.dev.package.xcap]
+opt-level = 3
+
+[profile.dev.package.image]
+opt-level = 2
+
+[profile.dev.package.png]
+opt-level = 3
+
+[profile.dev.package.parley]
+opt-level = 2
+
+[profile.dev.package.swash]
+opt-level = 2
+
+[profile.dev.package.fontique]
+opt-level = 2
+
+[profile.dev.package.resvg]
+opt-level = 2
+
+[profile.dev.package.tiny-skia]
+opt-level = 2
+
+[profile.dev.package.femtovg]
+opt-level = 2
+
+[profile.dev.package.i-slint-renderer-femtovg]
+opt-level = 2
+
+[profile.dev.package.i-slint-core]
+opt-level = 2
 
 [profile.release]
 opt-level = "z"
@@ -35,7 +85,13 @@ codegen-units = 1
 strip = "symbols"
 panic = "abort"
 
-# 像素编解码与拼接热点保留最高速度优化，其余 UI/控制模块优先压减体积
+# 像素编解码、截屏与拼接热点保留最高速度优化，其余 UI/控制模块优先压减体积
+[profile.release.package.rustpin-core]
+opt-level = 3
+
+[profile.release.package.rustpin-capture]
+opt-level = 3
+
 [profile.release.package.png]
 opt-level = 3
 

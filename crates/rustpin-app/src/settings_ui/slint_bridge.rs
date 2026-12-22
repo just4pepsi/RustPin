@@ -3,12 +3,13 @@
 //! 职责：
 //! - 整个进程生命周期内仅启动 **一个** 常驻 Slint 线程（满足 `i-slint-backend-winit` 只能在同一线程初始化的限制）；
 //! - 关闭窗口时仅 `HideWindow` 隐藏并回收瞬态内存，再次打开时通过 `invoke_from_event_loop` 零延迟唤醒；
-//! - 将 [`AppConfig`] 同步至 `SettingsWindow` 属性，并将变更通过 `PostMessageW` 回传主线程执行 `apply_config`。
+//! - 将 [`AppConfig`] 同步至 `SettingsWindow` 属性，并将变更通过 `controller_bus` 回传主线程执行 `apply_config`。
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::thread;
 
@@ -18,14 +19,15 @@ use rustpin_ocr::{
 };
 use rustpin_platform::{
     parse_hotkey, pick_file_dialog, pick_folder_dialog, save_file_dialog, write_text_to_clipboard,
-    PlatformError,
+    PlatformError, WindowHandle,
 };
 use slint::{Color, ComponentHandle};
 use tracing::{error, info, warn};
-use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
-use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
+#[cfg(target_os = "windows")]
+use windows::Win32::Foundation::HWND;
 
 use crate::config::{apply_auto_start, AppConfig, DataDirSwitchOutcome};
+use crate::controller_bus::{self, ControllerMsg};
 use crate::theme;
 use crate::updater::{
     cached_available_update, check_latest_release, download_and_install,
@@ -33,9 +35,51 @@ use crate::updater::{
     UpdateSource, UpdateSourcePref, CURRENT_VERSION,
 };
 
-use super::{ActiveHotkeys, BannerRequest, WM_SETTINGS_APPLY, WM_UPDATE_STATE_CHANGED};
+use super::{ActiveHotkeys, BannerRequest, ToastAction, ToastRequest, TranslateOpenRequest};
 
 slint::include_modules!();
+
+#[path = "bars_host.rs"]
+mod bars_host;
+#[path = "hollow_frame_host.rs"]
+mod hollow_frame_host;
+#[path = "hud_host.rs"]
+mod hud_host;
+#[path = "image_editor_host.rs"]
+mod image_editor_host;
+#[path = "overlay_host.rs"]
+mod overlay_host;
+#[path = "pin_host.rs"]
+mod pin_host;
+#[path = "translate_host.rs"]
+mod translate_host;
+
+use bars_host::{
+    hide_record_bar_on_slint_thread, hide_stitch_bar_on_slint_thread,
+    show_record_bar_on_slint_thread, show_stitch_bar_on_slint_thread,
+    show_stitch_preview_on_slint_thread,
+};
+use hollow_frame_host::{
+    hide_hollow_frame_on_slint_thread, set_hollow_frame_color_on_slint_thread,
+    show_hollow_frame_on_slint_thread, HollowFrameSlot,
+};
+use hud_host::{
+    hide_hud_overlay_on_slint_thread, show_hud_overlay_on_slint_thread, HudOverlaySlot,
+};
+use image_editor_host::{open_image_editor_on_slint_thread, ImageEditorSlot};
+use overlay_host::{
+    close_overlay_on_slint_thread, open_overlay_on_slint_thread, wake_overlay_on_slint_thread,
+    OverlaySlot,
+};
+use pin_host::{
+    disable_all_pin_click_through_on_slint_thread, refresh_pin_styles_on_slint_thread,
+    replace_pin_frame_on_slint_thread, set_all_pins_hidden_on_slint_thread,
+    spawn_pin_on_slint_thread,
+};
+use translate_host::{
+    bgra_to_slint_image, handle_translate_ocr_done, handle_translate_text_done,
+    open_translate_on_slint_thread, refresh_translate_theme_on_slint_thread,
+};
 
 const REPO_URL: &str = "https://github.com/just4pepsi/RustPin";
 const ISSUES_URL: &str = "https://github.com/just4pepsi/RustPin/issues";
@@ -44,8 +88,9 @@ const FEEDBACK_URL: &str = "https://docs.qq.com/doc/DSmdNaGpNaGxtaHJR";
 
 type SaveCallback = Box<dyn Fn(AppConfig) -> (ActiveHotkeys, Option<String>) + 'static>;
 
-static CONTROLLER_HWND: AtomicIsize = AtomicIsize::new(0);
 static SLINT_STARTED: AtomicBool = AtomicBool::new(false);
+static HISTORY_OPEN: AtomicBool = AtomicBool::new(false);
+static TRANSLATE_ACTIVE_COUNT: AtomicUsize = AtomicUsize::new(0);
 static IS_OPEN: AtomicBool = AtomicBool::new(false);
 static BANNER_VISIBLE: AtomicBool = AtomicBool::new(false);
 static UPDATE_BUSY: AtomicBool = AtomicBool::new(false);
@@ -72,6 +117,45 @@ struct SlintUiCtx {
     banner_timer: slint::Timer,
     banner_delay: Option<(std::time::Instant, std::time::Duration)>,
     banner_hwnd: Option<isize>,
+    countdown: Option<slint::Weak<CountdownOverlay>>,
+    countdown_hwnd: Option<isize>,
+    toast: Option<slint::Weak<ToastCard>>,
+    toast_timer: slint::Timer,
+    toast_action: std::rc::Rc<RefCell<ToastAction>>,
+    toast_dismiss_ms: u32,
+    toast_hwnd: Option<isize>,
+    history_win: Option<slint::Weak<HistoryWindow>>,
+    history_store: std::rc::Rc<RefCell<crate::history::HistoryStore>>,
+    history_selected: std::rc::Rc<RefCell<Option<usize>>>,
+    translate_wins: HashMap<u64, TranslateSlot>,
+    translate_loading_timer: slint::Timer,
+    record_result_win: Option<slint::Weak<RecordResultWindow>>,
+    record_result_path: std::rc::Rc<RefCell<Option<PathBuf>>>,
+    pin_wins: HashMap<u64, PinSlot>,
+    pin_menu_win: Option<slint::Weak<PinMenuWindow>>,
+    pin_menu_target: std::rc::Rc<RefCell<Option<u64>>>,
+    record_bar_win: Option<slint::Weak<RecordBarWindow>>,
+    record_popup_win: Option<slint::Weak<RecordPopupWindow>>,
+    stitch_bar_win: Option<slint::Weak<StitchBarWindow>>,
+    stitch_preview_win: Option<slint::Weak<StitchPreviewWindow>>,
+    image_editor_wins: HashMap<u64, ImageEditorSlot>,
+    overlay_slot: Option<OverlaySlot>,
+    overlay_pool: Vec<OverlayWindow>,
+    hollow_frames: HashMap<u64, HollowFrameSlot>,
+    hud_overlay: Option<HudOverlaySlot>,
+    popup_owner_stitch: bool,
+}
+
+struct PinSlot {
+    win: slint::Weak<PinWindow>,
+    state: std::rc::Rc<RefCell<crate::pin::PinState>>,
+    #[cfg(target_os = "windows")]
+    hwnd: Option<isize>,
+}
+
+struct TranslateSlot {
+    win: slint::Weak<TranslateWindow>,
+    state: std::rc::Rc<RefCell<crate::translate_ui::TranslateState>>,
 }
 
 enum UiCmd {
@@ -82,6 +166,66 @@ enum UiCmd {
     ShowBanner(BannerRequest),
     RefreshBannerDelay,
     HideBanner,
+    ShowCountdown {
+        remaining: u32,
+        center: rustpin_core::PhysicalPoint,
+    },
+    HideCountdown,
+    ShowToast(ToastRequest),
+    HideToast,
+    OpenHistory,
+    RefreshHistory,
+    RefreshHistoryTheme,
+    OpenTranslate(Box<TranslateOpenRequest>),
+    RefreshTranslateTheme,
+    TranslateOcrDone {
+        id: u64,
+        provider: String,
+        result: Result<rustpin_ocr::OcrResult, String>,
+    },
+    TranslateTextDone {
+        id: u64,
+        result: Result<crate::translate_ui::TranslationOutput, String>,
+    },
+    ShowRecordResult(Box<crate::record_result::RecordResult>),
+    SpawnPin {
+        id: u64,
+        frame: rustpin_core::CapturedFrame,
+        prefs: crate::pin::PinPrefs,
+    },
+    ReplacePinFrame {
+        id: u64,
+        frame: rustpin_core::CapturedFrame,
+    },
+    RefreshPinStyles {
+        elevated_card: bool,
+    },
+    DisableAllPinClickThrough,
+    SetAllPinsHidden(bool),
+    ShowRecordBar(Box<crate::record_ui::RecordBarSnapshot>),
+    HideRecordBar,
+    ShowStitchBar(Box<crate::stitch_ui::StitchBarSnapshot>),
+    ShowStitchPreview(Box<crate::stitch_ui::StitchPreviewSnapshot>),
+    OpenImageEditor(rustpin_core::CapturedFrame),
+    OpenOverlay(std::sync::Arc<std::sync::Mutex<crate::overlay::OverlayShared>>),
+    WakeOverlay(u64),
+    CloseOverlay(u64),
+    ShowHollowFrame {
+        id: u64,
+        rect: rustpin_core::PhysicalRect,
+        color: rustpin_core::Rgba,
+    },
+    SetHollowFrameColor {
+        id: u64,
+        color: rustpin_core::Rgba,
+    },
+    HideHollowFrame(u64),
+    ShowHudOverlay {
+        rect: rustpin_core::PhysicalRect,
+        premul_bgra: Vec<u8>,
+    },
+    HideHudOverlay,
+    HideStitchBar,
     RefreshTheme,
     RefreshUpdateBadge,
     SyncUpdatePrefs {
@@ -121,26 +265,12 @@ fn send_ui_cmd(cmd: UiCmd) {
     let _ = slint::invoke_from_event_loop(drain_ui_cmds);
 }
 
-fn post_controller(msg: u32) {
-    let raw = CONTROLLER_HWND.load(Ordering::SeqCst);
-    if raw != 0 {
-        let hwnd = HWND(raw as *mut core::ffi::c_void);
-        unsafe {
-            let _ = PostMessageW(hwnd, msg, WPARAM(0), LPARAM(0));
-        }
-    }
-}
-
-/// 由 Slint 线程提交配置变更，主线程收到 `WM_SETTINGS_APPLY` 后安全调用 `apply_config`。
+/// 由 Slint 线程提交配置变更，主线程收到 `ControllerMsg::SettingsApply` 后安全调用 `apply_config`。
 fn request_save(cfg: AppConfig) {
     if let Ok(mut queue) = pending_saves().lock() {
         queue.push(cfg);
     }
-    post_controller(WM_SETTINGS_APPLY);
-}
-
-pub fn set_controller_hwnd(hwnd: HWND) {
-    CONTROLLER_HWND.store(hwnd.0 as isize, Ordering::SeqCst);
+    controller_bus::send(ControllerMsg::SettingsApply);
 }
 
 pub fn is_open() -> bool {
@@ -258,6 +388,298 @@ pub fn hide_banner() -> bool {
         enqueue_ui_cmd(UiCmd::HideBanner);
     }
     was_visible
+}
+
+pub fn show_countdown(remaining: u32, center: rustpin_core::PhysicalPoint) {
+    let cmd = UiCmd::ShowCountdown { remaining, center };
+    if !SLINT_STARTED.load(Ordering::SeqCst) {
+        if let Ok(mut queue) = pending_ui_cmds().lock() {
+            queue.push(cmd);
+        }
+        if let Err(err) = ensure_slint_thread() {
+            warn!("failed to start Slint countdown thread: {err}");
+        }
+        return;
+    }
+    enqueue_ui_cmd(cmd);
+}
+
+pub fn hide_countdown() {
+    if SLINT_STARTED.load(Ordering::SeqCst) {
+        enqueue_ui_cmd(UiCmd::HideCountdown);
+    }
+}
+
+pub fn show_toast_card(req: ToastRequest) {
+    let cmd = UiCmd::ShowToast(req);
+    if !SLINT_STARTED.load(Ordering::SeqCst) {
+        if let Ok(mut queue) = pending_ui_cmds().lock() {
+            queue.push(cmd);
+        }
+        if let Err(err) = ensure_slint_thread() {
+            warn!("failed to start Slint toast thread: {err}");
+        }
+        return;
+    }
+    enqueue_ui_cmd(cmd);
+}
+
+pub fn hide_toast_card() {
+    if SLINT_STARTED.load(Ordering::SeqCst) {
+        enqueue_ui_cmd(UiCmd::HideToast);
+    }
+}
+
+pub fn open_history_window() -> Result<(), PlatformError> {
+    if !SLINT_STARTED.load(Ordering::SeqCst) {
+        if let Ok(mut queue) = pending_ui_cmds().lock() {
+            queue.push(UiCmd::OpenHistory);
+        }
+        ensure_slint_thread()?;
+        return Ok(());
+    }
+    enqueue_ui_cmd(UiCmd::OpenHistory);
+    Ok(())
+}
+
+pub fn history_is_open() -> bool {
+    HISTORY_OPEN.load(Ordering::SeqCst)
+}
+
+pub fn refresh_history_if_open() {
+    if HISTORY_OPEN.load(Ordering::SeqCst) && SLINT_STARTED.load(Ordering::SeqCst) {
+        enqueue_ui_cmd(UiCmd::RefreshHistory);
+    }
+}
+
+pub fn refresh_history_theme_if_open() {
+    if HISTORY_OPEN.load(Ordering::SeqCst) && SLINT_STARTED.load(Ordering::SeqCst) {
+        enqueue_ui_cmd(UiCmd::RefreshHistoryTheme);
+    }
+}
+
+pub(crate) fn open_translate_window(req: TranslateOpenRequest) -> Result<(), PlatformError> {
+    TRANSLATE_ACTIVE_COUNT.fetch_add(1, Ordering::Relaxed);
+    let cmd = UiCmd::OpenTranslate(Box::new(req));
+    if !SLINT_STARTED.load(Ordering::SeqCst) {
+        if let Ok(mut queue) = pending_ui_cmds().lock() {
+            queue.push(cmd);
+        }
+        if let Err(err) = ensure_slint_thread() {
+            TRANSLATE_ACTIVE_COUNT.fetch_sub(1, Ordering::Relaxed);
+            return Err(err);
+        }
+        return Ok(());
+    }
+    enqueue_ui_cmd(cmd);
+    Ok(())
+}
+
+pub fn refresh_translate_theme_if_open() {
+    if TRANSLATE_ACTIVE_COUNT.load(Ordering::Relaxed) > 0 && SLINT_STARTED.load(Ordering::SeqCst) {
+        enqueue_ui_cmd(UiCmd::RefreshTranslateTheme);
+    }
+}
+
+pub fn translate_active_count() -> usize {
+    TRANSLATE_ACTIVE_COUNT.load(Ordering::Relaxed)
+}
+
+pub fn show_record_result(result: crate::record_result::RecordResult) {
+    let cmd = UiCmd::ShowRecordResult(Box::new(result));
+    if !SLINT_STARTED.load(Ordering::SeqCst) {
+        if let Ok(mut queue) = pending_ui_cmds().lock() {
+            queue.push(cmd);
+        }
+        if let Err(err) = ensure_slint_thread() {
+            warn!("failed to start Slint record result thread: {err}");
+        }
+        return;
+    }
+    enqueue_ui_cmd(cmd);
+}
+
+pub(crate) fn spawn_pin_window(
+    id: u64,
+    frame: rustpin_core::CapturedFrame,
+    prefs: crate::pin::PinPrefs,
+) -> Result<(), PlatformError> {
+    let cmd = UiCmd::SpawnPin { id, frame, prefs };
+    if !SLINT_STARTED.load(Ordering::SeqCst) {
+        if let Ok(mut queue) = pending_ui_cmds().lock() {
+            queue.push(cmd);
+        }
+        return ensure_slint_thread();
+    }
+    enqueue_ui_cmd(cmd);
+    Ok(())
+}
+
+pub(crate) fn replace_pin_frame(id: u64, frame: rustpin_core::CapturedFrame) {
+    if SLINT_STARTED.load(Ordering::SeqCst) {
+        enqueue_ui_cmd(UiCmd::ReplacePinFrame { id, frame });
+    }
+}
+
+pub(crate) fn refresh_pin_styles(elevated_card: bool) {
+    if SLINT_STARTED.load(Ordering::SeqCst) {
+        enqueue_ui_cmd(UiCmd::RefreshPinStyles { elevated_card });
+    }
+}
+
+pub(crate) fn disable_all_pin_click_through() {
+    if SLINT_STARTED.load(Ordering::SeqCst) {
+        enqueue_ui_cmd(UiCmd::DisableAllPinClickThrough);
+    }
+}
+
+pub(crate) fn set_all_pins_hidden(hidden: bool) {
+    if SLINT_STARTED.load(Ordering::SeqCst) {
+        enqueue_ui_cmd(UiCmd::SetAllPinsHidden(hidden));
+    }
+}
+
+pub(crate) fn show_record_bar(snap: crate::record_ui::RecordBarSnapshot) {
+    let cmd = UiCmd::ShowRecordBar(Box::new(snap));
+    if !SLINT_STARTED.load(Ordering::SeqCst) {
+        if let Ok(mut queue) = pending_ui_cmds().lock() {
+            queue.push(cmd);
+        }
+        if let Err(err) = ensure_slint_thread() {
+            warn!("failed to start Slint record bar thread: {err}");
+        }
+        return;
+    }
+    enqueue_ui_cmd(cmd);
+}
+
+pub(crate) fn hide_record_bar() {
+    if SLINT_STARTED.load(Ordering::SeqCst) {
+        enqueue_ui_cmd(UiCmd::HideRecordBar);
+    }
+}
+
+pub(crate) fn show_stitch_bar(snap: crate::stitch_ui::StitchBarSnapshot) {
+    let cmd = UiCmd::ShowStitchBar(Box::new(snap));
+    if !SLINT_STARTED.load(Ordering::SeqCst) {
+        if let Ok(mut queue) = pending_ui_cmds().lock() {
+            queue.push(cmd);
+        }
+        if let Err(err) = ensure_slint_thread() {
+            warn!("failed to start Slint stitch bar thread: {err}");
+        }
+        return;
+    }
+    enqueue_ui_cmd(cmd);
+}
+
+pub(crate) fn hide_stitch_bar() {
+    if SLINT_STARTED.load(Ordering::SeqCst) {
+        enqueue_ui_cmd(UiCmd::HideStitchBar);
+    }
+}
+
+pub(crate) fn show_stitch_preview(snap: crate::stitch_ui::StitchPreviewSnapshot) {
+    if SLINT_STARTED.load(Ordering::SeqCst) {
+        enqueue_ui_cmd(UiCmd::ShowStitchPreview(Box::new(snap)));
+    }
+}
+
+pub(crate) fn open_image_editor(frame: rustpin_core::CapturedFrame) -> Result<(), PlatformError> {
+    let cmd = UiCmd::OpenImageEditor(frame);
+    if !SLINT_STARTED.load(Ordering::SeqCst) {
+        if let Ok(mut queue) = pending_ui_cmds().lock() {
+            queue.push(cmd);
+        }
+        return ensure_slint_thread();
+    }
+    enqueue_ui_cmd(cmd);
+    Ok(())
+}
+
+/// 检查当前线程是否已承载主线程 Slint 上下文且当前未被借用（用于无跳转同步直调）。
+fn can_run_inline_on_slint_thread() -> bool {
+    SLINT_CTX.with(|slot| slot.try_borrow().is_ok_and(|b| b.is_some()))
+}
+
+pub(crate) fn open_overlay(
+    shared: std::sync::Arc<std::sync::Mutex<crate::overlay::OverlayShared>>,
+) -> Result<(), PlatformError> {
+    if can_run_inline_on_slint_thread() {
+        open_overlay_on_slint_thread(shared);
+        return Ok(());
+    }
+    let cmd = UiCmd::OpenOverlay(shared);
+    if !SLINT_STARTED.load(Ordering::SeqCst) {
+        if let Ok(mut queue) = pending_ui_cmds().lock() {
+            queue.push(cmd);
+        }
+        return ensure_slint_thread();
+    }
+    enqueue_ui_cmd(cmd);
+    Ok(())
+}
+
+pub(crate) fn wake_overlay(id: u64) {
+    if SLINT_STARTED.load(Ordering::SeqCst) {
+        enqueue_ui_cmd(UiCmd::WakeOverlay(id));
+    }
+}
+
+pub(crate) fn close_overlay(id: u64) {
+    if can_run_inline_on_slint_thread() {
+        close_overlay_on_slint_thread(id);
+        return;
+    }
+    if SLINT_STARTED.load(Ordering::SeqCst) {
+        enqueue_ui_cmd(UiCmd::CloseOverlay(id));
+    }
+}
+
+pub(crate) fn show_hollow_frame(
+    id: u64,
+    rect: rustpin_core::PhysicalRect,
+    color: rustpin_core::Rgba,
+) {
+    let cmd = UiCmd::ShowHollowFrame { id, rect, color };
+    if !SLINT_STARTED.load(Ordering::SeqCst) {
+        if let Ok(mut queue) = pending_ui_cmds().lock() {
+            queue.push(cmd);
+        }
+        let _ = ensure_slint_thread();
+        return;
+    }
+    enqueue_ui_cmd(cmd);
+}
+
+pub(crate) fn set_hollow_frame_color(id: u64, color: rustpin_core::Rgba) {
+    if SLINT_STARTED.load(Ordering::SeqCst) {
+        enqueue_ui_cmd(UiCmd::SetHollowFrameColor { id, color });
+    }
+}
+
+pub(crate) fn hide_hollow_frame(id: u64) {
+    if SLINT_STARTED.load(Ordering::SeqCst) {
+        enqueue_ui_cmd(UiCmd::HideHollowFrame(id));
+    }
+}
+
+pub(crate) fn show_hud_overlay(rect: rustpin_core::PhysicalRect, premul_bgra: Vec<u8>) {
+    let cmd = UiCmd::ShowHudOverlay { rect, premul_bgra };
+    if !SLINT_STARTED.load(Ordering::SeqCst) {
+        if let Ok(mut queue) = pending_ui_cmds().lock() {
+            queue.push(cmd);
+        }
+        let _ = ensure_slint_thread();
+        return;
+    }
+    enqueue_ui_cmd(cmd);
+}
+
+pub(crate) fn hide_hud_overlay() {
+    if SLINT_STARTED.load(Ordering::SeqCst) {
+        enqueue_ui_cmd(UiCmd::HideHudOverlay);
+    }
 }
 
 pub fn open_window(
@@ -628,8 +1050,17 @@ fn open_folder(path: &PathBuf) {
     let _ = Command::new("xdg-open").arg(path).spawn();
 }
 
-fn run_slint_host() -> Result<(), String> {
+fn init_slint_ctx_on_current_thread() {
     SLINT_CTX.with(|slot| {
+        if slot.borrow().is_some() {
+            return;
+        }
+        // 预先实例化一扇隐藏的 OverlayWindow：一方面立即初始化 Slint/winit 后端与定时器队列，
+        // 另一方面放入复用池供首次截图复用（不调用 show，无任何启动闪屏）。
+        let mut overlay_pool = Vec::new();
+        if let Ok(win) = OverlayWindow::new() {
+            overlay_pool.push(win);
+        }
         *slot.borrow_mut() = Some(SlintUiCtx {
             win: None,
             state: std::rc::Rc::new(RefCell::new(AppConfig::default())),
@@ -638,13 +1069,69 @@ fn run_slint_host() -> Result<(), String> {
             banner_timer: slint::Timer::default(),
             banner_delay: None,
             banner_hwnd: None,
+            countdown: None,
+            countdown_hwnd: None,
+            toast: None,
+            toast_timer: slint::Timer::default(),
+            toast_action: std::rc::Rc::new(RefCell::new(ToastAction::None)),
+            toast_dismiss_ms: 4500,
+            toast_hwnd: None,
+            history_win: None,
+            history_store: std::rc::Rc::new(RefCell::new(
+                crate::history::HistoryStore::open_default(),
+            )),
+            history_selected: std::rc::Rc::new(RefCell::new(None)),
+            translate_wins: HashMap::new(),
+            translate_loading_timer: slint::Timer::default(),
+            record_result_win: None,
+            record_result_path: std::rc::Rc::new(RefCell::new(None)),
+            pin_wins: HashMap::new(),
+            pin_menu_win: None,
+            pin_menu_target: std::rc::Rc::new(RefCell::new(None)),
+            record_bar_win: None,
+            record_popup_win: None,
+            stitch_bar_win: None,
+            stitch_preview_win: None,
+            image_editor_wins: HashMap::new(),
+            overlay_slot: None,
+            overlay_pool,
+            hollow_frames: HashMap::new(),
+            hud_overlay: None,
+            popup_owner_stitch: false,
         });
     });
+}
 
-    // 先消费线程启动前已入队的首条指令（打开设置页或显示顶部提示胶囊）。
+/// 在进程主线程初始化 Slint 上下文与后端（满足 macOS AppKit 主线程要求并消除跨线程延迟）。
+pub fn init_on_main_thread() -> Result<(), PlatformError> {
+    init_slint_ctx_on_current_thread();
+    SLINT_STARTED.store(true, Ordering::SeqCst);
     drain_ui_cmds();
+    Ok(())
+}
 
-    // 保持唯一常驻 Slint 事件循环存活，设置页与顶部提示浮窗均复用此线程。
+/// 在进程主线程运行 Slint 常驻事件循环，直至 `quit_event_loop()` 被调用。
+pub fn run_event_loop() -> Result<(), PlatformError> {
+    let result = slint::run_event_loop_until_quit()
+        .map_err(|e| PlatformError::Native(format!("Slint 事件循环错误: {e}")));
+    SLINT_CTX.with(|slot| {
+        slot.borrow_mut().take();
+    });
+    SLINT_STARTED.store(false, Ordering::SeqCst);
+    IS_OPEN.store(false, Ordering::SeqCst);
+    BANNER_VISIBLE.store(false, Ordering::SeqCst);
+    UPDATE_BUSY.store(false, Ordering::SeqCst);
+    RECORDING_HOTKEY.store(false, Ordering::SeqCst);
+    result
+}
+
+pub fn quit_event_loop() {
+    let _ = slint::quit_event_loop();
+}
+
+fn run_slint_host() -> Result<(), String> {
+    init_slint_ctx_on_current_thread();
+    drain_ui_cmds();
     slint::run_event_loop_until_quit().map_err(|e| format!("Slint 事件循环错误: {e}"))?;
     Ok(())
 }
@@ -980,7 +1467,7 @@ fn ensure_settings_window(
         win.on_browse_data_dir(move || {
             let current = st.borrow().clone();
             if let Some(picked) =
-                pick_folder_dialog(HWND::default(), "选择 RustPin 配置与数据目录", None)
+                pick_folder_dialog(WindowHandle::NONE, "选择 RustPin 配置与数据目录", None)
             {
                 match AppConfig::change_data_dir(&current, Some(&picked)) {
                     Ok(DataDirSwitchOutcome::Unchanged) => {
@@ -1017,7 +1504,7 @@ fn ensure_settings_window(
         win.on_export_config(move || {
             let current = st.borrow().clone();
             if let Some(path) = save_file_dialog(
-                HWND::default(),
+                WindowHandle::NONE,
                 "导出 RustPin 配置",
                 "TOML 配置文件 (*.toml)\0*.toml\0所有文件 (*.*)\0*.*\0\0",
                 "toml",
@@ -1046,7 +1533,7 @@ fn ensure_settings_window(
         let st = state.clone();
         win.on_import_config(move || {
             if let Some(path) = pick_file_dialog(
-                HWND::default(),
+                WindowHandle::NONE,
                 "导入 RustPin 配置",
                 "TOML 配置文件 (*.toml)\0*.toml\0所有文件 (*.*)\0*.*\0\0",
                 None,
@@ -1111,7 +1598,8 @@ fn ensure_settings_window(
         let win_weak = win.as_weak();
         let st = state.clone();
         win.on_browse_save_dir(move || {
-            if let Some(picked) = pick_folder_dialog(HWND::default(), "选择默认截图保存目录", None)
+            if let Some(picked) =
+                pick_folder_dialog(WindowHandle::NONE, "选择默认截图保存目录", None)
             {
                 let mut cfg = st.borrow_mut();
                 cfg.save_dir = picked.to_string_lossy().into_owned();
@@ -1146,9 +1634,9 @@ fn ensure_settings_window(
         let st = state.clone();
         win.on_browse_ocr_path(move |kind| {
             let picked = match kind.as_str() {
-                "dir" => pick_folder_dialog(HWND::default(), "选择本地 OCR 模型目录", None),
+                "dir" => pick_folder_dialog(WindowHandle::NONE, "选择本地 OCR 模型目录", None),
                 _ => pick_file_dialog(
-                    HWND::default(),
+                    WindowHandle::NONE,
                     "选择 OCR 可执行文件",
                     "可执行文件 (*.exe)\0*.exe\0所有文件 (*.*)\0*.*\0\0",
                     None,
@@ -1324,7 +1812,7 @@ fn ensure_settings_window(
             }
             thread::spawn(move || {
                 let res = test_translation(&trans_cfg)
-                    .map(|sample| format!("测试成功：{sample}"))
+                    .map(|translated| format!("你好世界 → {translated}"))
                     .map_err(|e| format!("失败：{e}"));
                 send_ui_cmd(UiCmd::TransTestDone(res));
             });
@@ -1689,6 +2177,725 @@ fn hide_banner_on_slint_thread() {
     });
 }
 
+fn ensure_countdown_window() -> Option<CountdownOverlay> {
+    let existing = SLINT_CTX.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .and_then(|ctx| ctx.countdown.as_ref()?.upgrade())
+    });
+    if let Some(win) = existing {
+        return Some(win);
+    }
+    let win = match CountdownOverlay::new() {
+        Ok(w) => w,
+        Err(err) => {
+            error!("创建 CountdownOverlay 失败: {err}");
+            return None;
+        }
+    };
+    let weak = win.as_weak();
+    SLINT_CTX.with(|slot| {
+        if let Some(ctx) = slot.borrow_mut().as_mut() {
+            ctx.countdown = Some(weak);
+        }
+    });
+    Some(win)
+}
+
+#[cfg(target_os = "windows")]
+fn find_and_style_countdown_hwnd() -> Option<HWND> {
+    use windows::core::w;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        FindWindowW, GetWindowLongPtrW, SetWindowLongPtrW, GWL_EXSTYLE, WS_EX_NOACTIVATE,
+        WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+    };
+    let hwnd = unsafe { FindWindowW(None, w!("RustPin.Countdown")).ok()? };
+    if hwnd.0.is_null() {
+        return None;
+    }
+    unsafe {
+        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        let want = ex
+            | (WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_TRANSPARENT).0 as isize;
+        if want != ex {
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, want);
+        }
+    }
+    Some(hwnd)
+}
+
+fn show_countdown_on_slint_thread(remaining: u32, center: rustpin_core::PhysicalPoint) {
+    let Some(win) = ensure_countdown_window() else {
+        return;
+    };
+    win.set_dark_mode(theme::is_dark());
+    win.set_label(remaining.to_string().into());
+    #[cfg(not(target_os = "windows"))]
+    {
+        let half = 56;
+        win.window().set_position(slint::PhysicalPosition::new(
+            center.x - half,
+            center.y - half,
+        ));
+        let _ = win.show();
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let cached = SLINT_CTX.with(|slot| slot.borrow().as_ref().and_then(|c| c.countdown_hwnd));
+        let hwnd = if let Some(raw) = cached {
+            HWND(raw as *mut _)
+        } else {
+            let _ = win.show();
+            let Some(h) = find_and_style_countdown_hwnd() else {
+                return;
+            };
+            SLINT_CTX.with(|slot| {
+                if let Some(ctx) = slot.borrow_mut().as_mut() {
+                    ctx.countdown_hwnd = Some(h.0 as isize);
+                }
+            });
+            h
+        };
+        let scale = crate::floating_ui::window_scale_factor(hwnd).clamp(1.0, 3.0);
+        let size = (112.0 * scale).round() as i32;
+        let x = center.x - size / 2;
+        let y = center.y - size / 2;
+        unsafe {
+            let _ = windows::Win32::UI::WindowsAndMessaging::SetWindowPos(
+                hwnd,
+                windows::Win32::UI::WindowsAndMessaging::HWND_TOPMOST,
+                x,
+                y,
+                size,
+                size,
+                windows::Win32::UI::WindowsAndMessaging::SWP_NOACTIVATE
+                    | windows::Win32::UI::WindowsAndMessaging::SWP_SHOWWINDOW,
+            );
+        }
+    }
+}
+
+fn hide_countdown_on_slint_thread() {
+    SLINT_CTX.with(|slot| {
+        let borrow = slot.borrow();
+        let Some(ctx) = borrow.as_ref() else {
+            return;
+        };
+        if let Some(win) = ctx.countdown.as_ref().and_then(|w| w.upgrade()) {
+            #[cfg(target_os = "windows")]
+            if let Some(r) = ctx.countdown_hwnd {
+                unsafe {
+                    let _ = windows::Win32::UI::WindowsAndMessaging::ShowWindow(
+                        HWND(r as *mut _),
+                        windows::Win32::UI::WindowsAndMessaging::SW_HIDE,
+                    );
+                }
+                return;
+            }
+            let _ = win.hide();
+        }
+    });
+}
+
+fn ensure_toast_window() -> Option<ToastCard> {
+    let existing = SLINT_CTX.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .and_then(|ctx| ctx.toast.as_ref()?.upgrade())
+    });
+    if let Some(win) = existing {
+        return Some(win);
+    }
+    let win = match ToastCard::new() {
+        Ok(w) => w,
+        Err(err) => {
+            error!("创建 ToastCard 失败: {err}");
+            return None;
+        }
+    };
+    let action_rc = SLINT_CTX.with(|slot| slot.borrow().as_ref().map(|c| c.toast_action.clone()));
+    if let Some(action_rc) = action_rc {
+        win.on_card_clicked(move || {
+            let act = action_rc.borrow().clone();
+            match act {
+                ToastAction::RevealFile(path) => {
+                    let _ = rustpin_platform::reveal_in_file_manager(&path);
+                }
+                ToastAction::OpenUpdateSettings => {
+                    controller_bus::send(ControllerMsg::OpenUpdateSettings);
+                }
+                ToastAction::None => {}
+            }
+            hide_toast_on_slint_thread();
+        });
+    }
+    win.on_dismiss_clicked(hide_toast_on_slint_thread);
+    win.on_hover_changed(|hovered| {
+        if hovered {
+            SLINT_CTX.with(|slot| {
+                if let Some(ctx) = slot.borrow().as_ref() {
+                    ctx.toast_timer.stop();
+                }
+            });
+        } else {
+            restart_toast_timer_on_slint_thread();
+        }
+    });
+    let weak = win.as_weak();
+    SLINT_CTX.with(|slot| {
+        if let Some(ctx) = slot.borrow_mut().as_mut() {
+            ctx.toast = Some(weak);
+        }
+    });
+    Some(win)
+}
+
+#[cfg(target_os = "windows")]
+fn find_and_style_toast_hwnd() -> Option<HWND> {
+    use windows::core::w;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        FindWindowW, GetWindowLongPtrW, SetWindowLongPtrW, GWL_EXSTYLE, WS_EX_NOACTIVATE,
+        WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    };
+    let hwnd = unsafe { FindWindowW(None, w!("RustPin.ToastCard")).ok()? };
+    if hwnd.0.is_null() {
+        return None;
+    }
+    unsafe {
+        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        let want = ex | (WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST).0 as isize;
+        if want != ex {
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, want);
+        }
+    }
+    Some(hwnd)
+}
+
+fn restart_toast_timer_on_slint_thread() {
+    SLINT_CTX.with(|slot| {
+        let borrow = slot.borrow();
+        let Some(ctx) = borrow.as_ref() else {
+            return;
+        };
+        let ms = ctx.toast_dismiss_ms;
+        if ms > 0 {
+            ctx.toast_timer.start(
+                slint::TimerMode::SingleShot,
+                std::time::Duration::from_millis(ms as u64),
+                hide_toast_on_slint_thread,
+            );
+        }
+    });
+}
+
+fn show_toast_on_slint_thread(req: ToastRequest) {
+    let Some(win) = ensure_toast_window() else {
+        return;
+    };
+    let clickable = !matches!(req.action, ToastAction::None);
+    win.set_dark_mode(theme::is_dark());
+    win.set_card_title(req.title.into());
+    win.set_subtitle(req.subtitle.into());
+    win.set_clickable(clickable);
+    SLINT_CTX.with(|slot| {
+        if let Some(ctx) = slot.borrow_mut().as_mut() {
+            *ctx.toast_action.borrow_mut() = req.action;
+            ctx.toast_dismiss_ms = req.dismiss_ms;
+        }
+    });
+
+    #[cfg(target_os = "windows")]
+    {
+        use windows::Win32::Foundation::RECT;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GetSystemMetrics, SetWindowPos, SystemParametersInfoW, HWND_TOPMOST, SM_CXSCREEN,
+            SM_CYSCREEN, SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_SHOWWINDOW,
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+        };
+        let cached = SLINT_CTX.with(|slot| slot.borrow().as_ref().and_then(|c| c.toast_hwnd));
+        let hwnd = if let Some(raw) = cached {
+            HWND(raw as *mut _)
+        } else {
+            let _ = win.show();
+            let Some(h) = find_and_style_toast_hwnd() else {
+                return;
+            };
+            SLINT_CTX.with(|slot| {
+                if let Some(ctx) = slot.borrow_mut().as_mut() {
+                    ctx.toast_hwnd = Some(h.0 as isize);
+                }
+            });
+            h
+        };
+        let scale = crate::floating_ui::window_scale_factor(hwnd).clamp(1.0, 3.0);
+        let pw = (344.0 * scale).round() as i32;
+        let ph = (78.0 * scale).round() as i32;
+        let margin = (18.0 * scale).round() as i32;
+        let mut work = RECT::default();
+        let ok = unsafe {
+            SystemParametersInfoW(
+                SPI_GETWORKAREA,
+                0,
+                Some((&mut work as *mut RECT).cast()),
+                SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+            )
+            .is_ok()
+        };
+        if !ok {
+            work = RECT {
+                left: 0,
+                top: 0,
+                right: unsafe { GetSystemMetrics(SM_CXSCREEN) },
+                bottom: unsafe { GetSystemMetrics(SM_CYSCREEN) },
+            };
+        }
+        let x = (work.right - pw - margin).max(work.left);
+        let y = (work.bottom - ph - margin).max(work.top);
+        unsafe {
+            let _ = SetWindowPos(
+                hwnd,
+                HWND_TOPMOST,
+                x,
+                y,
+                pw,
+                ph,
+                SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            );
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        if let Ok(monitors) = rustpin_platform::enumerate_monitors() {
+            if let Some(m) = monitors
+                .iter()
+                .find(|m| m.is_primary)
+                .or_else(|| monitors.first())
+            {
+                let x = m.bounds.right() - 344 - 18;
+                let y = m.bounds.bottom() - 78 - 18;
+                win.window()
+                    .set_position(slint::PhysicalPosition::new(x, y));
+            }
+        }
+        let _ = win.show();
+    }
+
+    restart_toast_timer_on_slint_thread();
+}
+
+fn frame_to_slint_thumb(
+    frame: &rustpin_core::CapturedFrame,
+    max_w: usize,
+    max_h: usize,
+) -> slint::Image {
+    let sw = frame.width() as usize;
+    let sh = frame.height() as usize;
+    let ratio = (max_w as f32 / sw.max(1) as f32)
+        .min(max_h as f32 / sh.max(1) as f32)
+        .min(1.0);
+    let tw = ((sw as f32 * ratio).round() as usize).max(1);
+    let th = ((sh as f32 * ratio).round() as usize).max(1);
+    let mut rgba = vec![0u8; tw * th * 4];
+    for y in 0..th {
+        let sy = (y * sh / th).min(sh.saturating_sub(1));
+        let src_row = sy * sw * 4;
+        let dst_row = y * tw * 4;
+        for x in 0..tw {
+            let sx = (x * sw / tw).min(sw.saturating_sub(1));
+            let s_off = src_row + sx * 4;
+            let d_off = dst_row + x * 4;
+            rgba[d_off] = frame.bgra[s_off + 2];
+            rgba[d_off + 1] = frame.bgra[s_off + 1];
+            rgba[d_off + 2] = frame.bgra[s_off];
+            rgba[d_off + 3] = frame.bgra[s_off + 3];
+        }
+    }
+    let buf = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(
+        &rgba, tw as u32, th as u32,
+    );
+    slint::Image::from_rgba8(buf)
+}
+
+fn sync_history_ui(
+    win: &HistoryWindow,
+    store: &mut crate::history::HistoryStore,
+    sel: &mut Option<usize>,
+) {
+    store.reload();
+    let entries = store.entries();
+    let model: Vec<HistoryItem> = entries
+        .iter()
+        .map(|entry| {
+            let (thumb, has_thumb) = match crate::history::HistoryStore::load_frame(&entry.path) {
+                Some(frame) => (frame_to_slint_thumb(&frame, 320, 180), true),
+                None => (slint::Image::default(), false),
+            };
+            HistoryItem {
+                id: entry.id.to_string().into(),
+                kind: entry.kind.clone().into(),
+                size_text: format!("{} × {}", entry.width, entry.height).into(),
+                thumb,
+                has_thumb,
+            }
+        })
+        .collect();
+    if entries.is_empty() {
+        *sel = None;
+    } else if sel.is_none_or(|i| i >= entries.len()) {
+        *sel = Some(0);
+    }
+    let sel_idx = sel.map_or(-1, |i| i as i32);
+    win.set_items(slint::ModelRc::new(slint::VecModel::from(model)));
+    win.set_selected_index(sel_idx);
+    win.set_count_text(format!("共 {} 条", entries.len()).into());
+    win.set_selected_info(selected_history_summary(entries, *sel).into());
+}
+
+fn selected_history_summary(
+    entries: &[crate::history::HistoryEntry],
+    sel: Option<usize>,
+) -> String {
+    match sel.and_then(|i| entries.get(i)) {
+        Some(entry) => format!(
+            "已选中：{} · {} × {}",
+            entry.kind, entry.width, entry.height
+        ),
+        None => "未选中记录".into(),
+    }
+}
+
+fn load_history_frame_at(
+    store: &crate::history::HistoryStore,
+    idx: Option<usize>,
+) -> Option<rustpin_core::CapturedFrame> {
+    let entry = store.entries().get(idx?)?;
+    crate::history::HistoryStore::load_frame(&entry.path)
+}
+
+fn open_history_on_slint_thread() {
+    let existing = SLINT_CTX.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .and_then(|ctx| ctx.history_win.as_ref()?.upgrade())
+    });
+    if let Some(win) = existing {
+        SLINT_CTX.with(|slot| {
+            if let Some(ctx) = slot.borrow().as_ref() {
+                let mut store = ctx.history_store.borrow_mut();
+                let mut sel = ctx.history_selected.borrow_mut();
+                sync_history_ui(&win, &mut store, &mut sel);
+                win.set_dark_mode(theme::is_dark());
+                win.set_notice_text("".into());
+            }
+        });
+        let _ = win.show();
+        HISTORY_OPEN.store(true, Ordering::SeqCst);
+        return;
+    }
+
+    let win = match HistoryWindow::new() {
+        Ok(w) => w,
+        Err(err) => {
+            error!("创建 HistoryWindow 失败: {err}");
+            return;
+        }
+    };
+    let (store_rc, sel_rc) = SLINT_CTX.with(|slot| {
+        let borrow = slot.borrow();
+        let ctx = borrow.as_ref().unwrap();
+        (ctx.history_store.clone(), ctx.history_selected.clone())
+    });
+
+    {
+        let weak = win.as_weak();
+        let st = store_rc.clone();
+        let sel = sel_rc.clone();
+        win.on_select_item(move |idx| {
+            let next = (idx >= 0).then_some(idx as usize);
+            *sel.borrow_mut() = next;
+            if let Some(w) = weak.upgrade() {
+                w.set_selected_info(selected_history_summary(st.borrow().entries(), next).into());
+            }
+        });
+    }
+    {
+        let st = store_rc.clone();
+        win.on_pin_item(move |idx| {
+            let target = (idx >= 0).then_some(idx as usize);
+            let Some(frame) = load_history_frame_at(&st.borrow(), target) else {
+                return;
+            };
+            controller_bus::send(ControllerMsg::HistoryPin(frame));
+        });
+    }
+    {
+        let weak = win.as_weak();
+        let st = store_rc.clone();
+        let sel = sel_rc.clone();
+        win.on_copy_selected(move || {
+            let Some(frame) = load_history_frame_at(&st.borrow(), *sel.borrow()) else {
+                return;
+            };
+            match rustpin_platform::write_image_to_clipboard(&frame) {
+                Ok(()) => {
+                    if let Some(w) = weak.upgrade() {
+                        w.set_notice_text("已复制到剪贴板".into());
+                    }
+                }
+                Err(err) => error!("failed to copy history image: {err}"),
+            }
+        });
+    }
+    {
+        let st = store_rc.clone();
+        let sel = sel_rc.clone();
+        win.on_save_selected(move || {
+            let Some(frame) = load_history_frame_at(&st.borrow(), *sel.borrow()) else {
+                return;
+            };
+            if let Err(err) =
+                rustpin_platform::save_png_with_dialog(rustpin_platform::WindowHandle::NONE, &frame)
+            {
+                error!("failed to save history image: {err}");
+            }
+        });
+    }
+    {
+        let weak = win.as_weak();
+        let st = store_rc.clone();
+        let sel = sel_rc.clone();
+        win.on_delete_selected(move || {
+            let id_opt = {
+                let store = st.borrow();
+                let idx = *sel.borrow();
+                idx.and_then(|i| store.entries().get(i).map(|e| e.id))
+            };
+            if let Some(id) = id_opt {
+                let mut store = st.borrow_mut();
+                store.delete(id);
+                let mut s = sel.borrow_mut();
+                if let Some(w) = weak.upgrade() {
+                    sync_history_ui(&w, &mut store, &mut s);
+                    w.set_notice_text("已删除选中记录".into());
+                }
+            }
+        });
+    }
+    {
+        let weak = win.as_weak();
+        let st = store_rc.clone();
+        let sel = sel_rc.clone();
+        win.on_refresh_clicked(move || {
+            if let Some(w) = weak.upgrade() {
+                let mut store = st.borrow_mut();
+                let mut s = sel.borrow_mut();
+                sync_history_ui(&w, &mut store, &mut s);
+                w.set_notice_text("已刷新历史列表".into());
+            }
+        });
+    }
+    {
+        let weak = win.as_weak();
+        let st = store_rc.clone();
+        let sel = sel_rc.clone();
+        win.on_clear_all_clicked(move || {
+            let mut store = st.borrow_mut();
+            store.clear();
+            let mut s = sel.borrow_mut();
+            *s = None;
+            if let Some(w) = weak.upgrade() {
+                sync_history_ui(&w, &mut store, &mut s);
+                w.set_notice_text("已清空历史记录".into());
+            }
+        });
+    }
+    win.window().on_close_requested(|| {
+        HISTORY_OPEN.store(false, Ordering::SeqCst);
+        slint::CloseRequestResponse::HideWindow
+    });
+
+    win.set_dark_mode(theme::is_dark());
+    {
+        let mut store = store_rc.borrow_mut();
+        *store = crate::history::HistoryStore::open_default();
+        let mut sel = sel_rc.borrow_mut();
+        sync_history_ui(&win, &mut store, &mut sel);
+    }
+    let weak = win.as_weak();
+    SLINT_CTX.with(|slot| {
+        if let Some(ctx) = slot.borrow_mut().as_mut() {
+            ctx.history_win = Some(weak);
+        }
+    });
+    HISTORY_OPEN.store(true, Ordering::SeqCst);
+    let _ = win.show();
+}
+
+fn refresh_history_on_slint_thread() {
+    SLINT_CTX.with(|slot| {
+        if let Some(ctx) = slot.borrow().as_ref() {
+            if let Some(win) = ctx.history_win.as_ref().and_then(|w| w.upgrade()) {
+                let mut store = ctx.history_store.borrow_mut();
+                *store = crate::history::HistoryStore::open_default();
+                let mut sel = ctx.history_selected.borrow_mut();
+                sync_history_ui(&win, &mut store, &mut sel);
+                win.set_notice_text("".into());
+            }
+        }
+    });
+}
+
+fn refresh_history_theme_on_slint_thread() {
+    SLINT_CTX.with(|slot| {
+        if let Some(ctx) = slot.borrow().as_ref() {
+            if let Some(win) = ctx.history_win.as_ref().and_then(|w| w.upgrade()) {
+                win.set_dark_mode(theme::is_dark());
+            }
+        }
+    });
+}
+
+fn show_record_result_on_slint_thread(result: crate::record_result::RecordResult) {
+    let existing = SLINT_CTX.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .and_then(|ctx| ctx.record_result_win.as_ref()?.upgrade())
+    });
+
+    let win = if let Some(w) = existing {
+        w
+    } else {
+        let w = match RecordResultWindow::new() {
+            Ok(w) => w,
+            Err(err) => {
+                error!("创建 RecordResultWindow 失败: {err}");
+                return;
+            }
+        };
+        let path_rc = SLINT_CTX.with(|slot| {
+            slot.borrow()
+                .as_ref()
+                .map(|ctx| ctx.record_result_path.clone())
+        });
+        let Some(path_rc) = path_rc else {
+            return;
+        };
+
+        {
+            let p_rc = path_rc.clone();
+            w.on_play_clicked(move || {
+                if let Some(path) = p_rc.borrow().as_ref() {
+                    crate::record_result::play_external(path);
+                }
+            });
+        }
+        {
+            let p_rc = path_rc.clone();
+            w.on_reveal_clicked(move || {
+                if let Some(path) = p_rc.borrow().as_ref() {
+                    crate::record_result::reveal_in_explorer(path);
+                }
+            });
+        }
+        {
+            let weak = w.as_weak();
+            let p_rc = path_rc.clone();
+            w.on_copy_clicked(move || {
+                let path_opt = p_rc.borrow().clone();
+                let Some(path) = path_opt else {
+                    return;
+                };
+                if crate::record_result::copy_file_to_clipboard(&path) {
+                    if let Some(win) = weak.upgrade() {
+                        win.set_thumbnail(slint::Image::default());
+                        win.set_has_thumbnail(false);
+                        let _ = win.hide();
+                    }
+                    crate::memory::reclaim_after_transient_close();
+                    crate::toast::show_pill_toast("已复制到剪贴板".into());
+                } else if let Some(win) = weak.upgrade() {
+                    win.set_meta_text("复制失败，请用「打开文件夹」".into());
+                    win.set_meta_is_error(true);
+                }
+            });
+        }
+        {
+            let weak = w.as_weak();
+            w.on_escape_pressed(move || {
+                if let Some(win) = weak.upgrade() {
+                    win.set_thumbnail(slint::Image::default());
+                    win.set_has_thumbnail(false);
+                    let _ = win.hide();
+                }
+                crate::memory::reclaim_after_transient_close();
+            });
+        }
+        {
+            let weak = w.as_weak();
+            w.window().on_close_requested(move || {
+                if let Some(win) = weak.upgrade() {
+                    win.set_thumbnail(slint::Image::default());
+                    win.set_has_thumbnail(false);
+                }
+                crate::memory::reclaim_after_transient_close();
+                slint::CloseRequestResponse::HideWindow
+            });
+        }
+
+        let weak = w.as_weak();
+        SLINT_CTX.with(|slot| {
+            if let Some(ctx) = slot.borrow_mut().as_mut() {
+                ctx.record_result_win = Some(weak);
+            }
+        });
+        w
+    };
+
+    let meta = crate::record_result::format_meta(&result);
+    SLINT_CTX.with(|slot| {
+        if let Some(ctx) = slot.borrow().as_ref() {
+            *ctx.record_result_path.borrow_mut() = Some(result.path);
+        }
+    });
+    match result.thumbnail {
+        Some((tw, th, bgra)) => {
+            win.set_thumbnail(bgra_to_slint_image(tw, th, &bgra));
+            win.set_has_thumbnail(true);
+        }
+        None => {
+            win.set_thumbnail(slint::Image::default());
+            win.set_has_thumbnail(false);
+        }
+    }
+    win.set_dark_mode(theme::is_dark());
+    win.set_meta_text(meta.into());
+    win.set_meta_is_error(false);
+    let _ = win.show();
+}
+
+fn hide_toast_on_slint_thread() {
+    SLINT_CTX.with(|slot| {
+        let borrow = slot.borrow();
+        let Some(ctx) = borrow.as_ref() else {
+            return;
+        };
+        ctx.toast_timer.stop();
+        if let Some(win) = ctx.toast.as_ref().and_then(|w| w.upgrade()) {
+            #[cfg(target_os = "windows")]
+            if let Some(r) = ctx.toast_hwnd {
+                unsafe {
+                    let _ = windows::Win32::UI::WindowsAndMessaging::ShowWindow(
+                        HWND(r as *mut _),
+                        windows::Win32::UI::WindowsAndMessaging::SW_HIDE,
+                    );
+                }
+                return;
+            }
+            let _ = win.hide();
+        }
+    });
+}
+
 /// 在常驻 Slint UI 线程内即时消费跨线程指令（由 `invoke_from_event_loop` 触发）。
 fn drain_ui_cmds() {
     let batch: Vec<UiCmd> = match pending_ui_cmds().lock() {
@@ -1710,6 +2917,134 @@ fn drain_ui_cmds() {
             }
             UiCmd::HideBanner => {
                 hide_banner_on_slint_thread();
+                continue;
+            }
+            UiCmd::ShowCountdown { remaining, center } => {
+                show_countdown_on_slint_thread(remaining, center);
+                continue;
+            }
+            UiCmd::HideCountdown => {
+                hide_countdown_on_slint_thread();
+                continue;
+            }
+            UiCmd::ShowToast(req) => {
+                show_toast_on_slint_thread(req);
+                continue;
+            }
+            UiCmd::HideToast => {
+                hide_toast_on_slint_thread();
+                continue;
+            }
+            UiCmd::OpenHistory => {
+                open_history_on_slint_thread();
+                continue;
+            }
+            UiCmd::RefreshHistory => {
+                refresh_history_on_slint_thread();
+                continue;
+            }
+            UiCmd::RefreshHistoryTheme => {
+                refresh_history_theme_on_slint_thread();
+                continue;
+            }
+            UiCmd::OpenTranslate(req) => {
+                open_translate_on_slint_thread(*req);
+                continue;
+            }
+            UiCmd::RefreshTranslateTheme => {
+                refresh_translate_theme_on_slint_thread();
+                continue;
+            }
+            UiCmd::TranslateOcrDone {
+                id,
+                provider,
+                result,
+            } => {
+                handle_translate_ocr_done(id, provider, result);
+                continue;
+            }
+            UiCmd::TranslateTextDone { id, result } => {
+                handle_translate_text_done(id, result);
+                continue;
+            }
+            UiCmd::ShowRecordResult(result) => {
+                show_record_result_on_slint_thread(*result);
+                continue;
+            }
+            UiCmd::SpawnPin { id, frame, prefs } => {
+                spawn_pin_on_slint_thread(id, frame, prefs);
+                continue;
+            }
+            UiCmd::ReplacePinFrame { id, frame } => {
+                replace_pin_frame_on_slint_thread(id, frame);
+                continue;
+            }
+            UiCmd::RefreshPinStyles { elevated_card } => {
+                refresh_pin_styles_on_slint_thread(elevated_card);
+                continue;
+            }
+            UiCmd::DisableAllPinClickThrough => {
+                disable_all_pin_click_through_on_slint_thread();
+                continue;
+            }
+            UiCmd::SetAllPinsHidden(hidden) => {
+                set_all_pins_hidden_on_slint_thread(hidden);
+                continue;
+            }
+            UiCmd::ShowRecordBar(snap) => {
+                show_record_bar_on_slint_thread(*snap);
+                continue;
+            }
+            UiCmd::HideRecordBar => {
+                hide_record_bar_on_slint_thread();
+                continue;
+            }
+            UiCmd::ShowStitchBar(snap) => {
+                show_stitch_bar_on_slint_thread(*snap);
+                continue;
+            }
+            UiCmd::ShowStitchPreview(snap) => {
+                show_stitch_preview_on_slint_thread(*snap);
+                continue;
+            }
+            UiCmd::OpenImageEditor(frame) => {
+                open_image_editor_on_slint_thread(frame);
+                continue;
+            }
+            UiCmd::OpenOverlay(shared) => {
+                open_overlay_on_slint_thread(shared);
+                continue;
+            }
+            UiCmd::WakeOverlay(id) => {
+                wake_overlay_on_slint_thread(id);
+                continue;
+            }
+            UiCmd::CloseOverlay(id) => {
+                close_overlay_on_slint_thread(id);
+                continue;
+            }
+            UiCmd::ShowHollowFrame { id, rect, color } => {
+                show_hollow_frame_on_slint_thread(id, rect, color);
+                continue;
+            }
+            UiCmd::SetHollowFrameColor { id, color } => {
+                set_hollow_frame_color_on_slint_thread(id, color);
+                continue;
+            }
+            UiCmd::HideHollowFrame(id) => {
+                hide_hollow_frame_on_slint_thread(id);
+                continue;
+            }
+            UiCmd::ShowHudOverlay { rect, premul_bgra } => {
+                show_hud_overlay_on_slint_thread(rect, premul_bgra);
+                continue;
+            }
+            UiCmd::HideHudOverlay => {
+                hide_hud_overlay_on_slint_thread();
+                continue;
+            }
+            UiCmd::HideStitchBar => {
+                hide_stitch_bar_on_slint_thread();
                 continue;
             }
             UiCmd::Open { cfg, tab } => {
@@ -1759,8 +3094,24 @@ fn dispatch_settings_cmd(cmd: UiCmd) {
             return;
         };
         if let UiCmd::RefreshTheme = &cmd {
+            let dark = theme::is_dark();
             if let Some(b) = ctx.banner.as_ref().and_then(|wk| wk.upgrade()) {
-                b.set_dark_mode(theme::is_dark());
+                b.set_dark_mode(dark);
+            }
+            if let Some(rr) = ctx.record_result_win.as_ref().and_then(|wk| wk.upgrade()) {
+                rr.set_dark_mode(dark);
+            }
+            if let Some(pm) = ctx.pin_menu_win.as_ref().and_then(|wk| wk.upgrade()) {
+                pm.set_dark_mode(dark);
+            }
+            if let Some(rb) = ctx.record_bar_win.as_ref().and_then(|wk| wk.upgrade()) {
+                rb.set_dark_mode(dark);
+            }
+            if let Some(rp) = ctx.record_popup_win.as_ref().and_then(|wk| wk.upgrade()) {
+                rp.set_dark_mode(dark);
+            }
+            if let Some(sb) = ctx.stitch_bar_win.as_ref().and_then(|wk| wk.upgrade()) {
+                sb.set_dark_mode(dark);
             }
         }
         let Some(w) = ctx.win.as_ref().and_then(|wk| wk.upgrade()) else {
@@ -1771,7 +3122,38 @@ fn dispatch_settings_cmd(cmd: UiCmd) {
             UiCmd::Open { .. }
             | UiCmd::ShowBanner(_)
             | UiCmd::RefreshBannerDelay
-            | UiCmd::HideBanner => {}
+            | UiCmd::HideBanner
+            | UiCmd::ShowCountdown { .. }
+            | UiCmd::HideCountdown
+            | UiCmd::ShowToast(_)
+            | UiCmd::HideToast
+            | UiCmd::OpenHistory
+            | UiCmd::RefreshHistory
+            | UiCmd::RefreshHistoryTheme
+            | UiCmd::OpenTranslate(_)
+            | UiCmd::RefreshTranslateTheme
+            | UiCmd::TranslateOcrDone { .. }
+            | UiCmd::TranslateTextDone { .. }
+            | UiCmd::ShowRecordResult(_)
+            | UiCmd::SpawnPin { .. }
+            | UiCmd::ReplacePinFrame { .. }
+            | UiCmd::RefreshPinStyles { .. }
+            | UiCmd::DisableAllPinClickThrough
+            | UiCmd::SetAllPinsHidden(_)
+            | UiCmd::ShowRecordBar(_)
+            | UiCmd::HideRecordBar
+            | UiCmd::ShowStitchBar(_)
+            | UiCmd::ShowStitchPreview(_)
+            | UiCmd::OpenImageEditor(_)
+            | UiCmd::OpenOverlay(_)
+            | UiCmd::WakeOverlay(_)
+            | UiCmd::CloseOverlay(_)
+            | UiCmd::ShowHollowFrame { .. }
+            | UiCmd::SetHollowFrameColor { .. }
+            | UiCmd::HideHollowFrame(_)
+            | UiCmd::ShowHudOverlay { .. }
+            | UiCmd::HideHudOverlay
+            | UiCmd::HideStitchBar => {}
             UiCmd::RefreshTheme => {
                 let dark = config_prefers_dark(&st_timer.borrow());
                 w.set_dark_mode(dark);
@@ -1835,7 +3217,7 @@ fn dispatch_settings_cmd(cmd: UiCmd) {
                         w.set_update_status_color(Color::from_rgb_u8(0xF5, 0x9E, 0x0B));
                     }
                 }
-                post_controller(WM_UPDATE_STATE_CHANGED);
+                controller_bus::send(ControllerMsg::UpdateStateChanged);
             }
             UiCmd::UpdateDownloadProgress(p) => {
                 if let Some(total) = p.total {

@@ -1,0 +1,398 @@
+import { Palette } from "../theme.slint";
+
+component BarChipBtn inherits Rectangle {
+    in property <string> label;
+    in property <bool> active: false;
+    in property <bool> enabled-btn: true;
+    callback clicked(float);
+
+    height: 30px;
+    width: max(54px, lbl.preferred-width + 26px);
+    border-radius: 7px;
+    background: !root.enabled-btn
+        ? transparent
+        : root.active
+        ? Palette.bg-nav-active
+        : (ta.has-hover ? Palette.bg-btn-hover : transparent);
+    border-width: root.active ? 1px : 0px;
+    border-color: root.active ? Palette.accent.with-alpha(0.35) : transparent;
+
+    HorizontalLayout {
+        padding-left: 7px;
+        padding-right: 5px;
+        spacing: 2px;
+        alignment: center;
+
+        lbl := Text {
+            text: root.label;
+            font-size: 12px;
+            font-weight: 600;
+            color: !root.enabled-btn
+                ? Palette.text-muted.with-alpha(0.55)
+                : root.active ? Palette.text-accent : Palette.text-primary;
+            vertical-alignment: center;
+        }
+
+        Image {
+            width: 12px;
+            height: 12px;
+            y: (parent.height - self.height) / 2;
+            source: @image-url("../../../../assets/icons/chevron-down.svg");
+            colorize: !root.enabled-btn
+                ? Palette.text-muted.with-alpha(0.45)
+                : root.active ? Palette.text-accent : Palette.text-muted;
+            image-fit: contain;
+        }
+    }
+
+    ta := TouchArea {
+        enabled: root.enabled-btn;
+        mouse-cursor: root.enabled-btn ? pointer : default;
+        clicked => {
+            root.clicked((root.absolute-position.x + root.width / 2) / 1px);
+        }
+    }
+}
+
+component BarIconBtn inherits Rectangle {
+    in property <image> icon-src;
+    in property <bool> active: false;
+    in property <bool> danger: false;
+    in property <bool> enabled-btn: true;
+    in property <color> icon-color: Palette.text-primary;
+    callback clicked(float);
+
+    width: 30px;
+    height: 30px;
+    border-radius: 7px;
+    background: !root.enabled-btn
+        ? transparent
+        : root.active
+        ? Palette.bg-nav-active
+        : root.danger && ta.has-hover
+        ? Palette.danger.with-alpha(0.14)
+        : (ta.has-hover ? Palette.bg-btn-hover : transparent);
+
+    Image {
+        width: 17px;
+        height: 17px;
+        source: root.icon-src;
+        colorize: !root.enabled-btn
+            ? Palette.text-muted.with-alpha(0.45)
+            : root.active ? Palette.text-accent
+            : root.danger ? Palette.danger
+            : root.icon-color;
+        image-fit: contain;
+    }
+
+    ta := TouchArea {
+        enabled: root.enabled-btn;
+        mouse-cursor: root.enabled-btn ? pointer : default;
+        clicked => {
+            root.clicked((root.absolute-position.x + root.width / 2) / 1px);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 区域录屏浮动控制工具栏（无边框、置顶、深浅色自适应）
+// ---------------------------------------------------------------------------
+export component RecordBarWindow inherits Window {
+    title: "RustPin.RecordBar";
+    default-font-family: "Microsoft YaHei UI";
+    default-font-size: 12px;
+    no-frame: true;
+    always-on-top: true;
+    background: transparent;
+    width: self.card-w + 12px;
+    height: 54px;
+
+    in-out property <bool> dark-mode: false;
+    changed dark-mode => { Palette.dark = self.dark-mode; }
+
+    // 0: Idle, 1: Countdown, 2: Recording, 3: Paused
+    in-out property <int> phase: 0;
+    in-out property <string> delay-label: "-3s";
+    in-out property <string> format-label: "MP4";
+    in-out property <string> fps-label: "30FPS";
+    in-out property <bool> audio-enabled: true;
+    in-out property <bool> audio-is-gif: false;
+    in-out property <bool> show-input-hud: true;
+    in-out property <string> timer-text: "00:00";
+    in-out property <int> active-popup: -1; // 0: delay, 1: format, 2: fps, 3: audio
+
+    callback btn-clicked(string, float);
+    callback drag-started();
+    callback drag-moved(float, float);
+    callback escape-pressed();
+
+    property <bool> dragging: false;
+    property <length> press-x: 0px;
+    property <length> press-y: 0px;
+    property <length> card-w: root.phase == 0 ? 378px : (root.phase == 1 ? 392px : 444px);
+
+    FocusScope {
+        width: root.width;
+        height: root.height;
+        key-pressed(event) => {
+            if event.text == Key.Escape {
+                root.escape-pressed();
+                return accept;
+            }
+            reject
+        }
+
+        Rectangle {
+            x: 6px;
+            y: 5px;
+            width: root.card-w;
+            height: 44px;
+            border-radius: 12px;
+            background: Palette.bg-card;
+            border-width: 1px;
+            border-color: Palette.border;
+            drop-shadow-blur: 10px;
+            drop-shadow-offset-y: 2px;
+            drop-shadow-color: Palette.dark ? #00000066 : #0f172a20;
+
+            HorizontalLayout {
+                padding-left: 6px;
+                padding-right: 8px;
+                spacing: 4px;
+                alignment: start;
+
+                // 左侧 6 点抓手拖拽区
+                Rectangle {
+                    width: 16px;
+                    height: 36px;
+                    y: (parent.height - self.height) / 2;
+
+                    for row in 3: Rectangle {
+                        for col in 2: Rectangle {
+                            x: 3px + col * 6px;
+                            y: 9px + row * 7px;
+                            width: 3px;
+                            height: 3px;
+                            border-radius: 2px;
+                            background: Palette.text-muted.with-alpha(0.55);
+                        }
+                    }
+
+                    TouchArea {
+                        mouse-cursor: move;
+                        pointer-event(event) => {
+                            if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                                root.dragging = true;
+                                root.press-x = self.mouse-x;
+                                root.press-y = self.mouse-y;
+                                root.drag-started();
+                            } else if event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel {
+                                root.dragging = false;
+                            }
+                        }
+                        moved => {
+                            if root.dragging {
+                                root.drag-moved(
+                                    (self.mouse-x - root.press-x) / 1px,
+                                    (self.mouse-y - root.press-y) / 1px
+                                );
+                            }
+                        }
+                    }
+                }
+
+                BarChipBtn {
+                    y: (parent.height - self.height) / 2;
+                    label: root.delay-label;
+                    active: root.active-popup == 0;
+                    enabled-btn: root.phase == 0;
+                    clicked(ax) => { root.btn-clicked("delay", ax); }
+                }
+
+                BarChipBtn {
+                    y: (parent.height - self.height) / 2;
+                    label: root.format-label;
+                    active: root.active-popup == 1;
+                    enabled-btn: root.phase == 0;
+                    clicked(ax) => { root.btn-clicked("format", ax); }
+                }
+
+                BarChipBtn {
+                    y: (parent.height - self.height) / 2;
+                    label: root.fps-label;
+                    active: root.active-popup == 2;
+                    enabled-btn: root.phase == 0;
+                    clicked(ax) => { root.btn-clicked("fps", ax); }
+                }
+
+                BarIconBtn {
+                    y: (parent.height - self.height) / 2;
+                    icon-src: (root.audio-enabled && !root.audio-is-gif)
+                        ? @image-url("../../../../assets/icons/volume-2.svg")
+                        : @image-url("../../../../assets/icons/volume-x.svg");
+                    active: root.active-popup == 3;
+                    enabled-btn: root.phase == 0 && !root.audio-is-gif;
+                    clicked(ax) => { root.btn-clicked("audio", ax); }
+                }
+
+                BarIconBtn {
+                    y: (parent.height - self.height) / 2;
+                    icon-src: @image-url("../../../../assets/icons/keyboard.svg");
+                    active: root.show-input-hud;
+                    clicked(ax) => { root.btn-clicked("hud", ax); }
+                }
+
+                Rectangle {
+                    width: 1px;
+                    height: 22px;
+                    y: (parent.height - self.height) / 2;
+                    background: Palette.border;
+                }
+
+                if root.phase != 0: Rectangle {
+                    y: (parent.height - self.height) / 2;
+                    height: 24px;
+                    width: max(46px, timer-lbl.preferred-width + 14px);
+                    border-radius: 12px;
+                    background: root.phase == 2
+                        ? Palette.danger.with-alpha(0.14)
+                        : Palette.bg-tag-blue;
+
+                    timer-lbl := Text {
+                        text: root.timer-text;
+                        font-size: 12px;
+                        font-weight: 700;
+                        color: root.phase == 2 ? Palette.danger : Palette.accent;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+
+                if root.phase == 2 || root.phase == 3: BarIconBtn {
+                    y: (parent.height - self.height) / 2;
+                    icon-src: root.phase == 2
+                        ? @image-url("../../../../assets/icons/square-pause.svg")
+                        : @image-url("../../../../assets/icons/square-play.svg");
+                    clicked(ax) => { root.btn-clicked("pause", ax); }
+                }
+
+                BarIconBtn {
+                    y: (parent.height - self.height) / 2;
+                    icon-src: root.phase == 0
+                        ? @image-url("../../../../assets/icons/circle-dot.svg")
+                        : @image-url("../../../../assets/icons/circle-stop.svg");
+                    danger: true;
+                    clicked(ax) => { root.btn-clicked("record", ax); }
+                }
+
+                BarIconBtn {
+                    y: (parent.height - self.height) / 2;
+                    icon-src: @image-url("../../../../assets/icons/x.svg");
+                    icon-color: Palette.text-secondary;
+                    clicked(ax) => { root.btn-clicked("cancel", ax); }
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 录屏工具栏选项弹层（延迟 / 格式 / 帧率 / 声音）
+// ---------------------------------------------------------------------------
+export component RecordPopupWindow inherits Window {
+    title: "RustPin.RecordPopup";
+    default-font-family: "Microsoft YaHei UI";
+    default-font-size: 12px;
+    no-frame: true;
+    always-on-top: true;
+    background: transparent;
+    width: self.card-w + 12px;
+    height: self.items.length * 30px + 42px;
+
+    in-out property <bool> dark-mode: false;
+    changed dark-mode => { Palette.dark = self.dark-mode; }
+
+    in-out property <length> card-w: 140px;
+    in-out property <string> popup-title: "";
+    in-out property <[string]> items: [];
+    in-out property <int> selected-index: 0;
+
+    callback select-item(int);
+    callback dismiss();
+
+    FocusScope {
+        width: root.width;
+        height: root.height;
+        key-pressed(event) => {
+            if event.text == Key.Escape {
+                root.dismiss();
+                return accept;
+            }
+            reject
+        }
+
+        Rectangle {
+            x: 6px;
+            y: 5px;
+            width: root.card-w;
+            height: parent.height - 10px;
+            border-radius: 10px;
+            background: Palette.bg-card;
+            border-width: 1px;
+            border-color: Palette.border;
+            drop-shadow-blur: 12px;
+            drop-shadow-offset-y: 3px;
+            drop-shadow-color: Palette.dark ? #00000070 : #0f172a24;
+
+            VerticalLayout {
+                padding: 5px;
+                spacing: 2px;
+
+                Text {
+                    text: root.popup-title;
+                    font-size: 11px;
+                    font-weight: 700;
+                    color: Palette.text-muted;
+                    horizontal-alignment: left;
+                }
+
+                for item[idx] in root.items: Rectangle {
+                    height: 28px;
+                    border-radius: 6px;
+                    background: idx == root.selected-index
+                        ? Palette.bg-nav-active
+                        : (row-ta.has-hover ? Palette.bg-btn-hover : transparent);
+
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        spacing: 6px;
+
+                        Text {
+                            text: item;
+                            font-size: 12px;
+                            color: idx == root.selected-index ? Palette.text-accent : Palette.text-primary;
+                            font-weight: idx == root.selected-index ? 700 : 400;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
+                        }
+
+                        if idx == root.selected-index: Image {
+                            width: 13px;
+                            height: 13px;
+                            y: (parent.height - self.height) / 2;
+                            source: @image-url("../../../../assets/icons/check.svg");
+                            colorize: Palette.accent;
+                            image-fit: contain;
+                        }
+                    }
+
+                    row-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.select-item(idx); }
+                    }
+                }
+            }
+        }
+    }
+}

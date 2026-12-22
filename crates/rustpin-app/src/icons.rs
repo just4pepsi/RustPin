@@ -35,11 +35,6 @@ enum LucideIcon {
     ChevronDown,
     ChevronUp,
     Circle,
-    CircleArrowRight,
-    CircleChevronsDown,
-    CircleChevronsRight,
-    CircleDot,
-    CircleStop,
     Contrast,
     Copy,
     Crop,
@@ -48,16 +43,11 @@ enum LucideIcon {
     Eraser,
     ExternalLink,
     Grid3x3,
-    ImagePlus,
     Italic,
-    Keyboard,
     Languages,
     LayoutGrid,
     LineStyle,
     Minus,
-    Mouse,
-    MoveHorizontal,
-    MoveVertical,
     Numbers,
     Pencil,
     Pin,
@@ -68,16 +58,12 @@ enum LucideIcon {
     Square,
     SquareArrowDownExit,
     SquareDashed,
-    SquarePause,
-    SquarePlay,
     SquareRoundCorner,
     SquareSplitHorizontal,
     Type,
     TypeOutline,
     Undo2,
     Video,
-    Volume2,
-    VolumeX,
     X,
 }
 
@@ -91,17 +77,6 @@ impl LucideIcon {
             Self::ChevronDown => include_bytes!("../../../assets/icons/chevron-down.svg"),
             Self::ChevronUp => include_bytes!("../../../assets/icons/chevron-up.svg"),
             Self::Circle => include_bytes!("../../../assets/icons/circle.svg"),
-            Self::CircleArrowRight => {
-                include_bytes!("../../../assets/icons/circle-arrow-right.svg")
-            }
-            Self::CircleChevronsDown => {
-                include_bytes!("../../../assets/icons/circle-chevrons-down.svg")
-            }
-            Self::CircleChevronsRight => {
-                include_bytes!("../../../assets/icons/circle-chevrons-right.svg")
-            }
-            Self::CircleDot => include_bytes!("../../../assets/icons/circle-dot.svg"),
-            Self::CircleStop => include_bytes!("../../../assets/icons/circle-stop.svg"),
             Self::Contrast => include_bytes!("../../../assets/icons/contrast.svg"),
             Self::Copy => include_bytes!("../../../assets/icons/copy.svg"),
             Self::Crop => include_bytes!("../../../assets/icons/crop.svg"),
@@ -110,16 +85,11 @@ impl LucideIcon {
             Self::Eraser => include_bytes!("../../../assets/icons/eraser.svg"),
             Self::ExternalLink => include_bytes!("../../../assets/icons/external-link.svg"),
             Self::Grid3x3 => include_bytes!("../../../assets/icons/grid-3x3.svg"),
-            Self::ImagePlus => include_bytes!("../../../assets/icons/image-plus.svg"),
             Self::Italic => include_bytes!("../../../assets/icons/italic.svg"),
-            Self::Keyboard => include_bytes!("../../../assets/icons/keyboard.svg"),
             Self::Languages => include_bytes!("../../../assets/icons/languages.svg"),
             Self::LayoutGrid => include_bytes!("../../../assets/icons/layout-grid.svg"),
             Self::LineStyle => include_bytes!("../../../assets/icons/line-style.svg"),
             Self::Minus => include_bytes!("../../../assets/icons/minus.svg"),
-            Self::Mouse => include_bytes!("../../../assets/icons/mouse.svg"),
-            Self::MoveHorizontal => include_bytes!("../../../assets/icons/move-horizontal.svg"),
-            Self::MoveVertical => include_bytes!("../../../assets/icons/move-vertical.svg"),
             Self::Numbers => include_bytes!("../../../assets/icons/numbers.svg"),
             Self::Pencil => include_bytes!("../../../assets/icons/pencil.svg"),
             Self::Pin => include_bytes!("../../../assets/icons/pin.svg"),
@@ -132,8 +102,6 @@ impl LucideIcon {
                 include_bytes!("../../../assets/icons/square-arrow-down-exit.svg")
             }
             Self::SquareDashed => include_bytes!("../../../assets/icons/square-dashed.svg"),
-            Self::SquarePause => include_bytes!("../../../assets/icons/square-pause.svg"),
-            Self::SquarePlay => include_bytes!("../../../assets/icons/square-play.svg"),
             Self::SquareRoundCorner => {
                 include_bytes!("../../../assets/icons/square-round-corner.svg")
             }
@@ -144,8 +112,6 @@ impl LucideIcon {
             Self::TypeOutline => include_bytes!("../../../assets/icons/type-outline.svg"),
             Self::Undo2 => include_bytes!("../../../assets/icons/undo-2.svg"),
             Self::Video => include_bytes!("../../../assets/icons/video.svg"),
-            Self::Volume2 => include_bytes!("../../../assets/icons/volume-2.svg"),
-            Self::VolumeX => include_bytes!("../../../assets/icons/volume-x.svg"),
             Self::X => include_bytes!("../../../assets/icons/x.svg"),
         }
     }
@@ -498,169 +464,6 @@ pub(crate) fn draw_chevron_icon(
     draw_lucide(surface, icon, cx, cy, 11.0 * scale, color);
 }
 
-/// 长截图工具栏：纵向双箭头尺寸指示图标。
-pub(crate) fn draw_vertical_resize_icon(
-    surface: &mut Surface<'_>,
-    cx: f32,
-    cy: f32,
-    scale: f32,
-    color: Rgba,
-) {
-    draw_lucide(
-        surface,
-        LucideIcon::MoveVertical,
-        cx,
-        cy,
-        ui_icon_box_px(scale),
-        color,
-    );
-}
-
-/// 长截图工具栏：横向双箭头尺寸指示图标。
-pub(crate) fn draw_horizontal_resize_icon(
-    surface: &mut Surface<'_>,
-    cx: f32,
-    cy: f32,
-    scale: f32,
-    color: Rgba,
-) {
-    draw_lucide(
-        surface,
-        LucideIcon::MoveHorizontal,
-        cx,
-        cy,
-        ui_icon_box_px(scale),
-        color,
-    );
-}
-
-/// 长截图工具栏：自动滚动图标（支持纵向 / 横向及运行态切换）。
-pub(crate) fn draw_autoscroll_icon(
-    surface: &mut Surface<'_>,
-    cx: f32,
-    cy: f32,
-    icon_scale: f32,
-    horizontal: bool,
-    anim_phase: Option<f32>,
-    color: Rgba,
-) {
-    let icon = match (horizontal, anim_phase.is_some()) {
-        (false, false) => LucideIcon::Mouse,
-        (true, false) => LucideIcon::CircleArrowRight,
-        (false, true) => LucideIcon::CircleChevronsDown,
-        (true, true) => LucideIcon::CircleChevronsRight,
-    };
-    draw_lucide(
-        surface,
-        icon,
-        cx,
-        cy,
-        toolbar_icon_box_px(icon_scale),
-        color,
-    );
-}
-
-/// 录屏工具栏：扬声器声音图标。
-pub(crate) fn draw_audio_icon(
-    surface: &mut Surface<'_>,
-    cx: f32,
-    cy: f32,
-    icon_scale: f32,
-    active: bool,
-    color: Rgba,
-) {
-    let icon = if active {
-        LucideIcon::Volume2
-    } else {
-        LucideIcon::VolumeX
-    };
-    draw_lucide(
-        surface,
-        icon,
-        cx,
-        cy,
-        toolbar_icon_box_px(icon_scale),
-        color,
-    );
-}
-
-/// 录屏工具栏：键盘图标。
-pub(crate) fn draw_keyboard_icon(
-    surface: &mut Surface<'_>,
-    cx: f32,
-    cy: f32,
-    box_px: f32,
-    color: Rgba,
-) {
-    draw_lucide(surface, LucideIcon::Keyboard, cx, cy, box_px, color);
-}
-
-/// 录屏工具栏：开始 / 停止录制图标。
-pub(crate) fn draw_record_toggle_icon(
-    surface: &mut Surface<'_>,
-    cx: f32,
-    cy: f32,
-    icon_scale: f32,
-    recording: bool,
-    color: Rgba,
-) {
-    let icon = if recording {
-        LucideIcon::CircleStop
-    } else {
-        LucideIcon::CircleDot
-    };
-    draw_lucide(
-        surface,
-        icon,
-        cx,
-        cy,
-        toolbar_icon_box_px(icon_scale),
-        color,
-    );
-}
-
-/// 录屏工具栏：暂停 / 继续录制图标。
-pub(crate) fn draw_pause_toggle_icon(
-    surface: &mut Surface<'_>,
-    cx: f32,
-    cy: f32,
-    icon_scale: f32,
-    paused: bool,
-    color: Rgba,
-) {
-    let icon = if paused {
-        LucideIcon::SquarePlay
-    } else {
-        LucideIcon::SquarePause
-    };
-    draw_lucide(
-        surface,
-        icon,
-        cx,
-        cy,
-        toolbar_icon_box_px(icon_scale),
-        color,
-    );
-}
-
-/// 长截图工具栏：编辑图片图标。
-pub(crate) fn draw_image_edit_icon(
-    surface: &mut Surface<'_>,
-    cx: f32,
-    cy: f32,
-    icon_scale: f32,
-    color: Rgba,
-) {
-    draw_lucide(
-        surface,
-        LucideIcon::ImagePlus,
-        cx,
-        cy,
-        toolbar_icon_box_px(icon_scale),
-        color,
-    );
-}
-
 /// 图像编辑器：条带裁切图标。
 pub(crate) fn draw_strip_cut_icon(
     surface: &mut Surface<'_>,
@@ -840,7 +643,7 @@ fn decode_and_scale_app_icon(target_w: u32, target_h: u32) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::theme::{ACCENT, DANGER, TOOLBAR_HOVER, TOOLBAR_ICON, WHITE};
+    use crate::theme::{ACCENT, TOOLBAR_HOVER, TOOLBAR_ICON, WHITE};
 
     #[test]
     fn all_toolbar_icons_render_visible_pixels_and_centered_balance() {
@@ -955,42 +758,6 @@ mod tests {
             }),
             ("mode_brush", |s| {
                 draw_mode_brush_icon(s, 24.0, 24.0, 1.5, ACCENT)
-            }),
-            ("vertical_resize", |s| {
-                draw_vertical_resize_icon(s, 24.0, 24.0, 1.5, TOOLBAR_ICON)
-            }),
-            ("horizontal_resize", |s| {
-                draw_horizontal_resize_icon(s, 24.0, 24.0, 1.5, TOOLBAR_ICON)
-            }),
-            ("autoscroll_v", |s| {
-                draw_autoscroll_icon(s, 24.0, 24.0, 1.24, false, None, TOOLBAR_ICON)
-            }),
-            ("autoscroll_h", |s| {
-                draw_autoscroll_icon(s, 24.0, 24.0, 1.24, true, Some(0.25), ACCENT)
-            }),
-            ("audio_on", |s| {
-                draw_audio_icon(s, 24.0, 24.0, 1.24, true, ACCENT)
-            }),
-            ("audio_off", |s| {
-                draw_audio_icon(s, 24.0, 24.0, 1.24, false, TOOLBAR_ICON)
-            }),
-            ("keyboard", |s| {
-                draw_keyboard_icon(s, 24.0, 24.0, 22.0, TOOLBAR_ICON)
-            }),
-            ("record_toggle", |s| {
-                draw_record_toggle_icon(s, 24.0, 24.0, 1.24, false, DANGER)
-            }),
-            ("record_stop", |s| {
-                draw_record_toggle_icon(s, 24.0, 24.0, 1.24, true, DANGER)
-            }),
-            ("pause_toggle", |s| {
-                draw_pause_toggle_icon(s, 24.0, 24.0, 1.24, true, ACCENT)
-            }),
-            ("pause_active", |s| {
-                draw_pause_toggle_icon(s, 24.0, 24.0, 1.24, false, TOOLBAR_ICON)
-            }),
-            ("image_edit", |s| {
-                draw_image_edit_icon(s, 24.0, 24.0, 1.24, TOOLBAR_ICON)
             }),
             ("strip_cut", |s| {
                 draw_strip_cut_icon(s, 24.0, 24.0, 22.0, TOOLBAR_ICON)

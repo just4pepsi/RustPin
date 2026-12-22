@@ -154,6 +154,8 @@ export component OcrPage inherits ScrollView {
                 title: "模型状态";
                 description: root.pp-ocr-status;
                 description-color: root.pp-ocr-ready ? (Palette.dark ? Palette.success : #16a34a) : Palette.text-muted;
+                description-dot: root.pp-ocr-ready;
+                description-dot-color: root.pp-ocr-ready ? (Palette.dark ? Palette.success : #16a34a) : Palette.text-muted;
                 divider: false;
 
                 ActionButton {

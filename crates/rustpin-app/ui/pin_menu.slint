@@ -1,0 +1,276 @@
+import { Palette } from "theme.slint";
+
+component PinMenuRow inherits Rectangle {
+    in property <string> label;
+    in property <string> shortcut: "";
+    in property <bool> checked: false;
+    in property <bool> show-check: false;
+    in property <bool> danger: false;
+    callback clicked();
+
+    height: 30px;
+    border-radius: 6px;
+    background: ta.has-hover
+        ? (root.danger ? Palette.danger.with-alpha(0.14) : Palette.bg-btn-hover)
+        : transparent;
+
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 8px;
+
+        if root.show-check: Rectangle {
+            width: 14px;
+            height: 14px;
+            y: (parent.height - self.height) / 2;
+
+            if root.checked: Image {
+                width: 14px;
+                height: 14px;
+                source: @image-url("../../../assets/icons/check.svg");
+                colorize: Palette.accent;
+                image-fit: contain;
+            }
+        }
+
+        Text {
+            text: root.label;
+            font-size: 12px;
+            color: root.danger && ta.has-hover ? Palette.danger : Palette.text-primary;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+        }
+
+        if root.shortcut != "": Text {
+            text: root.shortcut;
+            font-size: 11px;
+            color: Palette.text-muted;
+            vertical-alignment: center;
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+component MiniChip inherits Rectangle {
+    in property <string> label;
+    in property <bool> active: false;
+    callback clicked();
+
+    height: 24px;
+    border-radius: 5px;
+    border-width: 1px;
+    border-color: root.active
+        ? Palette.accent
+        : (ta.has-hover ? Palette.accent.with-alpha(0.5) : Palette.border-control);
+    background: root.active
+        ? Palette.accent
+        : (ta.has-hover ? Palette.bg-btn-hover : Palette.bg-row-subtle);
+
+    Text {
+        text: root.label;
+        font-size: 11px;
+        color: root.active ? #ffffff : Palette.text-primary;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 桌面贴图独立右键菜单窗口（跨平台、无边框、跟随深浅色主题）
+// ---------------------------------------------------------------------------
+export component PinMenuWindow inherits Window {
+    title: "RustPin.PinMenu";
+    default-font-family: "Microsoft YaHei UI";
+    default-font-size: 12px;
+    no-frame: true;
+    always-on-top: true;
+    background: transparent;
+    width: 248px;
+    height: root.has-history ? 468px : 438px;
+
+    in-out property <bool> dark-mode: false;
+    changed dark-mode => { Palette.dark = self.dark-mode; }
+
+    in-out property <bool> is-topmost: true;
+    in-out property <bool> is-collapsed: false;
+    in-out property <int> opacity-percent: 100;
+    in-out property <bool> has-history: false;
+
+    callback action(string);
+    callback set-opacity(int);
+
+    FocusScope {
+        width: root.width;
+        height: root.height;
+        key-pressed(event) => {
+            if event.text == Key.Escape {
+                root.action("dismiss");
+                return accept;
+            }
+            reject
+        }
+
+        Rectangle {
+            x: 6px;
+            y: 6px;
+            width: parent.width - 12px;
+            height: parent.height - 12px;
+            border-radius: 10px;
+            background: Palette.bg-card;
+            border-width: 1px;
+            border-color: Palette.border;
+            drop-shadow-blur: 14px;
+            drop-shadow-offset-y: 4px;
+            drop-shadow-color: Palette.dark ? #00000080 : #0f172a28;
+
+            VerticalLayout {
+                padding: 6px;
+                spacing: 2px;
+
+                PinMenuRow {
+                    label: "复制图片";
+                    shortcut: "Ctrl+C";
+                    clicked => { root.action("copy"); }
+                }
+                PinMenuRow {
+                    label: "保存为 PNG";
+                    shortcut: "Ctrl+S";
+                    clicked => { root.action("save"); }
+                }
+                PinMenuRow {
+                    label: "识别文字 / 翻译";
+                    shortcut: "T";
+                    clicked => { root.action("ocr"); }
+                }
+                PinMenuRow {
+                    label: "识别二维码";
+                    shortcut: "Q";
+                    clicked => { root.action("qr"); }
+                }
+                PinMenuRow {
+                    label: "编辑标注";
+                    shortcut: "E";
+                    clicked => { root.action("annotate"); }
+                }
+
+                Rectangle { height: 4px; }
+                Rectangle { height: 1px; background: Palette.border; }
+                Rectangle { height: 4px; }
+
+                // 图像旋转与镜像快捷行
+                HorizontalLayout {
+                    padding-left: 4px;
+                    padding-right: 4px;
+                    spacing: 4px;
+
+                    MiniChip {
+                        horizontal-stretch: 1;
+                        label: "↻ 90°";
+                        clicked => { root.action("rotate_cw"); }
+                    }
+                    MiniChip {
+                        horizontal-stretch: 1;
+                        label: "↺ 90°";
+                        clicked => { root.action("rotate_ccw"); }
+                    }
+                    MiniChip {
+                        horizontal-stretch: 1;
+                        label: "水平";
+                        clicked => { root.action("flip_h"); }
+                    }
+                    MiniChip {
+                        horizontal-stretch: 1;
+                        label: "垂直";
+                        clicked => { root.action("flip_v"); }
+                    }
+                }
+
+                // 不透明度快捷选择
+                VerticalLayout {
+                    padding-left: 6px;
+                    padding-right: 4px;
+                    padding-top: 6px;
+                    padding-bottom: 2px;
+                    spacing: 5px;
+
+                    HorizontalLayout {
+                        Text {
+                            text: "不透明度 " + root.opacity-percent + "%";
+                            font-size: 11px;
+                            color: Palette.text-muted;
+                            horizontal-stretch: 1;
+                        }
+                        Text {
+                            text: "Ctrl+滚轮";
+                            font-size: 11px;
+                            color: Palette.text-muted;
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 4px;
+                        for pct in [20, 40, 60, 80, 100]: MiniChip {
+                            horizontal-stretch: 1;
+                            label: pct + "%";
+                            active: root.opacity-percent == pct;
+                            clicked => { root.set-opacity(pct); }
+                        }
+                    }
+                }
+
+                PinMenuRow {
+                    label: "还原缩放与不透明度";
+                    shortcut: "0";
+                    clicked => { root.action("reset"); }
+                }
+
+                Rectangle { height: 4px; }
+                Rectangle { height: 1px; background: Palette.border; }
+                Rectangle { height: 4px; }
+
+                PinMenuRow {
+                    label: "窗口置顶";
+                    show-check: true;
+                    checked: root.is-topmost;
+                    clicked => { root.action("topmost"); }
+                }
+                PinMenuRow {
+                    label: root.is-collapsed ? "展开原尺寸" : "折叠为缩略图";
+                    clicked => { root.action("collapse"); }
+                }
+                PinMenuRow {
+                    label: "鼠标穿透（托盘恢复）";
+                    clicked => { root.action("click_through"); }
+                }
+
+                Rectangle { height: 4px; }
+                Rectangle { height: 1px; background: Palette.border; }
+                Rectangle { height: 4px; }
+
+                if root.has-history: PinMenuRow {
+                    label: "恢复上次关闭的贴图";
+                    clicked => { root.action("restore_last"); }
+                }
+                PinMenuRow {
+                    label: "隐藏全部贴图";
+                    clicked => { root.action("hide_all"); }
+                }
+                PinMenuRow {
+                    label: "关闭贴图";
+                    shortcut: "Esc";
+                    danger: true;
+                    clicked => { root.action("close"); }
+                }
+            }
+        }
+    }
+}

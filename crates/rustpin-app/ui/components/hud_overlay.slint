@@ -1,0 +1,21 @@
+// ---------------------------------------------------------------------------
+// 区域录屏实时键鼠提示透明浮窗（无边框、置顶、全透明底色、逐像素预乘 RGBA 叠加）
+// ---------------------------------------------------------------------------
+export component HudOverlayWindow inherits Window {
+    title: root.win-title;
+    no-frame: true;
+    always-on-top: true;
+    background: transparent;
+
+    in-out property <string> win-title: "RustPin.RecordHudOverlay";
+    in-out property <image> frame-image;
+
+    Image {
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        height: root.height;
+        source: root.frame-image;
+        image-fit: fill;
+    }
+}

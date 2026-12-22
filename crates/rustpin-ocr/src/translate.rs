@@ -235,11 +235,7 @@ pub fn translate_with_config(
 
 /// 发送短句验证当前翻译配置是否可用，并返回示例译文。
 pub fn test_translation(config: &TranslationConfig) -> Result<String, TranslateError> {
-    let sample = if matches!(config.target_lang.as_str(), "en") {
-        "你好，世界！"
-    } else {
-        "Hello, world!"
-    };
+    let sample = "你好世界";
     let target = resolve_target_lang(&config.target_lang, sample).to_string();
     let req = TranslateRequest {
         text: sample.to_string(),

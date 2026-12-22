@@ -1,5 +1,6 @@
 use std::cmp::Ordering;
 use std::fs;
+#[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -13,7 +14,17 @@ use crate::mmmojo_ocr::{
 };
 use crate::{OcrEngine, OcrError, OcrLine, OcrProviderKind, OcrResult};
 
+#[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+#[inline]
+fn hide_console_window(cmd: &mut Command) -> &mut Command {
+    #[cfg(target_os = "windows")]
+    {
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
+}
 
 #[derive(Debug, Clone, Default)]
 pub struct LocalOcrConfig {
@@ -292,11 +303,9 @@ fn install_root_candidates() -> Vec<PathBuf> {
 }
 
 fn query_reg_install_path(key: &str, value: &str) -> Option<PathBuf> {
-    let output = Command::new("reg")
-        .args(["query", key, "/v", value])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .ok()?;
+    let mut cmd = Command::new("reg");
+    cmd.args(["query", key, "/v", value]);
+    let output = hide_console_window(&mut cmd).output().ok()?;
     if !output.status.success() {
         return None;
     }
@@ -459,8 +468,7 @@ pub(crate) fn write_temp_png(frame: &CapturedFrame, prefix: &str) -> Result<Path
 }
 
 pub(crate) fn run_cli_ocr(mut cmd: Command, label: &str) -> Result<OcrResult, OcrError> {
-    let output = cmd
-        .creation_flags(CREATE_NO_WINDOW)
+    let output = hide_console_window(&mut cmd)
         .output()
         .map_err(|e| OcrError::Failed(format!("{label} 启动失败：{e}")))?;
 

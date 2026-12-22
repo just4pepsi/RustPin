@@ -3,12 +3,17 @@
 //! 职责划分：
 //! - mod.rs：定义全部标注图元与样式枚举、画布编辑状态（形状/画笔/箭头/折线/文本/水印/序号/马赛克/橡皮擦）、
 //!   撤销/重做栈以及供增量渲染使用的内容指纹；
-//! - [draw]：负责所有矢量几何、虚线相位、高斯模糊/马赛克、DirectWrite 文字描边及双线性旋转水印的软件光栅化。
+//! - [draw]：负责所有矢量几何、虚线相位、高斯模糊/马赛克、文字描边及双线性旋转水印的软件光栅化（全平台可用）；
+//! - `d2d`：Windows 专属 Direct2D 硬件/软件加速快路径，非 Windows 平台自动回退至 [draw]。
 
+#[cfg(target_os = "windows")]
 mod d2d;
 mod draw;
 
+#[cfg(target_os = "windows")]
 pub use d2d::release_d2d_cache;
+#[cfg(not(target_os = "windows"))]
+pub fn release_d2d_cache() {}
 pub use draw::{
     dist_to_quad_bezier, quad_bezier_midpoint, quad_control_from_midpoint, snap_45_degrees,
 };
@@ -1711,6 +1716,7 @@ impl AnnotationCanvas {
         clip: Option<PhysicalRect>,
         watermark_origin: Option<PhysicalPoint>,
     ) {
+        #[cfg(target_os = "windows")]
         if d2d::render_canvas_d2d(self, bgra, width, height, origin, clip, watermark_origin) {
             return;
         }

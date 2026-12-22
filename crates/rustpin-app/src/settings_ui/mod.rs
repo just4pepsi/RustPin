@@ -1,20 +1,13 @@
 //! 设置中心模块（已迁移至 Slint 跨平台声明式 UI）。
 //!
 //! 对外保持与原 Win32 自绘设置中心完全一致的接口，内部由 [`slint_bridge`] 在独立线程运行
-//! `ui/settings.slint`，并通过 [`WM_SETTINGS_APPLY`] 将配置变更安全回传主线程。
+//! `ui/settings.slint`，并通过 [`crate::controller_bus`] 将配置变更安全回传主线程。
 
 mod slint_bridge;
 
 use rustpin_platform::PlatformError;
-use windows::Win32::Foundation::HWND;
-use windows::Win32::UI::WindowsAndMessaging::WM_USER;
 
 use crate::config::AppConfig;
-
-/// 设置页内检查更新导致新版本状态变化时，通知主控制器刷新托盘提示。
-pub const WM_UPDATE_STATE_CHANGED: u32 = WM_USER + 142;
-/// Slint 设置窗口提交配置变更时，通知主线程执行 `apply_config`。
-pub const WM_SETTINGS_APPLY: u32 = WM_USER + 143;
 
 /// 当前实际成功注册的全局热键标签快照。
 #[allow(dead_code)]
@@ -28,8 +21,19 @@ pub struct ActiveHotkeys {
     pub toggle_pins: Option<String>,
 }
 
-pub fn set_controller_hwnd(hwnd: HWND) {
-    slint_bridge::set_controller_hwnd(hwnd);
+/// 在进程主线程初始化 Slint 上下文与后端（必须在主事件循环与 `slint::Timer` 启动前调用）。
+pub fn init_on_main_thread() -> Result<(), PlatformError> {
+    slint_bridge::init_on_main_thread()
+}
+
+/// 在进程主线程阻塞运行常驻 Slint 事件循环，直至调用 [`quit_event_loop`]。
+pub fn run_event_loop() -> Result<(), PlatformError> {
+    slint_bridge::run_event_loop()
+}
+
+/// 跨平台退出主线程 Slint 事件循环。
+pub fn quit_event_loop() {
+    slint_bridge::quit_event_loop();
 }
 
 pub fn refresh_theme_if_open() {
@@ -62,7 +66,7 @@ pub fn is_recording_hotkey() -> bool {
     slint_bridge::is_recording_hotkey()
 }
 
-/// 主线程收到 [`WM_SETTINGS_APPLY`] 时调用，应用所有待保存配置。
+/// 主线程收到 [`crate::controller_bus::ControllerMsg::SettingsApply`] 时调用，应用所有待保存配置。
 pub fn handle_apply_message() {
     slint_bridge::handle_apply_message();
 }
@@ -97,6 +101,164 @@ pub fn refresh_banner_delay() {
 
 pub fn hide_banner() -> bool {
     slint_bridge::hide_banner()
+}
+
+pub fn show_countdown(remaining: u32, center: rustpin_core::PhysicalPoint) {
+    slint_bridge::show_countdown(remaining, center);
+}
+
+pub fn hide_countdown() {
+    slint_bridge::hide_countdown();
+}
+
+/// 右下角桌面提示卡片点击动作。
+#[derive(Debug, Clone)]
+pub enum ToastAction {
+    None,
+    RevealFile(std::path::PathBuf),
+    OpenUpdateSettings,
+}
+
+#[derive(Debug, Clone)]
+pub struct ToastRequest {
+    pub title: String,
+    pub subtitle: String,
+    pub action: ToastAction,
+    pub dismiss_ms: u32,
+}
+
+pub fn show_toast_card(req: ToastRequest) {
+    slint_bridge::show_toast_card(req);
+}
+
+pub fn hide_toast_card() {
+    slint_bridge::hide_toast_card();
+}
+
+pub fn open_history_window() -> Result<(), PlatformError> {
+    slint_bridge::open_history_window()
+}
+
+pub fn history_is_open() -> bool {
+    slint_bridge::history_is_open()
+}
+
+pub fn refresh_history_if_open() {
+    slint_bridge::refresh_history_if_open();
+}
+
+pub fn refresh_history_theme_if_open() {
+    slint_bridge::refresh_history_theme_if_open();
+}
+
+/// 打开 Slint 文字识别与翻译窗口请求。
+pub(crate) struct TranslateOpenRequest {
+    pub id: u64,
+    pub frame: rustpin_core::CapturedFrame,
+    pub ocr_config: rustpin_ocr::OcrConfig,
+    pub translate_config: rustpin_ocr::TranslationConfig,
+}
+
+pub(crate) fn open_translate_window(req: TranslateOpenRequest) -> Result<(), PlatformError> {
+    slint_bridge::open_translate_window(req)
+}
+
+pub fn refresh_translate_theme_if_open() {
+    slint_bridge::refresh_translate_theme_if_open();
+}
+
+pub fn translate_active_count() -> usize {
+    slint_bridge::translate_active_count()
+}
+
+pub fn show_record_result(result: crate::record_result::RecordResult) {
+    slint_bridge::show_record_result(result);
+}
+
+pub(crate) fn spawn_pin_window(
+    id: u64,
+    frame: rustpin_core::CapturedFrame,
+    prefs: crate::pin::PinPrefs,
+) -> Result<(), PlatformError> {
+    slint_bridge::spawn_pin_window(id, frame, prefs)
+}
+
+pub(crate) fn replace_pin_frame(id: u64, frame: rustpin_core::CapturedFrame) {
+    slint_bridge::replace_pin_frame(id, frame);
+}
+
+pub(crate) fn refresh_pin_styles(elevated_card: bool) {
+    slint_bridge::refresh_pin_styles(elevated_card);
+}
+
+pub(crate) fn disable_all_pin_click_through() {
+    slint_bridge::disable_all_pin_click_through();
+}
+
+pub(crate) fn set_all_pins_hidden(hidden: bool) {
+    slint_bridge::set_all_pins_hidden(hidden);
+}
+
+pub(crate) fn show_record_bar(snap: crate::record_ui::RecordBarSnapshot) {
+    slint_bridge::show_record_bar(snap);
+}
+
+pub(crate) fn hide_record_bar() {
+    slint_bridge::hide_record_bar();
+}
+
+pub(crate) fn show_stitch_bar(snap: crate::stitch_ui::StitchBarSnapshot) {
+    slint_bridge::show_stitch_bar(snap);
+}
+
+pub(crate) fn hide_stitch_bar() {
+    slint_bridge::hide_stitch_bar();
+}
+
+pub(crate) fn show_stitch_preview(snap: crate::stitch_ui::StitchPreviewSnapshot) {
+    slint_bridge::show_stitch_preview(snap);
+}
+
+pub(crate) fn open_image_editor(frame: rustpin_core::CapturedFrame) -> Result<(), PlatformError> {
+    slint_bridge::open_image_editor(frame)
+}
+
+pub(crate) fn open_overlay(
+    shared: std::sync::Arc<std::sync::Mutex<crate::overlay::OverlayShared>>,
+) -> Result<(), PlatformError> {
+    slint_bridge::open_overlay(shared)
+}
+
+pub(crate) fn wake_overlay(id: u64) {
+    slint_bridge::wake_overlay(id);
+}
+
+pub(crate) fn close_overlay(id: u64) {
+    slint_bridge::close_overlay(id);
+}
+
+pub(crate) fn show_hollow_frame(
+    id: u64,
+    rect: rustpin_core::PhysicalRect,
+    color: rustpin_core::Rgba,
+) {
+    slint_bridge::show_hollow_frame(id, rect, color);
+}
+
+pub(crate) fn set_hollow_frame_color(id: u64, color: rustpin_core::Rgba) {
+    slint_bridge::set_hollow_frame_color(id, color);
+}
+
+pub(crate) fn hide_hollow_frame(id: u64) {
+    slint_bridge::hide_hollow_frame(id);
+}
+
+pub(crate) fn show_hud_overlay(rect: rustpin_core::PhysicalRect, premul_bgra: Vec<u8>) {
+    slint_bridge::show_hud_overlay(rect, premul_bgra);
+}
+
+pub(crate) fn hide_hud_overlay() {
+    slint_bridge::hide_hud_overlay();
 }
 
 /// 打开或前置 Slint 设置中心窗口。

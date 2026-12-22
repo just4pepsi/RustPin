@@ -1,7 +1,5 @@
 use std::fs;
-use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::{Mutex, OnceLock, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -11,16 +9,14 @@ use rustpin_ocr::{
     TranslationConfig, TranslationProviderKind, WindowsOcrConfig,
 };
 use rustpin_platform::{
-    local_datetime_stamp, parse_hotkey, DEFAULT_CAPTURE_HOTKEY, MAX_EXTRA_CAPTURE_HOTKEYS,
+    atomic_write_file, default_app_data_dir, local_datetime_stamp, parse_hotkey, set_auto_start,
+    DEFAULT_CAPTURE_HOTKEY, MAX_EXTRA_CAPTURE_HOTKEYS,
 };
 
 use crate::canvas::{
     ArrowStyle, LineStyle, MosaicEffect, ShapeKind, StepFormat, StrokeMode, COLOR_PALETTE,
 };
 
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-const RUN_REG_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
-const RUN_VALUE_NAME: &str = "RustPin";
 const DATA_DIR_POINTER_FILE: &str = ".data_dir";
 
 static ACTIVE_DATA_DIR: OnceLock<RwLock<PathBuf>> = OnceLock::new();
@@ -291,12 +287,9 @@ impl Default for AppConfig {
 }
 
 impl AppConfig {
-    /// 获取默认配置与数据根目录（`%APPDATA%\RustPin`）。
+    /// 获取默认配置与数据根目录（由当前平台实现决定）。
     pub fn default_app_data_dir() -> PathBuf {
-        if let Ok(appdata) = std::env::var("APPDATA") {
-            return PathBuf::from(appdata).join("RustPin");
-        }
-        PathBuf::from("RustPinData")
+        default_app_data_dir()
     }
 
     /// 获取当前生效的配置与数据根目录（默认 `%APPDATA%\RustPin`，可通过设置迁移至自定义路径）。
@@ -413,37 +406,10 @@ impl AppConfig {
     }
 
     pub fn save_to(&self, path: &Path) -> std::io::Result<()> {
-        use std::io::Write;
-        use windows::Win32::Storage::FileSystem::{
-            MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
-        };
         // 所有保存都在主线程合并最新配置；锁和同目录原子替换避免半写入文件。
         static SAVE_LOCK: Mutex<()> = Mutex::new(());
         let _guard = SAVE_LOCK.lock().unwrap_or_else(|error| error.into_inner());
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        let temp = path.with_extension(format!("toml.{}.tmp", std::process::id()));
-        let result = (|| {
-            let mut file = fs::File::create(&temp)?;
-            file.write_all(self.to_toml_string().as_bytes())?;
-            file.sync_all()?;
-            drop(file);
-            let from = windows::core::HSTRING::from(temp.as_os_str());
-            let to = windows::core::HSTRING::from(path.as_os_str());
-            unsafe {
-                MoveFileExW(
-                    &from,
-                    &to,
-                    MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
-                )
-            }
-            .map_err(std::io::Error::from)
-        })();
-        if result.is_err() {
-            let _ = fs::remove_file(temp);
-        }
-        result
+        atomic_write_file(path, self.to_toml_string().as_bytes())
     }
 
     /// 更新结果只在 UI 线程合并，不让网络线程覆盖其他用户设置。
@@ -1590,35 +1556,9 @@ fn migrate_data_dir_files(old_dir: &Path, new_dir: &Path) -> std::io::Result<boo
     Ok(false)
 }
 
-/// 同步 Windows 当前用户开机自启注册表项。
+/// 同步当前平台开机自启设置。
 pub fn apply_auto_start(enabled: bool) -> std::io::Result<()> {
-    if enabled {
-        let exe = std::env::current_exe()?;
-        let exe_str = format!("\"{}\"", exe.display());
-        let status = Command::new("reg")
-            .args([
-                "add",
-                RUN_REG_KEY,
-                "/v",
-                RUN_VALUE_NAME,
-                "/t",
-                "REG_SZ",
-                "/d",
-                &exe_str,
-                "/f",
-            ])
-            .creation_flags(CREATE_NO_WINDOW)
-            .status()?;
-        if !status.success() {
-            return Err(std::io::Error::other("reg add failed"));
-        }
-    } else {
-        let _ = Command::new("reg")
-            .args(["delete", RUN_REG_KEY, "/v", RUN_VALUE_NAME, "/f"])
-            .creation_flags(CREATE_NO_WINDOW)
-            .status();
-    }
-    Ok(())
+    set_auto_start(enabled)
 }
 
 fn default_save_dir() -> PathBuf {

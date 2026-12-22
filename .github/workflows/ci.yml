@@ -124,3 +124,25 @@ jobs:
         env:
           CNB_TOKEN: ${{ secrets.CNB_TOKEN }}
         run: ./scripts/publish_cnb_release.ps1 -Tag $env:GITHUB_REF_NAME -AssetPath dist/rustpin.exe
+
+  macos-check:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Check cross-platform crates on macOS
+        run: |
+          cargo check -p rustpin-core -p rustpin-platform -p rustpin-capture -p rustpin-stitch -p rustpin-ocr -p rustpin-recorder
+
+      - name: Run cross-platform unit tests on macOS
+        run: |
+          cargo test -p rustpin-core -p rustpin-platform -p rustpin-stitch -p rustpin-ocr

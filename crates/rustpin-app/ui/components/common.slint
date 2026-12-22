@@ -254,6 +254,8 @@ export component SettingRow inherits VerticalLayout {
     in property <string> title-tooltip: "";
     in property <string> description: "";
     in property <color> description-color: Palette.text-muted;
+    in property <bool> description-dot: false;
+    in property <color> description-dot-color: Palette.success;
     in property <bool> divider: true;
 
     spacing: 0px;
@@ -315,11 +317,24 @@ export component SettingRow inherits VerticalLayout {
                 }
             }
 
-            if description != "": Text {
-                text: root.description;
-                font-size: 12px;
-                color: root.description-color;
-                wrap: word-wrap;
+            if description != "": HorizontalLayout {
+                alignment: start;
+                spacing: 6px;
+
+                if root.description-dot: Rectangle {
+                    width: 7px;
+                    height: 7px;
+                    y: (parent.height - self.height) / 2;
+                    border-radius: 4px;
+                    background: root.description-dot-color;
+                }
+
+                Text {
+                    text: root.description;
+                    font-size: 12px;
+                    color: root.description-color;
+                    wrap: word-wrap;
+                }
             }
         }
 

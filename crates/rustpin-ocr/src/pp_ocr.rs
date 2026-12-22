@@ -319,27 +319,65 @@ fn parse_dictionary(content: &str) -> Result<Vec<String>, OcrError> {
     Ok(dict)
 }
 
+fn platform_ort_lib_name() -> &'static str {
+    if cfg!(target_os = "windows") {
+        "onnxruntime.dll"
+    } else if cfg!(target_os = "macos") {
+        "libonnxruntime.dylib"
+    } else {
+        "libonnxruntime.so"
+    }
+}
+
 fn find_runtime_dll() -> Option<PathBuf> {
     if let Some(path) = std::env::var_os("RUSTPIN_ORT_DLL").map(PathBuf::from) {
         if path.is_file() {
             return Some(path);
         }
     }
+    let lib_name = platform_ort_lib_name();
     let mut candidates = Vec::new();
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
-            candidates.push(dir.join("onnxruntime.dll"));
-            candidates.push(dir.join("runtime").join("onnxruntime.dll"));
+            candidates.push(dir.join(lib_name));
+            candidates.push(dir.join("runtime").join(lib_name));
             candidates.push(
                 dir.join("models")
                     .join("ppocr")
                     .join("runtime")
-                    .join("onnxruntime.dll"),
+                    .join(lib_name),
             );
         }
     }
+    #[cfg(target_os = "windows")]
     if let Some(appdata) = std::env::var_os("APPDATA") {
-        candidates.push(PathBuf::from(appdata).join(r"RustPin\runtime\onnxruntime.dll"));
+        candidates.push(
+            PathBuf::from(appdata)
+                .join("RustPin")
+                .join("runtime")
+                .join(lib_name),
+        );
+    }
+    #[cfg(target_os = "macos")]
+    if let Some(home) = std::env::var_os("HOME") {
+        candidates.push(
+            PathBuf::from(home)
+                .join("Library")
+                .join("Application Support")
+                .join("RustPin")
+                .join("runtime")
+                .join(lib_name),
+        );
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    if let Some(home) = std::env::var_os("HOME") {
+        candidates.push(
+            PathBuf::from(home)
+                .join(".config")
+                .join("rustpin")
+                .join("runtime")
+                .join(lib_name),
+        );
     }
     candidates.into_iter().find(|path| path.is_file())
 }

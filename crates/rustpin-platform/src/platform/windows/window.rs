@@ -21,19 +21,13 @@ use windows::Win32::UI::WindowsAndMessaging::{
     LAYERED_WINDOW_ATTRIBUTES_FLAGS, LWA_ALPHA, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
 };
 
+use crate::traits::SnapWindow;
+
 const MAX_UIA_WINDOWS: usize = 8;
 const MAX_ELEMENTS_PER_WINDOW: usize = 800;
 const MAX_TOTAL_ELEMENTS: usize = 2000;
 const MAX_UIA_DEPTH: u8 = 16;
 const MAX_UIA_BUDGET: Duration = Duration::from_millis(550);
-
-/// 按 Z 轴顺序保存的顶层窗口及其内部 UI 控件区域集合。
-#[derive(Debug, Clone)]
-pub struct SnapWindow {
-    pub hwnd: isize,
-    pub bounds: PhysicalRect,
-    pub elements: Vec<PhysicalRect>,
-}
 
 struct EnumState {
     current_pid: u32,
@@ -142,7 +136,7 @@ unsafe extern "system" fn enum_window_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
 
     if width >= 16 && height >= 16 {
         state.windows.push(SnapWindow {
-            hwnd: hwnd.0 as isize,
+            handle: hwnd.0 as isize,
             bounds: PhysicalRect::new(left, top, width as u32, height as u32),
             elements: Vec::new(),
         });
