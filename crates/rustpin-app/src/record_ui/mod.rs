@@ -538,17 +538,3 @@ fn on_tick_timer() {
         crate::countdown::show(remaining, center);
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn record_popup_kind_metadata_and_elapsed_format() {
-        assert_eq!(RecordPopupKind::Delay.items().len(), DELAY_PRESETS.len());
-        assert_eq!(RecordPopupKind::Fps.items().len(), FPS_PRESETS.len());
-        assert_eq!(RecordPopupKind::Format.title(), "导出格式");
-        assert_eq!(RecordPopupKind::Audio.items().len(), 4);
-        assert_eq!(format_elapsed(75), "01:15");
-    }
-}

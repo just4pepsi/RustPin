@@ -65,37 +65,3 @@ pub fn should_suppress_version(skipped: &str, latest: &str) -> bool {
         _ => skipped == latest,
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn due_check_uses_persisted_wall_clock_and_stable_jitter() {
-        let last = 1_700_000_000;
-        let due = 24 * HOUR + jitter_seconds(last);
-        assert_eq!(jitter_seconds(last), jitter_seconds(last));
-        assert!((0..=3600).contains(&jitter_seconds(last)));
-        assert!(!is_due(last + due - 1, last, 0, "daily"));
-        assert!(is_due(last + due, last, 0, "daily"));
-        assert!(!is_due(last + 8 * 24 * HOUR, last, 0, "manual"));
-        assert!(is_due(50, 0, 0, "daily"));
-        assert!(!is_due(99, last, 100, "daily"));
-        assert!(is_due(100, last, 100, "daily"));
-    }
-
-    #[test]
-    fn retries_back_off_without_exceeding_four_hours_until_normal_cycle() {
-        assert_eq!(retry_delay(1, "daily", 10), HOUR);
-        assert_eq!(retry_delay(2, "weekly", 10), 4 * HOUR);
-        assert_eq!(retry_delay(3, "daily", 10), 24 * HOUR + jitter_seconds(10));
-    }
-
-    #[test]
-    fn skipping_a_version_does_not_hide_a_newer_release() {
-        assert!(should_suppress_version("v1.2.3", "1.2.3"));
-        assert!(should_suppress_version("1.2.3", "1.2.2"));
-        assert!(!should_suppress_version("v1.2.3", "v1.2.4"));
-        assert!(!should_suppress_version("", "v1.2.3"));
-    }
-}

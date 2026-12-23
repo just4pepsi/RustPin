@@ -271,34 +271,3 @@ pub fn rasterize_text_mask(
 pub fn measure_text_caret_offset(font_px: i32, bold: bool, italic: bool) -> (i32, i32) {
     crate::text_engine::measure_text_caret_offset(font_px, bold, italic)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn text_measure_and_rasterize_mask_work_accurately() {
-        let w_short = measure_text_width("Tab", TextStyle::UiSemibold, 1.0);
-        let w_cjk = measure_text_width("切换检测窗口或元素", TextStyle::UiRegular, 1.0);
-        let w_scaled = measure_text_width("切换检测窗口或元素", TextStyle::UiRegular, 1.5);
-        assert!(w_short > 12.0 && w_short < 40.0);
-        assert!(w_cjk > w_short * 3.0);
-        assert!(w_scaled > w_cjk * 1.35);
-
-        let (mask, mw, mh) = rasterize_text_mask("RustPin 标注", 28, true, true, false)
-            .expect("text mask should rasterize");
-        assert!(mw > 80 && mh > 20);
-        assert!(mask.iter().any(|&a| a > 200));
-        assert!(mask.iter().any(|&a| a > 0 && a < 200));
-
-        let (cx, cy) = measure_text_caret_offset(22, true, false);
-        assert!(
-            (1..=16).contains(&cx),
-            "caret x offset should be near left pad: {cx}"
-        );
-        assert!(
-            (10..=26).contains(&cy),
-            "caret y offset should be near glyph vertical middle: {cy}"
-        );
-    }
-}

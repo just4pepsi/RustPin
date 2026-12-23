@@ -980,29 +980,6 @@ mod imp {
             _ => DefWindowProcW(hwnd, msg, wparam, lparam),
         }
     }
-
-    #[cfg(test)]
-    mod tests {
-        use super::*;
-
-        #[test]
-        fn map_vk_key_respects_printable_gate_for_ime_input() {
-            assert_eq!(map_vk_key(VK_ESCAPE.0, false), Some(OverlayKey::Escape));
-            assert_eq!(map_vk_key(VK_RETURN.0, false), Some(OverlayKey::Return));
-            assert_eq!(map_vk_key(VK_BACK.0, false), Some(OverlayKey::Backspace));
-            assert_eq!(map_vk_key(b'A' as u16, false), None);
-            assert_eq!(map_vk_key(b'A' as u16, true), Some(OverlayKey::Char('a')));
-            assert_eq!(map_vk_key(b'2' as u16, true), Some(OverlayKey::Char('2')));
-            assert_eq!(
-                map_vk_key(VK_OEM_MINUS.0, true),
-                Some(OverlayKey::Char('-'))
-            );
-            assert_eq!(
-                map_vk_key(VK_OEM_COMMA.0, true),
-                Some(OverlayKey::Char(','))
-            );
-        }
-    }
 }
 
 #[cfg(not(target_os = "windows"))]

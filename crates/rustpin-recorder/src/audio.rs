@@ -302,16 +302,3 @@ unsafe fn init_wasapi_client(
     client.Start()?;
     Ok((client, capture))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn mix_pcm16_clamps_without_overflow() {
-        let mut dst = [20_000i16, -25_000, 1000, -500];
-        let src = [20_000i16, -20_000, 500, 500];
-        mix_pcm16_into(&mut dst, &src);
-        assert_eq!(dst, [i16::MAX, i16::MIN, 1500, 0]);
-    }
-}

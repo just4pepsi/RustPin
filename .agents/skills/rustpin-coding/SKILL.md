@@ -57,4 +57,6 @@ description: >-
 2. 静态检查：`cargo clippy --workspace --all-targets -- -D warnings`
 3. 单元测试：`cargo test --workspace`
 
+**临时测试代码清理**：用于复现问题或临时验证的测试代码，测试完成后必须删除；只有长期保留的回归测试才可进入仓库。
+
 > 若终端提示 `linker 'link.exe' not found`，先通过 VS 2022 `vcvars64.bat` 初始化 MSVC 环境后再执行上述命令。

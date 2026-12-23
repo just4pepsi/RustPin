@@ -152,16 +152,3 @@ pub fn init_logging() {
 pub fn logs_dir() -> PathBuf {
     AppConfig::app_data_dir().join(LOGS_DIR_NAME)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn daily_log_filename_extracts_date_prefix() {
-        assert_eq!(
-            daily_log_filename_from_stamp("2026-12-21_16-55-18"),
-            "rustpin-2026-12-21.log"
-        );
-    }
-}

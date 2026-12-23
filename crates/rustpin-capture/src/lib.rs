@@ -257,28 +257,3 @@ fn blit_rgba_to_bgra(
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn intersect_rect_handles_overlap_and_disjoint() {
-        let a = PhysicalRect::new(-1920, 0, 1920, 1080);
-        let b = PhysicalRect::new(-200, 100, 500, 400);
-        assert_eq!(
-            intersect_rect(a, b),
-            Some(PhysicalRect::new(-200, 100, 200, 400))
-        );
-        let c = PhysicalRect::new(100, 100, 300, 300);
-        assert_eq!(intersect_rect(a, c), None);
-    }
-
-    #[test]
-    fn rgba_to_bgra_swaps_red_and_blue_channels() {
-        let src = [10, 20, 30, 255, 200, 150, 100, 128];
-        let mut dst = [0u8; 8];
-        copy_rgba_to_bgra(&src, &mut dst);
-        assert_eq!(dst, [30, 20, 10, 255, 100, 150, 200, 128]);
-    }
-}

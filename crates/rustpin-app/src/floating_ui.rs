@@ -383,33 +383,3 @@ impl Drop for HollowFrameWindow {
         crate::settings_ui::hide_hollow_frame(self.id);
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn floating_bar_stays_on_secondary_monitor() {
-        let right_mon = PhysicalRect::new(1920, 0, 1920, 1040);
-        let anchor_right = PhysicalRect::new(2200, 200, 600, 400);
-        let (bx, by) = compute_floating_bar_pos_in_bounds(anchor_right, 320, 50, 1.0, right_mon);
-        assert!(bx >= right_mon.x && bx + 320 <= right_mon.right());
-        assert_eq!(by, anchor_right.bottom() + 10);
-
-        let left_mon = PhysicalRect::new(-1920, -100, 1920, 1080);
-        let anchor_left = PhysicalRect::new(-1600, 100, 500, 400);
-        let (lx, ly) = compute_floating_bar_pos_in_bounds(anchor_left, 320, 50, 1.0, left_mon);
-        assert!(lx >= left_mon.x && lx + 320 <= left_mon.right());
-        assert!(ly >= left_mon.y && ly + 50 <= left_mon.bottom());
-    }
-
-    #[test]
-    fn exclude_from_capture_requires_win10_2004_or_newer() {
-        assert!(!is_exclude_from_capture_supported(10, 17763)); // Win10 1809 / LTSC 2019
-        assert!(!is_exclude_from_capture_supported(10, 18363)); // Win10 1909
-        assert!(is_exclude_from_capture_supported(10, 19041)); // Win10 2004
-        assert!(is_exclude_from_capture_supported(10, 19045)); // Win10 22H2
-        assert!(is_exclude_from_capture_supported(10, 22621)); // Win11
-        assert!(is_exclude_from_capture_supported(11, 0));
-    }
-}

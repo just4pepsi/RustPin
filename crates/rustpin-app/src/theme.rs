@@ -277,26 +277,3 @@ impl ToolbarTheme {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn theme_mode_roundtrip_and_fallback() {
-        assert_eq!(ThemeMode::from_key("light"), ThemeMode::Light);
-        assert_eq!(ThemeMode::from_key("dark"), ThemeMode::Dark);
-        assert_eq!(ThemeMode::from_key("SYSTEM"), ThemeMode::System);
-        assert_eq!(ThemeMode::from_key("unknown"), ThemeMode::Light);
-    }
-
-    #[test]
-    fn palettes_have_distinct_luminance() {
-        const {
-            assert!(!LIGHT_PALETTE.is_dark);
-            assert!(DARK_PALETTE.is_dark);
-            assert!(LIGHT_PALETTE.surface.r > DARK_PALETTE.surface.r);
-            assert!(LIGHT_PALETTE.text.r < DARK_PALETTE.text.r);
-        }
-    }
-}

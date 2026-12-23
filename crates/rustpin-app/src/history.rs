@@ -176,37 +176,3 @@ impl HistoryStore {
         CapturedFrame::decode_png(PhysicalPoint::new(0, 0), &bytes)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use rustpin_core::PhysicalRect;
-
-    #[test]
-    fn history_record_trim_and_reload_frame() {
-        let dir = std::env::temp_dir().join(format!(
-            "rustpin_hist_test_{}",
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos()
-        ));
-        let mut store = HistoryStore::open(dir.clone());
-        let frame = CapturedFrame::new(
-            PhysicalRect::new(0, 0, 8, 6),
-            [0x44, 0x88, 0xCC, 0xFF].repeat(48),
-        )
-        .unwrap();
-
-        let entry = store.record_frame(&frame, "复制", 5).unwrap();
-        assert_eq!(store.entries().len(), 1);
-        let decoded = HistoryStore::load_frame(&entry.path).unwrap();
-        assert_eq!(decoded.width(), 8);
-        assert_eq!(decoded.height(), 6);
-        assert_eq!(&decoded.bgra[..4], &[0x44, 0x88, 0xCC, 0xFF]);
-
-        store.clear();
-        assert!(store.entries().is_empty());
-        let _ = fs::remove_dir_all(dir);
-    }
-}

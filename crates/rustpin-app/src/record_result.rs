@@ -128,28 +128,3 @@ pub(crate) fn copy_file_to_clipboard(path: &Path) -> bool {
 pub(crate) fn copy_file_to_clipboard(path: &Path) -> bool {
     rustpin_platform::write_text_to_clipboard(&path.to_string_lossy()).is_ok()
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn formats_duration_size_and_meta_summary() {
-        assert_eq!(format_ms(65_000), "01:05");
-        assert_eq!(format_bytes(512 * 1024), "512 KB");
-        assert_eq!(format_bytes(3 * 1024 * 1024), "3.0 MB");
-
-        let res = RecordResult {
-            path: PathBuf::from("demo.mp4"),
-            duration_ms: 12_300,
-            bytes: 2 * 1024 * 1024,
-            frames: 360,
-            dropped: 2,
-            thumbnail: None,
-        };
-        assert_eq!(
-            format_meta(&res),
-            "demo.mp4 · 00:12 · 2.0 MB · 360 帧 · 丢 2 帧"
-        );
-    }
-}

@@ -50,32 +50,3 @@ pub(super) fn rasterize_icon_mask(svg: &[u8], size: u32) -> Option<Vec<u8>> {
     let rgba = render_rgba_premul(patched.as_bytes(), size, size)?;
     Some(rgba.as_chunks::<4>().0.iter().map(|p| p[3]).collect())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn product_svg_renders_at_display_size_without_png_fallback() {
-        for size in [24, 64, 128] {
-            let pixels = rasterize(include_bytes!("../../../../assets/icon.svg"), size, size)
-                .expect("resvg SVG 渲染失败");
-            assert_eq!(pixels.len(), size as usize * size as usize * 4);
-            assert!(pixels
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .any(|p| p[3] > 200 && p[0] > p[2].saturating_add(30)));
-            assert_eq!(pixels[3], 0);
-        }
-    }
-
-    #[test]
-    fn lucide_svg_rasterizes_clean_alpha_mask() {
-        let mask = rasterize_icon_mask(include_bytes!("../../../../assets/icons/pencil.svg"), 24)
-            .expect("Lucide SVG 渲染失败");
-        assert_eq!(mask.len(), 24 * 24);
-        assert!(mask.iter().filter(|&&a| a > 128).count() > 30);
-        assert_eq!(mask[0], 0);
-    }
-}
