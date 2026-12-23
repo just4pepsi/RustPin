@@ -89,3 +89,35 @@ jobs:
       - name: Run cross-platform unit tests on macOS
         run: |
           cargo test -p rustpin-core -p rustpin-platform -p rustpin-stitch -p rustpin-ocr -p rustpin-app
+
+  # 未来接入 Linux 时，取消下方注释并将 linux-check 加入 ci-gate.needs 即可，
+  # GitHub Rulesets 只需永久绑定一个必需检查项：`CI Gate`。
+  # linux-check:
+  #   name: Linux Check & Test
+  #   runs-on: ubuntu-latest
+  #   steps:
+  #     - uses: actions/checkout@v4
+  #     - uses: dtolnay/rust-toolchain@stable
+  #     - uses: Swatinem/rust-cache@v2
+  #     - run: cargo check -p rustpin-core -p rustpin-platform -p rustpin-stitch -p rustpin-ocr
+  #     - run: cargo test -p rustpin-core -p rustpin-platform -p rustpin-stitch -p rustpin-ocr
+
+  ci-gate:
+    name: CI Gate
+    if: always()
+    needs: [windows-check, macos-check]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify required platform checks
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "windows-check: ${{ needs.windows-check.result }}"
+          echo "macos-check: ${{ needs.macos-check.result }}"
+          if [[ "${{ needs.windows-check.result }}" != "success" ]]; then
+            echo "::error::windows-check did not succeed (${{ needs.windows-check.result }})"
+            exit 1
+          fi
+          # macOS 目前处于跨平台联调阶段，待稳定后取消下行注释即可纳入强阻断门禁：
+          # if [[ "${{ needs.macos-check.result }}" != "success" ]]; then exit 1; fi
+
