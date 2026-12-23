@@ -19,7 +19,10 @@ description: >-
   - `PATCH`：Bug 修复、交互细节与性能微调。
   - 预发布版本使用 `-rc.N` / `-beta.N` 后缀（`scripts/publish_cnb_release.ps1` 会自动将含 `-` 的标签标记为 prerelease）。
 - 版本号**单一事实源**在根目录 `Cargo.toml` 的 `[workspace.package].version`，7 个子 crate 通过 `version.workspace = true` 自动继承；升级版本后运行一次 `cargo check` 或 `cargo test` 同步刷新 `Cargo.lock`。
-- Git 标签格式固定为 `vX.Y.Z`（触发 `.github/workflows/ci.yml` 自动构建与双平台发布）。
+- **Git 标签与发布通道规则**：
+  - **`dev` 滚动预览包（Pre-release）**：每次推送 `dev` 分支自动触发构建与双端预发布（固定滚动标签 `dev`，`prerelease: true` + `make_latest: false`），产物命名为 `rustpin-dev.exe`、`rustpin-dev.exe.sha256`、`RustPin-dev-windows-x64.zip`。**不会**影响正式版用户的 `/releases/latest` 自动更新检查。
+  - **版本化预发布包（Pre-release）**：推送 `vX.Y.Z-dev.N` / `vX.Y.Z-beta.N` / `vX.Y.Z-rc.N` 标签触发预发布（同样标记 `prerelease: true` + `make_latest: false`），产物使用 `rustpin-dev.exe` 命名以防覆盖正式版。
+  - **正式版（Latest Release）**：推送 `vX.Y.Z` 标签触发正式发布（`prerelease: false` + `make_latest: true`），产物为 `rustpin.exe`、`rustpin.exe.sha256`、`RustPin-windows-x64.zip`。
 
 ## 2. 收集版本变更
 
@@ -51,7 +54,38 @@ description: >-
   - GitHub Releases：`https://github.com/just4pepsi/RustPin/releases/tag/vX.Y.Z`
   - 产物清单：`rustpin.exe`（Windows x64 单文件便携版）与 `rustpin.exe.sha256`（SHA-256 校验文件）
 
-## 4. 完整发版检查清单（`dev` → `release/*` → `main` → 回流 `dev`）
+## 4. Dev 发包流程（滚动预览包与版本化预发布）
+
+RustPin 区分 **dev 预览通道**与 **release 正式通道**，两者产物命名、标签与 GitHub Actions Artifact 均完全隔离：
+
+| 通道 | 触发方式 | 标签 | 产物文件名 | Actions Artifact | 是否推送正式版自动更新 |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **dev 滚动预览** | `git push origin dev` | `dev`（自动强推更新） | `rustpin-dev.exe` / `.sha256` / `RustPin-dev-windows-x64.zip` | `rustpin-dev-windows-x64` | 否（`prerelease: true`、`make_latest: false`） |
+| **版本化预发布** | `git push origin vX.Y.Z-rc.1`（或 `-beta.N` / `-dev.N`） | `vX.Y.Z-*` | `rustpin-dev.exe` / `.sha256` / `RustPin-dev-windows-x64.zip` | `rustpin-dev-windows-x64` | 否（`prerelease: true`、`make_latest: false`） |
+| **release 正式版** | 合入 `main` 并 `git push origin vX.Y.Z` | `vX.Y.Z` | `rustpin.exe` / `.sha256` / `RustPin-windows-x64.zip` | `rustpin-release-windows-x64` | 是（`prerelease: false`、`make_latest: true`） |
+
+### 云端 Dev 发包
+1. 确认工作区干净且本地 `cargo fmt`、`cargo clippy`、`cargo test` 通过。
+2. 推送至 `dev` 分支：`git push origin dev`。
+3. 等待 GitHub Actions 中 `windows-build` 自动完成：
+   - 生成并上传 Artifact `rustpin-dev-windows-x64`；
+   - 自动更新滚动标签 `dev` 并发布 **GitHub Pre-release**（`.../releases/tag/dev`）；
+   - 自动同步 `dev` 分支与 `dev` 标签至 CNB，并发布 **CNB Pre-release**（配置 `CNB_TOKEN` 时生效）。
+4. 若需保留固定测试快照，可打版本化预发布标签：`git tag -a vX.Y.Z-dev.1 -m "RustPin vX.Y.Z-dev.1"` 并 `git push origin vX.Y.Z-dev.1`。
+
+### 本地打包命令
+```powershell
+# 本地打包 dev 预览包（输出 dist/rustpin-dev.exe、.sha256、RustPin-dev-windows-x64.zip）
+.\scripts\package.ps1 -Channel dev
+
+# 本地打包 release 正式包（输出 dist/rustpin.exe、.sha256、RustPin-windows-x64.zip）
+.\scripts\package.ps1 -Channel release
+
+# 本地已跑完校验后快速重新打包（仅限本地调试）
+.\scripts\package.ps1 -Channel dev -SkipChecks
+```
+
+## 5. 正式发版检查清单（`dev` → `release/*` → `main` → 回流 `dev`）
 
 执行发版时按顺序逐项确认：
 
