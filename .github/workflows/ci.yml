@@ -141,8 +141,8 @@ jobs:
 
       - name: Check cross-platform crates on macOS
         run: |
-          cargo check -p rustpin-core -p rustpin-platform -p rustpin-capture -p rustpin-stitch -p rustpin-ocr -p rustpin-recorder
+          cargo check -p rustpin-core -p rustpin-platform -p rustpin-capture -p rustpin-stitch -p rustpin-ocr -p rustpin-recorder -p rustpin-app
 
       - name: Run cross-platform unit tests on macOS
         run: |
-          cargo test -p rustpin-core -p rustpin-platform -p rustpin-stitch -p rustpin-ocr
+          cargo test -p rustpin-core -p rustpin-platform -p rustpin-stitch -p rustpin-ocr -p rustpin-app
