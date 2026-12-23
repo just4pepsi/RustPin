@@ -20,7 +20,7 @@ use super::{
 };
 
 impl CaptureSession {
-    /// 选区完成后在选区下方生成主白色图标工具栏，触底时自动上翻；箭头/文本槽位附带 PixPin 风格下拉切换。
+    /// 选区完成后在选区下方生成主白色图标工具栏，触底时自动上翻；箭头/文本槽位附带下拉切换。
     pub fn toolbar_layout(&self) -> Option<ToolbarLayout> {
         if self.quick_copy_mode {
             return None;
@@ -55,7 +55,7 @@ impl CaptureSession {
         let mb = monitor.bounds;
         let m = ToolbarTheme::for_scale(monitor.scale_factor());
         let div_w = m.divider_w;
-        let chevron_w = (16.0 * m.scale).round() as i32;
+        let chevron_w = m.chevron_w;
         let editing_pin = self.pin_image_bounds.is_some();
         let has_qr = !self.qr_results.is_empty();
         let base_count = if editing_pin {
@@ -151,7 +151,7 @@ impl CaptureSession {
         })
     }
 
-    /// 箭头/折线 或 文本/水印 组合按钮的 PixPin 风格悬浮下拉切换菜单（默认在工具栏上方弹出，空间不足时下翻）。
+    /// 箭头/折线 或 文本/水印 组合按钮的悬浮下拉切换菜单（默认在工具栏上方弹出，空间不足时下翻）。
     pub fn toolbar_menu_layout(&self) -> Option<ToolbarMenuLayout> {
         if !matches!(
             self.toolbar_menu,
@@ -463,8 +463,8 @@ impl CaptureSession {
                 push_colors(&mut specs);
             }
             ToolKind::Mosaic => {
-                specs.push(Some((StyleWidget::ModeRect, sq)));
-                specs.push(Some((StyleWidget::ModeBrush, sq)));
+                specs.push(Some((StyleWidget::MosaicModeRect, sq)));
+                specs.push(Some((StyleWidget::MosaicModeBrush, sq)));
                 specs.push(Some((
                     StyleWidget::ThicknessBtn,
                     (64.0 * scale).round() as i32,
@@ -480,8 +480,8 @@ impl CaptureSession {
                 )));
             }
             ToolKind::Eraser => {
-                specs.push(Some((StyleWidget::ModeRect, sq)));
-                specs.push(Some((StyleWidget::ModeBrush, sq)));
+                specs.push(Some((StyleWidget::EraserModeRect, sq)));
+                specs.push(Some((StyleWidget::EraserModeBrush, sq)));
                 specs.push(Some((
                     StyleWidget::ThicknessBtn,
                     (64.0 * scale).round() as i32,
@@ -996,10 +996,8 @@ impl CaptureSession {
                     toggle_pop(&mut self.style_popover, StylePopover::ArrowStyle)
                 }
                 StyleWidget::ThicknessBtn | StyleWidget::FontSizeBtn | StyleWidget::StepSizeBtn => {
-                    toggle_pop(
-                        &mut self.style_popover,
-                        StylePopover::Slider(SliderTarget::MainSize),
-                    )
+                    // 悬浮已自动展开滑块，点击按钮时保持展开而非立即收起，便于用户点击或滚轮微调。
+                    self.style_popover = StylePopover::Slider(SliderTarget::MainSize);
                 }
                 StyleWidget::CornerRadiusBtn => toggle_pop(
                     &mut self.style_popover,
@@ -1030,20 +1028,20 @@ impl CaptureSession {
                 StyleWidget::StepFormatPill => {
                     toggle_pop(&mut self.style_popover, StylePopover::StepFormat)
                 }
-                StyleWidget::ModeRect => {
-                    if self.canvas.active_tool == Some(ToolKind::Mosaic) {
-                        self.canvas.mosaic_mode = StrokeMode::Rect;
-                    } else if self.canvas.active_tool == Some(ToolKind::Eraser) {
-                        self.canvas.eraser_mode = StrokeMode::Rect;
-                    }
+                StyleWidget::MosaicModeRect => {
+                    self.canvas.mosaic_mode = StrokeMode::Rect;
                     self.style_popover = StylePopover::None;
                 }
-                StyleWidget::ModeBrush => {
-                    if self.canvas.active_tool == Some(ToolKind::Mosaic) {
-                        self.canvas.mosaic_mode = StrokeMode::Brush;
-                    } else if self.canvas.active_tool == Some(ToolKind::Eraser) {
-                        self.canvas.eraser_mode = StrokeMode::Brush;
-                    }
+                StyleWidget::MosaicModeBrush => {
+                    self.canvas.mosaic_mode = StrokeMode::Brush;
+                    self.style_popover = StylePopover::None;
+                }
+                StyleWidget::EraserModeRect => {
+                    self.canvas.eraser_mode = StrokeMode::Rect;
+                    self.style_popover = StylePopover::None;
+                }
+                StyleWidget::EraserModeBrush => {
+                    self.canvas.eraser_mode = StrokeMode::Brush;
                     self.style_popover = StylePopover::None;
                 }
                 StyleWidget::MosaicEffectPill => {
@@ -1300,6 +1298,43 @@ impl CaptureSession {
                 self.style_popover = StylePopover::None;
             }
         }
+    }
+
+    /// 当激活画笔模式橡皮擦且光标位于选区画布内（未悬停工具栏/样式条/弹层）时，返回预览圆环 `(中心点, 直径)`。
+    pub fn eraser_brush_cursor(&self) -> Option<(PhysicalPoint, u32)> {
+        if self.canvas.active_tool != Some(ToolKind::Eraser)
+            || self.canvas.eraser_mode != StrokeMode::Brush
+            || self.color_picker.is_some()
+            || self.size_editor.is_some()
+            || !matches!(self.drag, DragMode::Idle | DragMode::Drawing { .. })
+        {
+            return None;
+        }
+        let sel = self.selection?;
+        if !sel.contains(self.cursor) {
+            return None;
+        }
+        if self.drag == DragMode::Idle {
+            let on_ui = self.hovered_action.is_some()
+                || self.hovered_style.is_some()
+                || self.point_in_toolbar_menu(self.cursor)
+                || self.hit_toolbar(self.cursor).is_some()
+                || self.hit_style_bar(self.cursor).is_some()
+                || self
+                    .style_bar_layout()
+                    .is_some_and(|b| b.bar_rect.contains(self.cursor))
+                || self.popup_layout().is_some_and(|p| match p {
+                    PopupLayout::LineStyles { rect, .. }
+                    | PopupLayout::ArrowStyles { rect, .. }
+                    | PopupLayout::StepFormats { rect, .. }
+                    | PopupLayout::MosaicEffects { rect, .. }
+                    | PopupLayout::Slider { rect, .. } => rect.contains(self.cursor),
+                });
+            if on_ui {
+                return None;
+            }
+        }
+        Some((self.cursor, self.canvas.eraser_size))
     }
 
     /// 判断光标是否命中选区左上角「宽 × 高」尺寸徽标，命中时返回该徽标的全局矩形（用于点击展开内联编辑条）。

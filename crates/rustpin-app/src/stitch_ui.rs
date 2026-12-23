@@ -586,10 +586,8 @@ pub fn spawn_stitch_session(owner: WindowHandle, rect: PhysicalRect) -> Result<(
     let direction = StitchDirection::Vertical;
     let stitcher = ScrollStitcher::with_direction(&first_frame, direction);
 
-    let frame = HollowFrameWindow::new(rect, ACCENT);
     let scale = scale_factor_for_rect(rect);
-    let bar_w = (378.0 * scale).round() as i32;
-    let bar_h = (54.0 * scale).round() as i32;
+    let (bar_w, bar_h) = crate::theme::ToolbarTheme::for_scale(scale).stitch_bar_initial_size();
     let (bar_x, bar_y) = compute_floating_bar_pos(rect, bar_w, bar_h, scale);
     let bar_rect = PhysicalRect::new(bar_x, bar_y, bar_w as u32, bar_h as u32);
 
@@ -605,10 +603,11 @@ pub fn spawn_stitch_session(owner: WindowHandle, rect: PhysicalRect) -> Result<(
         on_capture_timer,
     );
 
+    // 先完成全部状态与缩略图首帧采样，再在同一批次显示工具栏、缩略图与蓝框，避免逐窗弹出。
     let mut state = StitchSessionState {
         rect,
         scale,
-        _frame: frame,
+        _frame: HollowFrameWindow::empty(),
         preview_hwnd_raw: 0,
         bar_hwnd_raw: 0,
         popup_hwnd_raw: 0,
@@ -627,9 +626,10 @@ pub fn spawn_stitch_session(owner: WindowHandle, rect: PhysicalRect) -> Result<(
     };
     let init_snap = state.bar_snapshot(Some((bar_x, bar_y)));
     let preview_snap = build_preview_snapshot(&mut state);
-    ACTIVE_STITCH.with(|slot| *slot.borrow_mut() = Some(state));
     crate::settings_ui::show_stitch_bar(init_snap);
     crate::settings_ui::show_stitch_preview(preview_snap);
+    state._frame = HollowFrameWindow::new(rect, ACCENT);
+    ACTIVE_STITCH.with(|slot| *slot.borrow_mut() = Some(state));
 
     info!(
         width = rect.width,

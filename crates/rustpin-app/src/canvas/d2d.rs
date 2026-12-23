@@ -287,6 +287,7 @@ pub(super) fn render_canvas_d2d(
                     brush_radius,
                     effect,
                     strength,
+                    cutouts,
                 } => {
                     draw_mosaic_annotation(
                         *mode,
@@ -295,6 +296,7 @@ pub(super) fn render_canvas_d2d(
                         *brush_radius,
                         *effect,
                         *strength,
+                        cutouts,
                         dib.pixels_mut(),
                         dib_stride,
                         rh,

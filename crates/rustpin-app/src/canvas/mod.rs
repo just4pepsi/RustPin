@@ -208,6 +208,112 @@ pub struct PolylineDraft {
     pub drag_start: PhysicalPoint,
 }
 
+/// 马赛克/模糊标注上的局部擦除挖空区域（支持框选矩形与画笔连续轨迹）。
+#[derive(Debug, Clone)]
+pub enum MosaicCutout {
+    Rect(PhysicalRect),
+    Brush {
+        points: Vec<PhysicalPoint>,
+        radius: f32,
+    },
+}
+
+impl MosaicCutout {
+    pub(super) fn bounds(&self) -> PhysicalRect {
+        match self {
+            Self::Rect(r) => *r,
+            Self::Brush { points, radius } => {
+                let Some(&first) = points.first() else {
+                    return PhysicalRect::default();
+                };
+                let (mut x0, mut y0, mut x1, mut y1) = (first.x, first.y, first.x, first.y);
+                for p in &points[1..] {
+                    x0 = x0.min(p.x);
+                    y0 = y0.min(p.y);
+                    x1 = x1.max(p.x);
+                    y1 = y1.max(p.y);
+                }
+                let pad = radius.ceil().max(1.0) as i32 + 1;
+                PhysicalRect::new(
+                    x0 - pad,
+                    y0 - pad,
+                    (x1 - x0 + pad * 2 + 1).max(0) as u32,
+                    (y1 - y0 + pad * 2 + 1).max(0) as u32,
+                )
+            }
+        }
+    }
+
+    fn translate(&mut self, dx: i32, dy: i32) {
+        match self {
+            Self::Rect(r) => *r = r.translated(dx, dy),
+            Self::Brush { points, .. } => {
+                for p in points {
+                    *p = PhysicalPoint::new(p.x + dx, p.y + dy);
+                }
+            }
+        }
+    }
+}
+
+/// 计算马赛克标注的完整像素包围盒（与光栅化时的方块画笔尺寸保持一致）。
+pub(super) fn mosaic_bounds(
+    mode: StrokeMode,
+    rect: PhysicalRect,
+    points: &[PhysicalPoint],
+    brush_radius: f32,
+) -> Option<PhysicalRect> {
+    match mode {
+        StrokeMode::Rect => (rect.width > 0 && rect.height > 0).then_some(rect),
+        StrokeMode::Brush => {
+            let &first = points.first()?;
+            let r = brush_radius.round().max(4.0) as i32;
+            let (mut x0, mut y0, mut x1, mut y1) = (first.x, first.y, first.x, first.y);
+            for p in &points[1..] {
+                x0 = x0.min(p.x);
+                y0 = y0.min(p.y);
+                x1 = x1.max(p.x);
+                y1 = y1.max(p.y);
+            }
+            Some(PhysicalRect::new(
+                x0 - r,
+                y0 - r,
+                (x1 - x0 + r * 2).max(0) as u32,
+                (y1 - y0 + r * 2).max(0) as u32,
+            ))
+        }
+    }
+}
+
+#[inline]
+fn rect_covers(outer: PhysicalRect, inner: PhysicalRect) -> bool {
+    outer.width > 0
+        && outer.height > 0
+        && outer.x <= inner.x
+        && outer.y <= inner.y
+        && outer.right() >= inner.right()
+        && outer.bottom() >= inner.bottom()
+}
+
+#[derive(Debug, Clone)]
+enum UndoOp {
+    AddItem,
+    ReplaceItems {
+        items: Vec<Annotation>,
+        next_step: u32,
+    },
+}
+
+#[derive(Debug, Clone)]
+struct EraserStroke {
+    prev_items: Vec<Annotation>,
+    prev_next_step: u32,
+    last_pt: PhysicalPoint,
+    modified: bool,
+    /// 当前拖动过程中每个马赛克图元已追加的活跃画笔挖空索引 `(item_idx, cutout_idx)`。
+    active_cutouts: Vec<(usize, usize)>,
+}
+
 #[derive(Debug, Clone)]
 pub enum Annotation {
     Shape {
@@ -264,6 +370,7 @@ pub enum Annotation {
         brush_radius: f32,
         effect: MosaicEffect,
         strength: u32,
+        cutouts: Vec<MosaicCutout>,
     },
     Watermark {
         text: String,
@@ -422,6 +529,9 @@ pub struct AnnotationCanvas {
     pub eraser_mode: StrokeMode,
     pub eraser_size: u32,
     last_drawn_index: Option<usize>,
+    history_undo: Vec<UndoOp>,
+    history_redo: Vec<UndoOp>,
+    eraser_stroke: Option<EraserStroke>,
 }
 
 impl Default for AnnotationCanvas {
@@ -463,6 +573,9 @@ impl Default for AnnotationCanvas {
             eraser_mode: StrokeMode::Brush,
             eraser_size: 16,
             last_drawn_index: None,
+            history_undo: Vec::new(),
+            history_redo: Vec::new(),
+            eraser_stroke: None,
         }
     }
 }
@@ -470,6 +583,27 @@ impl Default for AnnotationCanvas {
 impl AnnotationCanvas {
     pub fn is_editing_text(&self) -> bool {
         self.editing_text.is_some() || self.editing_watermark
+    }
+
+    fn push_item(&mut self, item: Annotation) {
+        self.redo_stack.clear();
+        self.history_redo.clear();
+        self.items.push(item);
+        self.history_undo.push(UndoOp::AddItem);
+        self.last_drawn_index = Some(self.items.len() - 1);
+    }
+
+    fn commit_eraser_stroke(&mut self) {
+        if let Some(stroke) = self.eraser_stroke.take() {
+            if stroke.modified {
+                self.redo_stack.clear();
+                self.history_redo.clear();
+                self.history_undo.push(UndoOp::ReplaceItems {
+                    items: stroke.prev_items,
+                    next_step: stroke.prev_next_step,
+                });
+            }
+        }
     }
 
     /// 激活水印工具时若尚无水印则立即创建一条全选区斜铺水印，做到即点即见。
@@ -481,8 +615,7 @@ impl AnnotationCanvas {
         {
             return;
         }
-        self.redo_stack.clear();
-        self.items.push(Annotation::Watermark {
+        self.push_item(Annotation::Watermark {
             text: self.watermark_text.clone(),
             color: self.watermark_color,
             font_size: self.watermark_size,
@@ -711,7 +844,7 @@ impl AnnotationCanvas {
         }
     }
 
-    /// 开始或追加折线顶点（参考 PixPin：连续左键定点，支持按住 Shift 45°/正交吸附）。
+    /// 开始或追加折线顶点（连续左键定点，支持按住 Shift 45°/正交吸附）。
     pub fn click_polyline_point(&mut self, pt: PhysicalPoint, snap_angle: bool) {
         self.commit_text();
         if let Some(d) = self.polyline_draft.as_mut() {
@@ -805,16 +938,14 @@ impl AnnotationCanvas {
             return false;
         };
         if d.points.len() >= 2 {
-            self.redo_stack.clear();
             let seg_count = d.points.len() - 1;
-            self.items.push(Annotation::Polyline {
+            self.push_item(Annotation::Polyline {
                 points: d.points,
                 controls: vec![None; seg_count],
                 color: d.color,
                 thickness: d.thickness,
                 line_style: d.line_style,
             });
-            self.last_drawn_index = Some(self.items.len() - 1);
             true
         } else {
             false
@@ -1066,14 +1197,24 @@ impl AnnotationCanvas {
         None
     }
 
-    /// 更新当前活动框选马赛克的矩形范围。
+    /// 更新当前活动框选马赛克的矩形范围（平移时同步移动局部擦除挖空区域）。
     pub fn update_active_mosaic_rect(&mut self, next_rect: PhysicalRect) {
         if let Some(Annotation::Mosaic {
             mode: StrokeMode::Rect,
             rect,
+            cutouts,
             ..
         }) = self.last_drawn_index.and_then(|i| self.items.get_mut(i))
         {
+            if next_rect.width == rect.width && next_rect.height == rect.height {
+                let dx = next_rect.x - rect.x;
+                let dy = next_rect.y - rect.y;
+                if dx != 0 || dy != 0 {
+                    for c in cutouts.iter_mut() {
+                        c.translate(dx, dy);
+                    }
+                }
+            }
             *rect = next_rect;
         }
     }
@@ -1284,7 +1425,14 @@ impl AnnotationCanvas {
                 changed
             }
             Some(ToolKind::Eraser) => {
-                let next = (self.eraser_size as i32 + delta * 2).clamp(6, 100) as u32;
+                let step = if self.eraser_size < 12 {
+                    1
+                } else if self.eraser_size < 30 {
+                    2
+                } else {
+                    4
+                };
+                let next = (self.eraser_size as i32 + delta * step).clamp(6, 100) as u32;
                 let changed = next != self.eraser_size;
                 self.eraser_size = next;
                 changed
@@ -1329,6 +1477,7 @@ impl AnnotationCanvas {
     pub fn toggle_tool(&mut self, tool: ToolKind) {
         self.commit_text();
         self.commit_polyline();
+        self.commit_eraser_stroke();
         self.draft = None;
         self.eraser_rect = None;
         self.last_drawn_index = None;
@@ -1352,6 +1501,7 @@ impl AnnotationCanvas {
         }
         self.commit_text();
         self.commit_polyline();
+        self.commit_eraser_stroke();
         self.draft = None;
         self.eraser_rect = None;
         self.last_drawn_index = None;
@@ -1362,7 +1512,11 @@ impl AnnotationCanvas {
     }
 
     pub fn can_undo(&self) -> bool {
-        !self.items.is_empty() || self.polyline_draft.is_some()
+        !self.items.is_empty() || !self.history_undo.is_empty() || self.polyline_draft.is_some()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.redo_stack.is_empty() || !self.history_redo.is_empty()
     }
 
     pub fn undo(&mut self) -> bool {
@@ -1370,8 +1524,33 @@ impl AnnotationCanvas {
             return true;
         }
         self.commit_text();
+        self.commit_eraser_stroke();
         self.draft = None;
         self.last_drawn_index = None;
+        if let Some(op) = self.history_undo.pop() {
+            match op {
+                UndoOp::AddItem => {
+                    let Some(item) = self.items.pop() else {
+                        return false;
+                    };
+                    if matches!(item, Annotation::Step { .. }) {
+                        self.next_step = self.next_step.saturating_sub(1).max(1);
+                    }
+                    self.redo_stack.push(item);
+                    self.history_redo.push(UndoOp::AddItem);
+                    return true;
+                }
+                UndoOp::ReplaceItems { items, next_step } => {
+                    let cur_items = std::mem::replace(&mut self.items, items);
+                    let cur_step = std::mem::replace(&mut self.next_step, next_step);
+                    self.history_redo.push(UndoOp::ReplaceItems {
+                        items: cur_items,
+                        next_step: cur_step,
+                    });
+                    return true;
+                }
+            }
+        }
         let Some(item) = self.items.pop() else {
             return false;
         };
@@ -1383,7 +1562,32 @@ impl AnnotationCanvas {
     }
 
     pub fn redo(&mut self) -> bool {
+        self.commit_eraser_stroke();
         self.last_drawn_index = None;
+        if let Some(op) = self.history_redo.pop() {
+            match op {
+                UndoOp::AddItem => {
+                    let Some(item) = self.redo_stack.pop() else {
+                        return false;
+                    };
+                    if matches!(item, Annotation::Step { .. }) {
+                        self.next_step += 1;
+                    }
+                    self.items.push(item);
+                    self.history_undo.push(UndoOp::AddItem);
+                    return true;
+                }
+                UndoOp::ReplaceItems { items, next_step } => {
+                    let cur_items = std::mem::replace(&mut self.items, items);
+                    let cur_step = std::mem::replace(&mut self.next_step, next_step);
+                    self.history_undo.push(UndoOp::ReplaceItems {
+                        items: cur_items,
+                        next_step: cur_step,
+                    });
+                    return true;
+                }
+            }
+        }
         let Some(item) = self.redo_stack.pop() else {
             return false;
         };
@@ -1400,8 +1604,11 @@ impl AnnotationCanvas {
         self.draft = None;
         self.polyline_draft = None;
         self.eraser_rect = None;
+        self.eraser_stroke = None;
         self.items.clear();
         self.redo_stack.clear();
+        self.history_undo.clear();
+        self.history_redo.clear();
         self.last_drawn_index = None;
         self.next_step = 1;
     }
@@ -1461,8 +1668,7 @@ impl AnnotationCanvas {
             return;
         };
         if !edit.text.trim().is_empty() {
-            self.redo_stack.clear();
-            self.items.push(Annotation::Text {
+            self.push_item(Annotation::Text {
                 pos: edit.pos,
                 text: edit.text,
                 color: edit.color,
@@ -1471,7 +1677,6 @@ impl AnnotationCanvas {
                 italic: edit.italic,
                 outline: edit.outline,
             });
-            self.last_drawn_index = Some(self.items.len() - 1);
         }
     }
 
@@ -1536,15 +1741,13 @@ impl AnnotationCanvas {
             ToolKind::Step => {
                 let number = self.next_step;
                 self.next_step += 1;
-                self.redo_stack.clear();
-                self.items.push(Annotation::Step {
+                self.push_item(Annotation::Step {
                     center: pt,
                     number,
                     format: self.step_format,
                     color: self.color,
                     size: self.step_size,
                 });
-                self.last_drawn_index = Some(self.items.len() - 1);
             }
             ToolKind::Mosaic => {
                 self.draft = Some(Annotation::Mosaic {
@@ -1554,10 +1757,20 @@ impl AnnotationCanvas {
                     brush_radius: self.mosaic_brush_size as f32 * 0.5,
                     effect: self.mosaic_effect,
                     strength: self.mosaic_strength,
+                    cutouts: Vec::new(),
                 });
             }
             ToolKind::Eraser => match self.eraser_mode {
-                StrokeMode::Brush => self.erase_at(pt),
+                StrokeMode::Brush => {
+                    self.eraser_stroke = Some(EraserStroke {
+                        prev_items: self.items.clone(),
+                        prev_next_step: self.next_step,
+                        last_pt: pt,
+                        modified: false,
+                        active_cutouts: Vec::new(),
+                    });
+                    self.erase_brush_segment(pt, pt);
+                }
                 StrokeMode::Rect => {
                     self.eraser_rect = Some(PhysicalRect::new(pt.x, pt.y, 1, 1));
                 }
@@ -1568,7 +1781,13 @@ impl AnnotationCanvas {
     pub fn update_draw(&mut self, anchor: PhysicalPoint, pt: PhysicalPoint) {
         if self.active_tool == Some(ToolKind::Eraser) {
             match self.eraser_mode {
-                StrokeMode::Brush => self.erase_at(pt),
+                StrokeMode::Brush => {
+                    let prev = self.eraser_stroke.as_ref().map(|s| s.last_pt).unwrap_or(pt);
+                    if let Some(s) = self.eraser_stroke.as_mut() {
+                        s.last_pt = pt;
+                    }
+                    self.erase_brush_segment(prev, pt);
+                }
                 StrokeMode::Rect => {
                     self.eraser_rect = Some(PhysicalRect::from_points(anchor, pt));
                 }
@@ -1616,10 +1835,13 @@ impl AnnotationCanvas {
     }
 
     pub fn finish_draw(&mut self) {
+        if self.eraser_stroke.is_some() {
+            self.commit_eraser_stroke();
+            return;
+        }
         if let Some(area) = self.eraser_rect.take() {
             if area.width >= 4 && area.height >= 4 {
-                self.items.retain(|item| !item.intersects_rect(area));
-                self.last_drawn_index = None;
+                self.erase_rect_area(area);
             }
             return;
         }
@@ -1645,17 +1867,167 @@ impl AnnotationCanvas {
             }
         };
         if valid {
-            self.redo_stack.clear();
-            self.items.push(draft);
-            self.last_drawn_index = Some(self.items.len() - 1);
+            self.push_item(draft);
         }
     }
 
-    fn erase_at(&mut self, pt: PhysicalPoint) {
-        let r = self.eraser_size as f32 * 0.5;
-        if let Some(idx) = self.items.iter().rposition(|item| item.hit_test(pt, r)) {
+    /// 框选橡皮擦：马赛克仅挖空框选重叠部分（完全覆盖时才整体移除），其余矢量标注沿用整项擦除逻辑。
+    fn erase_rect_area(&mut self, area: PhysicalRect) {
+        let prev_items = self.items.clone();
+        let prev_next_step = self.next_step;
+        let mut modified = false;
+
+        let mut next_items = Vec::with_capacity(self.items.len());
+        for mut item in self.items.drain(..) {
+            match &mut item {
+                Annotation::Mosaic {
+                    mode,
+                    rect,
+                    points,
+                    brush_radius,
+                    cutouts,
+                    ..
+                } => {
+                    if let Some(bounds) = mosaic_bounds(*mode, *rect, points, *brush_radius) {
+                        if bounds.intersect(&area).is_some() {
+                            modified = true;
+                            if rect_covers(area, bounds) {
+                                continue;
+                            }
+                            cutouts.push(MosaicCutout::Rect(area));
+                        }
+                    }
+                    next_items.push(item);
+                }
+                _ => {
+                    if item.intersects_rect(area) {
+                        modified = true;
+                        continue;
+                    }
+                    next_items.push(item);
+                }
+            }
+        }
+        self.items = next_items;
+        if modified {
+            self.redo_stack.clear();
+            self.history_redo.clear();
+            self.history_undo.push(UndoOp::ReplaceItems {
+                items: prev_items,
+                next_step: prev_next_step,
+            });
+            self.last_drawn_index = None;
+        }
+    }
+
+    /// 画笔橡皮擦：马赛克仅沿着实际擦拭轨迹局部挖空还原，其余矢量标注触碰时整体移除。
+    fn erase_brush_segment(&mut self, prev: PhysicalPoint, cur: PhysicalPoint) {
+        let r = (self.eraser_size as f32 * 0.5).max(1.0);
+        let pad = r.ceil() as i32 + 1;
+        let seg_bbox = PhysicalRect::new(
+            prev.x.min(cur.x) - pad,
+            prev.y.min(cur.y) - pad,
+            (prev.x.max(cur.x) - prev.x.min(cur.x) + pad * 2 + 1).max(0) as u32,
+            (prev.y.max(cur.y) - prev.y.min(cur.y) + pad * 2 + 1).max(0) as u32,
+        );
+
+        let mut modified = false;
+        let mut active_cutouts = self
+            .eraser_stroke
+            .as_mut()
+            .map(|s| std::mem::take(&mut s.active_cutouts))
+            .unwrap_or_default();
+
+        for (idx, item) in self.items.iter_mut().enumerate() {
+            let Annotation::Mosaic {
+                mode,
+                rect,
+                points,
+                brush_radius,
+                cutouts,
+                ..
+            } = item
+            else {
+                continue;
+            };
+            let Some(bounds) = mosaic_bounds(*mode, *rect, points, *brush_radius) else {
+                continue;
+            };
+            if bounds.intersect(&seg_bbox).is_none() {
+                continue;
+            }
+
+            let existing = active_cutouts
+                .iter()
+                .position(|&(item_idx, _)| item_idx == idx);
+            let extended = if let Some(pos) = existing {
+                let (_, cutout_idx) = active_cutouts[pos];
+                if let Some(MosaicCutout::Brush { points: cpts, .. }) = cutouts.get_mut(cutout_idx)
+                {
+                    // 仅在上一笔轨迹仍连续连接到 prev 时追加，避免移出再移入时错误连线挖空中间区域。
+                    if cpts.last().copied() == Some(prev) {
+                        if cur != prev {
+                            cpts.push(cur);
+                        }
+                        true
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                }
+            } else {
+                false
+            };
+
+            if !extended {
+                let pts = if prev == cur {
+                    vec![cur]
+                } else {
+                    vec![prev, cur]
+                };
+                let new_idx = cutouts.len();
+                cutouts.push(MosaicCutout::Brush {
+                    points: pts,
+                    radius: r,
+                });
+                if let Some(pos) = existing {
+                    active_cutouts[pos].1 = new_idx;
+                } else {
+                    active_cutouts.push((idx, new_idx));
+                }
+            }
+            modified = true;
+        }
+
+        if let Some(idx) = self
+            .items
+            .iter()
+            .rposition(|item| !matches!(item, Annotation::Mosaic { .. }) && item.hit_test(cur, r))
+        {
             let removed = self.items.remove(idx);
-            self.redo_stack.push(removed);
+            active_cutouts.retain_mut(|(item_idx, _)| {
+                if *item_idx == idx {
+                    return false;
+                }
+                if *item_idx > idx {
+                    *item_idx -= 1;
+                }
+                true
+            });
+            if self.eraser_stroke.is_none() {
+                self.redo_stack.push(removed);
+            }
+            modified = true;
+        }
+
+        if let Some(s) = self.eraser_stroke.as_mut() {
+            s.active_cutouts = active_cutouts;
+            if modified {
+                s.modified = true;
+            }
+        }
+        if modified {
             self.last_drawn_index = None;
         }
     }
@@ -2078,6 +2450,7 @@ fn hash_annotation(item: &Annotation, h: &mut DefaultHasher) {
             brush_radius,
             effect,
             strength,
+            cutouts,
         } => {
             5u8.hash(h);
             (*mode as u8, *effect as u8, strength).hash(h);
@@ -2086,6 +2459,23 @@ fn hash_annotation(item: &Annotation, h: &mut DefaultHasher) {
             points.len().hash(h);
             for p in points {
                 (p.x, p.y).hash(h);
+            }
+            cutouts.len().hash(h);
+            for c in cutouts {
+                match c {
+                    MosaicCutout::Rect(r) => {
+                        0u8.hash(h);
+                        (r.x, r.y, r.width, r.height).hash(h);
+                    }
+                    MosaicCutout::Brush { points, radius } => {
+                        1u8.hash(h);
+                        radius.to_bits().hash(h);
+                        points.len().hash(h);
+                        for p in points {
+                            (p.x, p.y).hash(h);
+                        }
+                    }
+                }
             }
         }
         Annotation::Watermark {

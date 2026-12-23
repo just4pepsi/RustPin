@@ -1,4 +1,4 @@
-import { Palette } from "../theme.slint";
+import { Palette, ToolbarSpec } from "../theme.slint";
 
 component BarChipBtn inherits Rectangle {
     in property <string> label;
@@ -6,9 +6,9 @@ component BarChipBtn inherits Rectangle {
     in property <bool> enabled-btn: true;
     callback clicked(float);
 
-    height: 30px;
-    width: max(54px, lbl.preferred-width + 26px);
-    border-radius: 7px;
+    height: ToolbarSpec.chip-h;
+    width: max(50px, lbl.preferred-width + 22px);
+    border-radius: ToolbarSpec.btn-radius;
     background: !root.enabled-btn
         ? transparent
         : root.active
@@ -62,9 +62,9 @@ component BarIconBtn inherits Rectangle {
     in property <color> icon-color: Palette.text-primary;
     callback clicked(float);
 
-    width: 30px;
-    height: 30px;
-    border-radius: 7px;
+    width: ToolbarSpec.btn-size;
+    height: ToolbarSpec.btn-size;
+    border-radius: ToolbarSpec.btn-radius;
     background: !root.enabled-btn
         ? transparent
         : root.active
@@ -74,8 +74,8 @@ component BarIconBtn inherits Rectangle {
         : (ta.has-hover ? Palette.bg-btn-hover : transparent);
 
     Image {
-        width: 17px;
-        height: 17px;
+        width: ToolbarSpec.icon-size;
+        height: ToolbarSpec.icon-size;
         source: root.icon-src;
         colorize: !root.enabled-btn
             ? Palette.text-muted.with-alpha(0.45)
@@ -105,7 +105,7 @@ export component RecordBarWindow inherits Window {
     always-on-top: true;
     background: transparent;
     width: self.card-w + 12px;
-    height: 54px;
+    height: ToolbarSpec.bar-h + 10px;
 
     in-out property <bool> dark-mode: false;
     changed dark-mode => { Palette.dark = self.dark-mode; }
@@ -129,7 +129,7 @@ export component RecordBarWindow inherits Window {
     property <bool> dragging: false;
     property <length> press-x: 0px;
     property <length> press-y: 0px;
-    property <length> card-w: root.phase == 0 ? 378px : (root.phase == 1 ? 392px : 444px);
+    property <length> card-w: content-row.preferred-width;
 
     FocusScope {
         width: root.width;
@@ -146,8 +146,8 @@ export component RecordBarWindow inherits Window {
             x: 6px;
             y: 5px;
             width: root.card-w;
-            height: 44px;
-            border-radius: 12px;
+            height: ToolbarSpec.bar-h;
+            border-radius: ToolbarSpec.bar-radius;
             background: Palette.bg-card;
             border-width: 1px;
             border-color: Palette.border;
@@ -155,25 +155,25 @@ export component RecordBarWindow inherits Window {
             drop-shadow-offset-y: 2px;
             drop-shadow-color: Palette.dark ? #00000066 : #0f172a20;
 
-            HorizontalLayout {
-                padding-left: 6px;
-                padding-right: 8px;
-                spacing: 4px;
+            content-row := HorizontalLayout {
+                padding-left: ToolbarSpec.pad-x;
+                padding-right: ToolbarSpec.pad-x;
+                spacing: ToolbarSpec.gap;
                 alignment: start;
 
-                // 左侧 6 点抓手拖拽区
+                // 左侧 6 点抓手拖拽区（几何与主工具栏 draw_toolbar_grip 完全一致）
                 Rectangle {
-                    width: 16px;
-                    height: 36px;
+                    width: ToolbarSpec.grip-w;
+                    height: ToolbarSpec.btn-size;
                     y: (parent.height - self.height) / 2;
 
                     for row in 3: Rectangle {
                         for col in 2: Rectangle {
-                            x: 3px + col * 6px;
-                            y: 9px + row * 7px;
-                            width: 3px;
-                            height: 3px;
-                            border-radius: 2px;
+                            x: parent.width / 2 - 3.3px + col * 4.4px;
+                            y: parent.height / 2 - 5.3px + row * 4.2px;
+                            width: 2.2px;
+                            height: 2.2px;
+                            border-radius: 1.1px;
                             background: Palette.text-muted.with-alpha(0.55);
                         }
                     }
@@ -194,8 +194,7 @@ export component RecordBarWindow inherits Window {
                             if root.dragging {
                                 root.drag-moved(
                                     (self.mouse-x - root.press-x) / 1px,
-                                    (self.mouse-y - root.press-y) / 1px
-                                );
+                                    (self.mouse-y - root.press-y) / 1px);
                             }
                         }
                     }
@@ -244,16 +243,16 @@ export component RecordBarWindow inherits Window {
 
                 Rectangle {
                     width: 1px;
-                    height: 22px;
+                    height: max(8px, ToolbarSpec.bar-h - 18px);
                     y: (parent.height - self.height) / 2;
                     background: Palette.border;
                 }
 
                 if root.phase != 0: Rectangle {
                     y: (parent.height - self.height) / 2;
-                    height: 24px;
-                    width: max(46px, timer-lbl.preferred-width + 14px);
-                    border-radius: 12px;
+                    height: max(18px, ToolbarSpec.chip-h - 4px);
+                    width: max(44px, timer-lbl.preferred-width + 12px);
+                    border-radius: self.height / 2;
                     background: root.phase == 2
                         ? Palette.danger.with-alpha(0.14)
                         : Palette.bg-tag-blue;

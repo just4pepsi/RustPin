@@ -18,8 +18,9 @@ use crate::render::Surface;
 use crate::session::ToolbarAction;
 use crate::text::{measure_text_width, TextAlign, TextRun, TextStyle};
 use crate::theme::{
-    ACCENT, ACCENT_HOVER, CONTROL_BORDER, DANGER_BTN_HOVER, TEXT_HINT, TEXT_MUTED, TOOLBAR_ACTIVE,
-    TOOLBAR_BG, TOOLBAR_BORDER, TOOLBAR_HOVER, TOOLBAR_ICON, TOOLBAR_ICON_DISABLED, WHITE,
+    ToolbarTheme, ACCENT, ACCENT_HOVER, CONTROL_BORDER, DANGER_BTN_HOVER, TEXT_HINT, TEXT_MUTED,
+    TOOLBAR_ACTIVE, TOOLBAR_BG, TOOLBAR_BORDER, TOOLBAR_HOVER, TOOLBAR_ICON, TOOLBAR_ICON_DISABLED,
+    WHITE,
 };
 
 use super::state::{EditorTool, ImageEditorDoc, StripAxisMode, StripOrientation};
@@ -176,10 +177,11 @@ impl EditorLayout {
             ),
         });
 
-        // 3. 底部栏右侧：紧凑单排工具与导出操作栏
-        let btn_sz = (30.0 * s).round() as i32;
-        let btn_gap = (3.0 * s).round() as i32;
-        let div_w = (11.0 * s).round() as i32;
+        // 3. 底部栏右侧：紧凑单排工具与导出操作栏（与全局 ToolbarTheme 保持一致）
+        let t = ToolbarTheme::for_scale(s);
+        let btn_sz = t.btn_size;
+        let btn_gap = t.gap;
+        let div_w = t.divider_w;
         let btn_y = footer_y + (footer_h - btn_sz) / 2;
 
         let groups: [&[EditorControl]; 4] = [
@@ -1968,9 +1970,10 @@ fn draw_chrome_and_toolbar_buttons(
     hovered: Option<EditorControl>,
 ) {
     let s = layout.scale;
-    let btn_r = 6.0 * s;
-    let icon_box = 18.5 * s;
-    let cap_icon_box = 16.0 * s;
+    let t = ToolbarTheme::for_scale(s);
+    let btn_r = t.btn_radius;
+    let icon_box = t.icon_size;
+    let cap_icon_box = (t.icon_size * 0.875).round().max(10.0);
 
     for hit in &layout.hits {
         let hov = hovered == Some(hit.id);

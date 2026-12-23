@@ -1,4 +1,4 @@
-import { Palette } from "../theme.slint";
+import { Palette, ToolbarSpec } from "../theme.slint";
 
 component StitchIconBtn inherits Rectangle {
     in property <image> icon-src;
@@ -8,9 +8,9 @@ component StitchIconBtn inherits Rectangle {
     in property <color> icon-color: Palette.text-primary;
     callback clicked(float);
 
-    width: 30px;
-    height: 30px;
-    border-radius: 7px;
+    width: ToolbarSpec.btn-size;
+    height: ToolbarSpec.btn-size;
+    border-radius: ToolbarSpec.btn-radius;
     background: root.primary-tint
         ? (ta.has-hover ? Palette.accent-hover : Palette.accent)
         : root.active
@@ -18,8 +18,8 @@ component StitchIconBtn inherits Rectangle {
         : (ta.has-hover ? Palette.bg-btn-hover : transparent);
 
     Image {
-        width: 17px;
-        height: 17px;
+        width: ToolbarSpec.icon-size;
+        height: ToolbarSpec.icon-size;
         source: root.icon-src;
         colorize: root.primary-tint
             ? #ffffff
@@ -46,8 +46,8 @@ export component StitchBarWindow inherits Window {
     no-frame: true;
     always-on-top: true;
     background: transparent;
-    width: 378px;
-    height: 54px;
+    width: self.card-w + 12px;
+    height: ToolbarSpec.bar-h + 10px;
 
     in-out property <bool> dark-mode: false;
     changed dark-mode => { Palette.dark = self.dark-mode; }
@@ -66,6 +66,7 @@ export component StitchBarWindow inherits Window {
     property <bool> dragging: false;
     property <length> press-x: 0px;
     property <length> press-y: 0px;
+    property <length> card-w: content-row.preferred-width;
 
     FocusScope {
         width: root.width;
@@ -81,9 +82,9 @@ export component StitchBarWindow inherits Window {
         Rectangle {
             x: 6px;
             y: 5px;
-            width: parent.width - 12px;
-            height: 44px;
-            border-radius: 12px;
+            width: root.card-w;
+            height: ToolbarSpec.bar-h;
+            border-radius: ToolbarSpec.bar-radius;
             background: Palette.bg-card;
             border-width: 1px;
             border-color: Palette.border;
@@ -91,25 +92,25 @@ export component StitchBarWindow inherits Window {
             drop-shadow-offset-y: 2px;
             drop-shadow-color: Palette.dark ? #00000066 : #0f172a20;
 
-            HorizontalLayout {
-                padding-left: 6px;
-                padding-right: 8px;
-                spacing: 4px;
+            content-row := HorizontalLayout {
+                padding-left: ToolbarSpec.pad-x;
+                padding-right: ToolbarSpec.pad-x;
+                spacing: ToolbarSpec.gap;
                 alignment: start;
 
-                // 左侧 6 点抓手拖拽区
+                // 左侧 6 点抓手拖拽区（几何与主工具栏 draw_toolbar_grip 完全一致）
                 Rectangle {
-                    width: 16px;
-                    height: 36px;
+                    width: ToolbarSpec.grip-w;
+                    height: ToolbarSpec.btn-size;
                     y: (parent.height - self.height) / 2;
 
                     for row in 3: Rectangle {
                         for col in 2: Rectangle {
-                            x: 3px + col * 6px;
-                            y: 9px + row * 7px;
-                            width: 3px;
-                            height: 3px;
-                            border-radius: 2px;
+                            x: parent.width / 2 - 3.3px + col * 4.4px;
+                            y: parent.height / 2 - 5.3px + row * 4.2px;
+                            width: 2.2px;
+                            height: 2.2px;
+                            border-radius: 1.1px;
                             background: Palette.text-muted.with-alpha(0.55);
                         }
                     }
@@ -133,8 +134,7 @@ export component StitchBarWindow inherits Window {
                             if root.dragging {
                                 root.drag-moved(
                                     (self.mouse-x - root.press-x) / 1px,
-                                    (self.mouse-y - root.press-y) / 1px
-                                );
+                                    (self.mouse-y - root.press-y) / 1px);
                             }
                         }
                     }
@@ -143,9 +143,9 @@ export component StitchBarWindow inherits Window {
                 // 方向与实时尺寸下拉芯片
                 Rectangle {
                     y: (parent.height - self.height) / 2;
-                    height: 30px;
-                    width: 120px;
-                    border-radius: 7px;
+                    height: ToolbarSpec.chip-h;
+                    width: 118px;
+                    border-radius: ToolbarSpec.btn-radius;
                     background: root.popup-open
                         ? Palette.bg-nav-active
                         : (dir-ta.has-hover ? Palette.bg-btn-hover : transparent);
@@ -198,7 +198,7 @@ export component StitchBarWindow inherits Window {
 
                 Rectangle {
                     width: 1px;
-                    height: 22px;
+                    height: max(8px, ToolbarSpec.bar-h - 18px);
                     y: (parent.height - self.height) / 2;
                     background: Palette.border;
                 }
@@ -208,8 +208,8 @@ export component StitchBarWindow inherits Window {
                     icon-src: root.auto-scrolling
                         ? @image-url("../../../../assets/icons/refresh-cw.svg")
                         : (root.is-horizontal
-                            ? @image-url("../../../../assets/icons/circle-chevrons-right.svg")
-                            : @image-url("../../../../assets/icons/circle-chevrons-down.svg"));
+                        ? @image-url("../../../../assets/icons/circle-chevrons-right.svg")
+                        : @image-url("../../../../assets/icons/circle-chevrons-down.svg"));
                     active: root.auto-scrolling;
                     spinning: root.auto-scrolling;
                     clicked(ax) => { root.btn-clicked("auto_scroll", ax); }
@@ -242,7 +242,7 @@ export component StitchBarWindow inherits Window {
 
                 StitchIconBtn {
                     y: (parent.height - self.height) / 2;
-                    icon-src: @image-url("../../../../assets/icons/check.svg");
+                    icon-src: @image-url("../../../../assets/icons/copy.svg");
                     primary-tint: true;
                     clicked(ax) => { root.btn-clicked("copy", ax); }
                 }

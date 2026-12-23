@@ -4,6 +4,21 @@
 use super::pin_host::{apply_pin_win32_styles, find_pin_hwnd};
 use super::*;
 
+/// 将 Rust `theme::ToolbarTheme` 单一配置源同步到 Slint 全局 `ToolbarSpec`（1x 逻辑像素，由 Slint 按窗口 DPI 自动缩放）。
+fn sync_toolbar_spec(spec: &ToolbarSpec<'_>) {
+    let t = theme::ToolbarTheme::for_scale(1.0);
+    spec.set_icon_size(t.icon_size);
+    spec.set_btn_size(t.btn_size as f32);
+    spec.set_pad_x(t.pad_x as f32);
+    spec.set_pad_y(t.pad_y as f32);
+    spec.set_gap(t.gap as f32);
+    spec.set_grip_w(t.grip_w as f32);
+    spec.set_bar_h(t.bar_h as f32);
+    spec.set_bar_radius(t.bar_radius);
+    spec.set_btn_radius(t.btn_radius);
+    spec.set_chip_h(t.chip_h as f32);
+}
+
 fn report_record_bar_rects() {
     let (bar_rc, popup_rc) = SLINT_CTX.with(|slot| {
         let borrow = slot.borrow();
@@ -58,6 +73,7 @@ fn ensure_record_bar_window() -> Option<RecordBarWindow> {
             return None;
         }
     };
+    sync_toolbar_spec(&win.global::<ToolbarSpec>());
     win.on_btn_clicked(|kind, anchor_x| {
         crate::record_ui::post_bar_event(crate::record_ui::RecordBarEvent::Button {
             kind: kind.to_string(),
@@ -185,9 +201,14 @@ pub(super) fn show_record_bar_on_slint_thread(snap: crate::record_ui::RecordBarS
             slint::PhysicalPosition::new(px, py),
         ));
     }
+    #[cfg(target_os = "windows")]
+    if let Some(h) = find_pin_hwnd("RustPin.RecordBar") {
+        hollow_frame_host::disable_window_transitions(HWND(h as *mut _));
+    }
     let _ = bar.show();
     #[cfg(target_os = "windows")]
     if let Some(h) = find_pin_hwnd("RustPin.RecordBar") {
+        hollow_frame_host::disable_window_transitions(HWND(h as *mut _));
         apply_pin_win32_styles(h, false);
     }
 
@@ -209,9 +230,14 @@ pub(super) fn show_record_bar_on_slint_thread(snap: crate::record_ui::RecordBarS
             popup.window().set_position(slint::WindowPosition::Physical(
                 slint::PhysicalPosition::new(px, py),
             ));
+            #[cfg(target_os = "windows")]
+            if let Some(h) = find_pin_hwnd("RustPin.RecordPopup") {
+                hollow_frame_host::disable_window_transitions(HWND(h as *mut _));
+            }
             let _ = popup.show();
             #[cfg(target_os = "windows")]
             if let Some(h) = find_pin_hwnd("RustPin.RecordPopup") {
+                hollow_frame_host::disable_window_transitions(HWND(h as *mut _));
                 apply_pin_win32_styles(h, false);
             }
         }
@@ -286,6 +312,7 @@ fn ensure_stitch_bar_window() -> Option<StitchBarWindow> {
             return None;
         }
     };
+    sync_toolbar_spec(&win.global::<ToolbarSpec>());
     win.on_btn_clicked(|kind, anchor_x| {
         crate::stitch_ui::post_bar_event(crate::stitch_ui::StitchBarEvent::Button {
             kind: kind.to_string(),
@@ -351,9 +378,14 @@ pub(super) fn show_stitch_bar_on_slint_thread(snap: crate::stitch_ui::StitchBarS
             slint::PhysicalPosition::new(px, py),
         ));
     }
+    #[cfg(target_os = "windows")]
+    if let Some(h) = find_pin_hwnd("RustPin.StitchBar") {
+        hollow_frame_host::disable_window_transitions(HWND(h as *mut _));
+    }
     let _ = bar.show();
     #[cfg(target_os = "windows")]
     if let Some(h) = find_pin_hwnd("RustPin.StitchBar") {
+        hollow_frame_host::disable_window_transitions(HWND(h as *mut _));
         apply_pin_win32_styles(h, false);
     }
 
@@ -378,9 +410,14 @@ pub(super) fn show_stitch_bar_on_slint_thread(snap: crate::stitch_ui::StitchBarS
             popup.window().set_position(slint::WindowPosition::Physical(
                 slint::PhysicalPosition::new(px, py),
             ));
+            #[cfg(target_os = "windows")]
+            if let Some(h) = find_pin_hwnd("RustPin.RecordPopup") {
+                hollow_frame_host::disable_window_transitions(HWND(h as *mut _));
+            }
             let _ = popup.show();
             #[cfg(target_os = "windows")]
             if let Some(h) = find_pin_hwnd("RustPin.RecordPopup") {
+                hollow_frame_host::disable_window_transitions(HWND(h as *mut _));
                 apply_pin_win32_styles(h, false);
             }
         }
@@ -431,9 +468,14 @@ pub(super) fn show_stitch_preview_on_slint_thread(snap: crate::stitch_ui::Stitch
     win.window().set_position(slint::WindowPosition::Physical(
         slint::PhysicalPosition::new(snap.x, snap.y),
     ));
+    #[cfg(target_os = "windows")]
+    if let Some(h) = find_pin_hwnd("RustPin.StitchPreview") {
+        hollow_frame_host::disable_window_transitions(HWND(h as *mut _));
+    }
     let _ = win.show();
     #[cfg(target_os = "windows")]
     if let Some(h) = find_pin_hwnd("RustPin.StitchPreview") {
+        hollow_frame_host::disable_window_transitions(HWND(h as *mut _));
         apply_pin_win32_styles(h, false);
     }
     report_stitch_bar_hwnds();

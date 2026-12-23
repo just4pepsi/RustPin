@@ -265,24 +265,32 @@ mod imp {
         }
     }
 
-    fn cursor_resource(cursor: OverlayCursor) -> PCWSTR {
+    fn cursor_resource(cursor: OverlayCursor) -> Option<PCWSTR> {
         match cursor {
-            OverlayCursor::Arrow => IDC_ARROW,
-            OverlayCursor::Hand => IDC_HAND,
-            OverlayCursor::Cross => IDC_CROSS,
-            OverlayCursor::SizeAll => IDC_SIZEALL,
-            OverlayCursor::IBeam => IDC_IBEAM,
-            OverlayCursor::SizeNs => IDC_SIZENS,
-            OverlayCursor::SizeEw => IDC_SIZEWE,
-            OverlayCursor::SizeNwSe => IDC_SIZENWSE,
-            OverlayCursor::SizeNeSw => IDC_SIZENESW,
+            OverlayCursor::Arrow => Some(IDC_ARROW),
+            OverlayCursor::Hand => Some(IDC_HAND),
+            OverlayCursor::Cross => Some(IDC_CROSS),
+            OverlayCursor::SizeAll => Some(IDC_SIZEALL),
+            OverlayCursor::IBeam => Some(IDC_IBEAM),
+            OverlayCursor::SizeNs => Some(IDC_SIZENS),
+            OverlayCursor::SizeEw => Some(IDC_SIZEWE),
+            OverlayCursor::SizeNwSe => Some(IDC_SIZENWSE),
+            OverlayCursor::SizeNeSw => Some(IDC_SIZENESW),
+            OverlayCursor::Hidden => None,
         }
     }
 
     fn apply_win32_cursor(cursor: OverlayCursor) {
         unsafe {
-            if let Ok(hcursor) = LoadCursorW(None, cursor_resource(cursor)) {
-                SetCursor(hcursor);
+            match cursor_resource(cursor) {
+                Some(res) => {
+                    if let Ok(hcursor) = LoadCursorW(None, res) {
+                        SetCursor(hcursor);
+                    }
+                }
+                None => {
+                    SetCursor(windows::Win32::UI::WindowsAndMessaging::HCURSOR::default());
+                }
             }
         }
     }

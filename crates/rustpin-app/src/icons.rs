@@ -13,16 +13,16 @@ use crate::canvas::ToolKind;
 use crate::render::Surface;
 use crate::session::ToolbarAction;
 
-/// 工具栏图标尺寸换算：Lucide 图标内容占 24×24 视口比例高于旧版手绘 SDF，按光学尺寸缩小至一致。
+/// 工具栏图标尺寸换算：直接由 `theme::TOOLBAR_ICON_SIZE` 统一驱动，确保修改一处全局同步。
 #[inline]
 pub(crate) fn toolbar_icon_box_px(icon_scale: f32) -> f32 {
-    16.5 * icon_scale
+    crate::theme::TOOLBAR_ICON_SIZE * icon_scale
 }
 
-/// 二级样式条与设置侧边栏图标尺寸换算（基于 `scale` 映射到 24×24 图标盒）。
+/// 二级样式条与设置侧边栏图标尺寸换算（同样随 `theme::TOOLBAR_ICON_SIZE` 等比缩放）。
 #[inline]
 pub(crate) fn ui_icon_box_px(scale: f32) -> f32 {
-    16.5 * scale
+    crate::theme::TOOLBAR_UI_ICON_SIZE * scale
 }
 
 /// 统一收录全部运行时光栅化的 Lucide SVG 图标标识。

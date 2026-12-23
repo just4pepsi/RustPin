@@ -367,6 +367,10 @@ pub(crate) struct HollowFrameWindow {
 }
 
 impl HollowFrameWindow {
+    pub(crate) fn empty() -> Self {
+        Self { id: 0 }
+    }
+
     pub(crate) fn new(rect: PhysicalRect, border_color: Rgba) -> Self {
         let id = NEXT_HOLLOW_FRAME_ID.fetch_add(1, Ordering::Relaxed);
         crate::settings_ui::show_hollow_frame(id, rect, border_color);
@@ -374,12 +378,16 @@ impl HollowFrameWindow {
     }
 
     pub(crate) fn set_color(&self, border_color: Rgba) {
-        crate::settings_ui::set_hollow_frame_color(self.id, border_color);
+        if self.id != 0 {
+            crate::settings_ui::set_hollow_frame_color(self.id, border_color);
+        }
     }
 }
 
 impl Drop for HollowFrameWindow {
     fn drop(&mut self) {
-        crate::settings_ui::hide_hollow_frame(self.id);
+        if self.id != 0 {
+            crate::settings_ui::hide_hollow_frame(self.id);
+        }
     }
 }

@@ -49,6 +49,7 @@ pub enum OverlayCursor {
     SizeEw = 6,
     SizeNwSe = 7,
     SizeNeSw = 8,
+    Hidden = 9,
 }
 
 /// 跨平台键盘事件抽象，由 `overlay_host` 从 Slint `KeyEvent` 映射。
@@ -658,6 +659,8 @@ impl OverlayShared {
             && s.hit_test(gp) == HitTarget::Inside
         {
             OverlayCursor::SizeAll
+        } else if s.eraser_brush_cursor().is_some() {
+            OverlayCursor::Hidden
         } else if s.canvas.active_tool.is_some() && s.hit_test(gp) == HitTarget::Inside {
             OverlayCursor::Cross
         } else {

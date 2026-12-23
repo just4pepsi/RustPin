@@ -10,6 +10,21 @@ export global TooltipHost {
     in-out property <length> anchor-y: 0px;
 }
 
+// 全局工具栏尺寸规格：默认值与 Rust 端 `theme.rs` 的 `TOOLBAR_*` 常量保持一致，
+// 运行时由宿主从 `ToolbarTheme::for_scale(1.0)` 覆盖，实现全应用单一配置源。
+export global ToolbarSpec {
+    in-out property <length> icon-size: 18px;
+    in-out property <length> btn-size: 32px;
+    in-out property <length> pad-x: 9px;
+    in-out property <length> pad-y: 5px;
+    in-out property <length> gap: 3px;
+    in-out property <length> grip-w: 16px;
+    in-out property <length> bar-h: 42px;
+    in-out property <length> bar-radius: 9px;
+    in-out property <length> btn-radius: 6px;
+    in-out property <length> chip-h: 28px;
+}
+
 export global Palette {
     in-out property <bool> dark: false;
 

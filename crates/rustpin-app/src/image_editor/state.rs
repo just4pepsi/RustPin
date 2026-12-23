@@ -445,7 +445,7 @@ impl ImageEditorDoc {
     }
 
     pub fn can_redo(&self) -> bool {
-        !self.canvas.redo_stack.is_empty() || !self.image_redo.is_empty()
+        self.canvas.can_redo() || !self.image_redo.is_empty()
     }
 
     pub fn undo(&mut self) -> bool {

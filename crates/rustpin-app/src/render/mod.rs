@@ -5,7 +5,7 @@
 //!   （[`render_monitor_incremental`]），通过不动点脏区传播与局部矩形合并，将 4K 拖拽单帧耗时降至亚毫秒级；
 //! - [`surface`]：32 位 BGRA 软件像素画布与抗锯齿 SDF 基础绘图原语；
 //! - [`toolbar`]：主工具栏、下拉切换菜单、二级样式条、滑块弹层及活动图形/折线控点；
-//! - [`color_picker`]：PixPin 风格标注调色板浮窗（SV 方格、色相/透明度滑轨、吸管与格式输入）；
+//! - [`color_picker`]：标注调色板浮窗（SV 方格、色相/透明度滑轨、吸管与格式输入）；
 //! - [`overlays`]：选区边框/手柄/尺寸胶囊、自动避让快捷键提示卡、像素放大镜与屏幕像素标尺。
 
 mod color_picker;
@@ -39,9 +39,9 @@ use self::overlays::{
     draw_shortcut_guide, draw_shortcut_guide_with_layout, draw_size_editor, magnifier_panel_rect,
 };
 use self::toolbar::{
-    collect_active_shape_bounds, collect_arrow_handle_bounds, collect_mosaic_rect_bounds,
-    collect_polyline_handle_bounds, collect_style_bar_bounds, collect_toolbar_bounds,
-    draw_active_shape_handles, draw_style_bar, draw_toolbar,
+    collect_active_shape_bounds, collect_arrow_handle_bounds, collect_eraser_cursor_bounds,
+    collect_mosaic_rect_bounds, collect_polyline_handle_bounds, collect_style_bar_bounds,
+    collect_toolbar_bounds, draw_active_shape_handles, draw_style_bar, draw_toolbar,
 };
 /// 预计算单块显示器的压暗底图，原始高亮像素直接从 `session.snapshot` 零拷贝读取，
 /// 兼顾高刷屏拖拽纯 memcpy 流畅度与较低截屏峰值内存（省去一整份全屏原图副本）。
@@ -128,6 +128,10 @@ enum LayerKey {
         controls: Vec<Option<PhysicalPoint>>,
         is_draft: bool,
         hovering_curve: Option<usize>,
+    },
+    EraserBrushCursor {
+        center: PhysicalPoint,
+        diameter: u32,
     },
     Toolbar {
         bar_rect: PhysicalRect,
@@ -485,6 +489,16 @@ pub fn render_monitor_incremental(
                 mon_local,
                 &mut curr_rects[LAYER_SHAPE_HANDLES],
             );
+        } else if let Some((center, diameter)) = session.eraser_brush_cursor() {
+            curr_keys[LAYER_SHAPE_HANDLES] = LayerKey::EraserBrushCursor { center, diameter };
+            collect_eraser_cursor_bounds(
+                center,
+                diameter,
+                mb,
+                scale,
+                mon_local,
+                &mut curr_rects[LAYER_SHAPE_HANDLES],
+            );
         }
     }
 
@@ -685,7 +699,7 @@ pub fn render_monitor_incremental(
         }
     }
 
-    // 1: 原图 OCR / 翻译叠加层（PixPin 风格扫描动画 + 可选中原文/译文卡片 + 迷你切换条）
+    // 1: 原图 OCR / 翻译叠加层（扫描动画 + 可选中原文/译文卡片 + 迷你切换条）
     if session.ocr_overlay.is_active() {
         curr_keys[LAYER_OCR_OVERLAY] = LayerKey::OcrOverlay {
             revision: session.ocr_overlay.revision,

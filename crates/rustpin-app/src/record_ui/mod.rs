@@ -168,10 +168,8 @@ pub fn is_active() -> bool {
 pub fn spawn_record_session(owner: WindowHandle, rect: PhysicalRect) -> Result<(), PlatformError> {
     close_active_record();
 
-    let frame = HollowFrameWindow::new(rect, ACCENT);
     let scale = scale_factor_for_rect(rect);
-    let bar_w = (390.0 * scale).round() as i32;
-    let bar_h = (54.0 * scale).round() as i32;
+    let (bar_w, bar_h) = crate::theme::ToolbarTheme::for_scale(scale).record_bar_initial_size();
     let (bar_x, bar_y) = compute_floating_bar_pos(rect, bar_w, bar_h, scale);
 
     let esc_guard = GlobalEscGuard::register(owner, HOTKEY_ESC_RECORD);
@@ -205,10 +203,11 @@ pub fn spawn_record_session(owner: WindowHandle, rect: PhysicalRect) -> Result<(
         );
     }
 
-    let state = RecordSessionState {
+    // 先完成配置读取、键鼠钩子与定时器初始化，再在同一批次显示工具栏与蓝框，避免蓝框先于工具栏弹出。
+    let mut state = RecordSessionState {
         rect,
         scale,
-        frame,
+        frame: HollowFrameWindow::empty(),
         esc_guard,
         phase: RecordPhase::Idle,
         delay_idx: 3, // 默认 3 秒倒计时
@@ -230,8 +229,9 @@ pub fn spawn_record_session(owner: WindowHandle, rect: PhysicalRect) -> Result<(
     };
 
     let init_snap = state.snapshot(Some((bar_x, bar_y)));
-    ACTIVE_RECORD.with(|slot| *slot.borrow_mut() = Some(state));
     crate::settings_ui::show_record_bar(init_snap);
+    state.frame = HollowFrameWindow::new(rect, ACCENT);
+    ACTIVE_RECORD.with(|slot| *slot.borrow_mut() = Some(state));
 
     info!(
         width = rect.width,

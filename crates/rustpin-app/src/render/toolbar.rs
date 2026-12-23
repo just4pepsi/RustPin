@@ -1,11 +1,11 @@
-//! 主工具栏、PixPin 风格下拉切换菜单、二级样式条与活动图形/折线控点渲染。
+//! 主工具栏、下拉切换菜单、二级样式条与活动图形/折线控点渲染。
 //!
 //! 每个绘图组件同时提供对应的 collect_*_bounds 外包脏区计算函数，与增量渲染器严格对齐，
 //! 保证悬浮气泡、投影与弹层三角箭头在局部 BitBlt 刷新时零残影、零裁剪。
 
 use rustpin_core::{PhysicalPoint, PhysicalRect, Rgba};
 
-use crate::canvas::{ArrowStyle, LineStyle, ShapeKind, StrokeMode, ToolKind};
+use crate::canvas::{ArrowStyle, LineStyle, ShapeKind, StrokeMode};
 use crate::floating_ui::{draw_tooltip_card, measure_tooltip};
 use crate::icons::{
     draw_checkmark_icon, draw_chevron_icon, draw_corner_radius_icon, draw_external_link_icon,
@@ -441,8 +441,8 @@ pub(super) fn draw_toolbar(
         crate::theme::palette().border,
     );
 
-    // 左侧 6 点抓手装饰。
-    let grip_cx = bar_local.x as f32 + 12.0 * scale;
+    // 左侧 6 点抓手装饰（居中于 grip 槽位，与 Slint 工具栏保持一致）。
+    let grip_cx = bar_local.x as f32 + theme.pad_x as f32 + theme.grip_w as f32 * 0.5;
     let grip_cy = bar_local.y as f32 + bar_local.height as f32 * 0.5;
     draw_toolbar_grip(surface, grip_cx, grip_cy, scale);
 
@@ -534,7 +534,7 @@ pub(super) fn draw_toolbar(
         );
     }
 
-    // 箭头/折线 与 文本/水印 组合下拉触发小三角按钮（紧贴槽位右侧，风格对齐 PixPin）。
+    // 箭头/折线 与 文本/水印 组合下拉触发小三角按钮（紧贴槽位右侧）。
     for (chev_rect, menu_kind, toggle_action) in [
         (
             layout.arrow_chevron_rect,
@@ -575,7 +575,7 @@ pub(super) fn draw_toolbar(
         );
     }
 
-    // 打开下拉切换菜单时绘制 PixPin 风格白底圆角选项卡片（不再重叠按钮提示气泡）。
+    // 打开下拉切换菜单时绘制白底圆角选项卡片（不再重叠按钮提示气泡）。
     if let Some(menu) = session.toolbar_menu_layout() {
         let menu_local = PhysicalRect::new(
             menu.rect.x - mb.x,
@@ -624,7 +624,7 @@ pub(super) fn draw_toolbar(
                 ToolbarAction::Tool(kind),
                 icon_cx,
                 icon_cy,
-                scale * 1.05,
+                theme.icon_scale * 0.94,
                 icon_color,
             );
 
@@ -777,7 +777,7 @@ pub(super) fn draw_toolbar(
                     ToolbarAction::Copy,
                     copy_icx,
                     copy_icy,
-                    scale * 0.96,
+                    theme.icon_scale * 0.9,
                     crate::theme::palette().text,
                 );
             }
@@ -1456,10 +1456,10 @@ pub(super) fn draw_style_bar(
                     },
                 });
             }
-            StyleWidget::ModeRect => {
-                let active = match session.canvas.active_tool {
-                    Some(ToolKind::Mosaic) => session.canvas.mosaic_mode == StrokeMode::Rect,
-                    Some(ToolKind::Eraser) => session.canvas.eraser_mode == StrokeMode::Rect,
+            StyleWidget::MosaicModeRect | StyleWidget::EraserModeRect => {
+                let active = match item.widget {
+                    StyleWidget::MosaicModeRect => session.canvas.mosaic_mode == StrokeMode::Rect,
+                    StyleWidget::EraserModeRect => session.canvas.eraser_mode == StrokeMode::Rect,
                     _ => false,
                 };
                 let c = if active {
@@ -1477,10 +1477,10 @@ pub(super) fn draw_style_bar(
                 };
                 draw_mode_rect_icon(surface, cx, cy, scale, c);
             }
-            StyleWidget::ModeBrush => {
-                let active = match session.canvas.active_tool {
-                    Some(ToolKind::Mosaic) => session.canvas.mosaic_mode == StrokeMode::Brush,
-                    Some(ToolKind::Eraser) => session.canvas.eraser_mode == StrokeMode::Brush,
+            StyleWidget::MosaicModeBrush | StyleWidget::EraserModeBrush => {
+                let active = match item.widget {
+                    StyleWidget::MosaicModeBrush => session.canvas.mosaic_mode == StrokeMode::Brush,
+                    StyleWidget::EraserModeBrush => session.canvas.eraser_mode == StrokeMode::Brush,
                     _ => false,
                 };
                 let c = if active {
@@ -2081,6 +2081,35 @@ fn draw_popover_caret(
     );
 }
 
+fn eraser_crosshair_metrics(scale: f32) -> (f32, f32) {
+    let gap = 1.5 * scale.clamp(1.0, 2.0);
+    let arm = (3.5 * scale).round().max(3.0);
+    (gap, arm)
+}
+
+pub(super) fn collect_eraser_cursor_bounds(
+    center: PhysicalPoint,
+    diameter: u32,
+    mb: PhysicalRect,
+    scale: f32,
+    mon_local: PhysicalRect,
+    out: &mut Vec<PhysicalRect>,
+) {
+    let (gap, arm) = eraser_crosshair_metrics(scale);
+    let extent = ((diameter as f32 * 0.5).max(3.0) + gap + arm).ceil() as i32 + 4;
+    let side = (extent * 2 + 1) as u32;
+    push_clamped(
+        out,
+        PhysicalRect::new(
+            center.x - mb.x - extent,
+            center.y - mb.y - extent,
+            side,
+            side,
+        ),
+        mon_local,
+    );
+}
+
 /// 绘制活动图形的 8 点方框缩放控点、矩形圆角控点，以及折线绘制/二次编辑时的顶点圆形控点。
 pub(super) fn draw_active_shape_handles(
     surface: &mut Surface<'_>,
@@ -2172,6 +2201,33 @@ pub(super) fn draw_active_shape_handles(
                 surface.stroke_circle(mx, my, 4.6 * scale, stroke, ACCENT);
                 surface.fill_circle(mx, my, 1.7 * scale, ACCENT);
             }
+            return;
+        }
+        if let Some((center, diameter)) = session.eraser_brush_cursor() {
+            let cx = (center.x - mb.x) as f32;
+            let cy = (center.y - mb.y) as f32;
+            let r = (diameter as f32 * 0.5).max(3.0);
+            let (gap, arm) = eraser_crosshair_metrics(scale);
+            let halo = Rgba::new(0xFF, 0xFF, 0xFF, 0xE8);
+            let ink = Rgba::new(0x1F, 0x23, 0x29, 0xE0);
+
+            // 中间空心双环圆严格对应实际擦拭直径，四周向外延伸四条十字准星短线包裹圆环。
+            let inner = r + gap;
+            let outer = inner + arm;
+            let arms = [
+                (cx - outer, cy, cx - inner, cy),
+                (cx + inner, cy, cx + outer, cy),
+                (cx, cy - outer, cx, cy - inner),
+                (cx, cy + inner, cx, cy + outer),
+            ];
+            for &(x0, y0, x1, y1) in &arms {
+                surface.draw_line_aa(x0, y0, x1, y1, 2.8, halo);
+            }
+            for &(x0, y0, x1, y1) in &arms {
+                surface.draw_line_aa(x0, y0, x1, y1, 1.2, ink);
+            }
+            surface.stroke_circle(cx, cy, r + 1.0, 1.4, halo);
+            surface.stroke_circle(cx, cy, r, 1.2, ink);
         }
         return;
     };

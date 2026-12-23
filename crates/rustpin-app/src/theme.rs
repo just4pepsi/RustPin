@@ -219,8 +219,25 @@ pub const FONT_SIZE_UI_CAPTION: f32 = 11.5;
 pub const FONT_SIZE_MONO_SEMIBOLD: f32 = 13.0;
 pub const FONT_SIZE_MONO_REGULAR: f32 = 12.0;
 
-/// 所有工具栏（主截图 / 长截图 / 录屏）共享的布局、圆角、线宽与图标缩放规范。
-/// 后续调整工具栏外观风格，只需修改此配置即可全局同步生效。
+/// 全局工具栏统一尺寸配置（1x 逻辑像素，紧凑比例）。
+/// 修改此处常量即可同步更新主截图工具栏、录屏工具栏、长截图工具栏、图像编辑器工具栏与二级样式条图标。
+pub const TOOLBAR_ICON_SIZE: f32 = 18.0;
+pub const TOOLBAR_UI_ICON_SIZE: f32 = TOOLBAR_ICON_SIZE * 0.94;
+pub const TOOLBAR_BTN_SIZE: f32 = 32.0;
+pub const TOOLBAR_PAD_X: f32 = 9.0;
+pub const TOOLBAR_PAD_Y: f32 = 5.0;
+pub const TOOLBAR_GAP: f32 = 3.0;
+pub const TOOLBAR_GRIP_W: f32 = 16.0;
+pub const TOOLBAR_DIVIDER_W: f32 = 10.0;
+pub const TOOLBAR_CHEVRON_W: f32 = 15.0;
+pub const TOOLBAR_CHIP_H: f32 = 28.0;
+pub const TOOLBAR_BAR_RADIUS: f32 = 9.0;
+pub const TOOLBAR_BTN_RADIUS: f32 = 6.0;
+pub const TOOLBAR_SHADOW_PAD_X: f32 = 6.0;
+pub const TOOLBAR_SHADOW_PAD_Y: f32 = 5.0;
+
+/// 所有工具栏（主截图 / 长截图 / 录屏 / 图像编辑器）共享的布局、圆角、线宽与图标尺寸规范。
+/// 数值全部源自上方 `TOOLBAR_*` 常量，确保全应用修改一处即全局生效。
 #[derive(Debug, Clone, Copy)]
 pub struct ToolbarTheme {
     pub scale: f32,
@@ -230,12 +247,16 @@ pub struct ToolbarTheme {
     pub btn_size: i32,
     pub gap: i32,
     pub divider_w: i32,
+    pub chevron_w: i32,
+    pub chip_h: i32,
     pub bar_h: i32,
     pub margin: i32,
     pub bar_radius: f32,
     pub btn_radius: f32,
     pub border_width: f32,
-    /// 与主工具栏完全一致的图标绘制倍率（1.24x）
+    /// 工具栏图标盒边长（物理像素），直接等于 `TOOLBAR_ICON_SIZE * scale`。
+    pub icon_size: f32,
+    /// 传入 [`crate::icons::draw_toolbar_icon`] 的缩放倍率，换算后等于 `icon_size`。
     pub icon_scale: f32,
     pub tooltip_h: i32,
     pub tooltip_radius: f32,
@@ -248,12 +269,14 @@ pub struct ToolbarTheme {
 impl ToolbarTheme {
     pub fn for_scale(scale: f32) -> Self {
         let s = scale.clamp(1.0, 3.0);
-        let pad_x = (10.0 * s).round() as i32;
-        let pad_y = (6.0 * s).round() as i32;
-        let grip_w = (18.0 * s).round() as i32;
-        let btn_size = (38.0 * s).round() as i32;
-        let gap = (4.0 * s).round() as i32;
-        let divider_w = (12.0 * s).round() as i32;
+        let pad_x = (TOOLBAR_PAD_X * s).round() as i32;
+        let pad_y = (TOOLBAR_PAD_Y * s).round() as i32;
+        let grip_w = (TOOLBAR_GRIP_W * s).round() as i32;
+        let btn_size = (TOOLBAR_BTN_SIZE * s).round() as i32;
+        let gap = (TOOLBAR_GAP * s).round() as i32;
+        let divider_w = (TOOLBAR_DIVIDER_W * s).round() as i32;
+        let chevron_w = (TOOLBAR_CHEVRON_W * s).round() as i32;
+        let chip_h = (TOOLBAR_CHIP_H * s).round() as i32;
         Self {
             scale: s,
             pad_x,
@@ -262,18 +285,43 @@ impl ToolbarTheme {
             btn_size,
             gap,
             divider_w,
+            chevron_w,
+            chip_h,
             bar_h: pad_y * 2 + btn_size,
             margin: (10.0 * s).round() as i32,
-            bar_radius: 10.0 * s,
-            btn_radius: 6.0 * s,
+            bar_radius: TOOLBAR_BAR_RADIUS * s,
+            btn_radius: TOOLBAR_BTN_RADIUS * s,
             border_width: 1.0,
-            icon_scale: s * 1.24,
-            tooltip_h: (30.0 * s).round() as i32,
-            tooltip_radius: 9.0 * s,
-            tooltip_gap: (8.0 * s).round() as i32,
-            tooltip_pad_x: (10.0 * s).round() as i32,
-            tooltip_key_h: (20.0 * s).round() as i32,
+            icon_size: TOOLBAR_ICON_SIZE * s,
+            icon_scale: s,
+            tooltip_h: (28.0 * s).round() as i32,
+            tooltip_radius: 8.0 * s,
+            tooltip_gap: (7.0 * s).round() as i32,
+            tooltip_pad_x: (9.0 * s).round() as i32,
+            tooltip_key_h: (19.0 * s).round() as i32,
             tooltip_key_radius: 5.0 * s,
         }
+    }
+
+    /// 计算录屏浮动控制条（Idle 初始态）外框窗口物理尺寸，与 `record_bar.slint` 保持一致。
+    pub fn record_bar_initial_size(&self) -> (i32, i32) {
+        let s = self.scale;
+        let chips_w = (168.0 * s).round() as i32;
+        let content_w =
+            self.pad_x * 2 + self.grip_w + chips_w + self.btn_size * 4 + 1 + self.gap * 9;
+        let win_w = content_w + (TOOLBAR_SHADOW_PAD_X * 2.0 * s).round() as i32;
+        let win_h = self.bar_h + (TOOLBAR_SHADOW_PAD_Y * 2.0 * s).round() as i32;
+        (win_w, win_h)
+    }
+
+    /// 计算长截图浮动控制条外框窗口物理尺寸，与 `stitch_bar.slint` 保持一致。
+    pub fn stitch_bar_initial_size(&self) -> (i32, i32) {
+        let s = self.scale;
+        let dir_chip_w = (118.0 * s).round() as i32;
+        let content_w =
+            self.pad_x * 2 + self.grip_w + dir_chip_w + 1 + self.btn_size * 6 + self.gap * 8;
+        let win_w = content_w + (TOOLBAR_SHADOW_PAD_X * 2.0 * s).round() as i32;
+        let win_h = self.bar_h + (TOOLBAR_SHADOW_PAD_Y * 2.0 * s).round() as i32;
+        (win_w, win_h)
     }
 }

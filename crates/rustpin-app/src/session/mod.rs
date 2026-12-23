@@ -3,7 +3,7 @@
 //! 职责划分：
 //! - mod.rs：在全局物理像素坐标系下维护选区框选、窗口/UI 元素吸附层级、拖拽状态机、
 //!   标注样式持久化恢复/导出以及键盘与滚轮快捷键响应；
-//! - [layout]：负责 DPI 自适应的主工具栏、PixPin 风格下拉菜单、各工具专属二级样式条与
+//! - [layout]：负责 DPI 自适应的主工具栏、下拉菜单、各工具专属二级样式条与
 //!   悬浮滑块/下拉弹层的动态布局、命中检测及点击触发。
 
 mod layout;
@@ -312,8 +312,10 @@ pub enum StyleWidget {
     StepDec,
     StepFormatPill,
     StepSizeBtn,
-    ModeRect,
-    ModeBrush,
+    MosaicModeRect,
+    MosaicModeBrush,
+    EraserModeRect,
+    EraserModeBrush,
     MosaicEffectPill,
     InlineMosaicSlider,
     ClearAllBtn,
@@ -820,7 +822,7 @@ impl CaptureSession {
             .is_some_and(|p| p.eyedropper_active)
     }
 
-    /// 打开 PixPin 风格调色板弹窗（点击已选中色块或左侧彩虹当前色块时触发）。
+    /// 打开调色板弹窗（点击已选中色块或左侧彩虹当前色块时触发）。
     pub fn open_color_picker(&mut self, target_swatch: Option<usize>, anchor_rect: PhysicalRect) {
         let mon = self
             .monitor_for(PhysicalPoint::new(anchor_rect.x, anchor_rect.y))

@@ -40,16 +40,14 @@ export component OverlayWindow inherits Window {
             root.key-pressed-event(
                 event.text,
                 event.modifiers.control || event.modifiers.meta,
-                event.modifiers.shift
-            );
+                event.modifiers.shift);
             accept
         }
         key-released(event) => {
             root.key-released-event(
                 event.text,
                 event.modifiers.control || event.modifiers.meta,
-                event.modifiers.shift
-            );
+                event.modifiers.shift);
             accept
         }
 
@@ -67,8 +65,7 @@ export component OverlayWindow inherits Window {
             y: 0px;
             width: root.width;
             height: root.height;
-            mouse-cursor:
-                root.cursor-kind == 1 ? MouseCursor.pointer :
+            mouse-cursor: root.cursor-kind == 1 ? MouseCursor.pointer :
                 root.cursor-kind == 2 ? MouseCursor.crosshair :
                 root.cursor-kind == 3 ? MouseCursor.move :
                 root.cursor-kind == 4 ? MouseCursor.text :
@@ -76,6 +73,7 @@ export component OverlayWindow inherits Window {
                 root.cursor-kind == 6 ? MouseCursor.ew-resize :
                 root.cursor-kind == 7 ? MouseCursor.nwse-resize :
                 root.cursor-kind == 8 ? MouseCursor.nesw-resize :
+                root.cursor-kind == 9 ? MouseCursor.none :
                 MouseCursor.default;
 
             pointer-event(event) => {
@@ -86,22 +84,19 @@ export component OverlayWindow inherits Window {
                             self.mouse-x / 1px,
                             self.mouse-y / 1px,
                             0,
-                            event.modifiers.shift
-                        );
+                            event.modifiers.shift);
                     } else if event.button == PointerEventButton.right {
                         root.pointer-down(
                             self.mouse-x / 1px,
                             self.mouse-y / 1px,
                             1,
-                            event.modifiers.shift
-                        );
+                            event.modifiers.shift);
                     } else if event.button == PointerEventButton.middle {
                         root.pointer-down(
                             self.mouse-x / 1px,
                             self.mouse-y / 1px,
                             2,
-                            event.modifiers.shift
-                        );
+                            event.modifiers.shift);
                     }
                 } else if event.kind == PointerEventKind.up {
                     if event.button == PointerEventButton.left {
@@ -109,36 +104,31 @@ export component OverlayWindow inherits Window {
                             self.mouse-x / 1px,
                             self.mouse-y / 1px,
                             0,
-                            event.modifiers.shift
-                        );
+                            event.modifiers.shift);
                     } else if event.button == PointerEventButton.right {
                         root.pointer-up(
                             self.mouse-x / 1px,
                             self.mouse-y / 1px,
                             1,
-                            event.modifiers.shift
-                        );
+                            event.modifiers.shift);
                     } else if event.button == PointerEventButton.middle {
                         root.pointer-up(
                             self.mouse-x / 1px,
                             self.mouse-y / 1px,
                             2,
-                            event.modifiers.shift
-                        );
+                            event.modifiers.shift);
                     }
                 } else if event.kind == PointerEventKind.cancel {
                     root.pointer-up(
                         self.mouse-x / 1px,
                         self.mouse-y / 1px,
                         0,
-                        event.modifiers.shift
-                    );
+                        event.modifiers.shift);
                 } else if event.kind == PointerEventKind.move {
                     root.pointer-moved(
                         self.mouse-x / 1px,
                         self.mouse-y / 1px,
-                        event.modifiers.shift
-                    );
+                        event.modifiers.shift);
                 }
             }
 
@@ -153,8 +143,7 @@ export component OverlayWindow inherits Window {
                     event.delta-x / 1px,
                     event.delta-y / 1px,
                     event.modifiers.control || event.modifiers.meta,
-                    event.modifiers.shift
-                );
+                    event.modifiers.shift);
                 accept
             }
         }
@@ -182,8 +171,7 @@ export component OverlayWindow inherits Window {
                     root.key-pressed-event(
                         event.text,
                         event.modifiers.control || event.modifiers.meta,
-                        event.modifiers.shift
-                    );
+                        event.modifiers.shift);
                     accept
                 } else {
                     reject
