@@ -237,6 +237,11 @@ pub(crate) fn close_overlay(id: u64) {
     slint_bridge::close_overlay(id);
 }
 
+/// 60s 完全空闲时释放复用池中隐藏蒙层窗口的大块像素缓冲，保持常驻内存处于低位。
+pub fn release_idle_overlay_buffers() {
+    slint_bridge::release_idle_overlay_buffers();
+}
+
 pub(crate) fn show_hollow_frame(
     id: u64,
     rect: rustpin_core::PhysicalRect,

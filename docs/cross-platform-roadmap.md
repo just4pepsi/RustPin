@@ -15,7 +15,7 @@
 | `rustpin-platform` | ✅ 架构就绪 | 核心 Trait + `windows/` + `macos/` + `stub.rs` 已拆分；待 macOS 实机/CI 联调 |
 | `rustpin-ocr` | ✅ 依赖已解耦 | `windows` 仅 `cfg(windows)`；HTTP 已统一至 `ureq` (`native-tls`)；待 macOS Vision OCR 可选增强 |
 | `rustpin-recorder` | ⚠️ 部分跨平台 | `GifRecorder` 纯 Rust 已跨平台；`mp4.rs`（MediaFoundation）/ `audio.rs`（WASAPI）仅 Windows |
-| `rustpin-app` | ✅ 主循环已跨平台 | 全部业务窗口、主控制器与全部定时器已统一运行在进程主线程 Slint 事件循环；仅剩薄层 `win32_bridge`（`cfg(windows)`）及待接入 macOS CI 验证与中文 IME 候选框定位 |
+| `rustpin-app` | ✅ 主循环已跨平台 | 全部业务窗口、主控制器与全部定时器已统一运行在进程主线程 Slint 事件循环；仅剩薄层 `win32_bridge`（`cfg(windows)`）；已接入 `macos-check` CI 与隐形 `TextInput` 中文 IME 候选框定位，待 macOS CI 实际验证 |
 
 ---
 
@@ -41,7 +41,7 @@
   - [x] `hotkey.rs`：`global-hotkey` 全局快捷键注册与键码映射
   - [x] `tray.rs`：`tray-icon` 菜单栏托盘占位
 - [x] 新增 `rustpin-app/src/app_events.rs`，将 `WM_HOTKEY`、`WM_COMMAND`、`WM_OPEN_UPDATE_SETTINGS` 统一收口为平台无关 `AppEvent`
-- [x] `.github/workflows/ci.yml` 新增 `macos-check` job 验证跨平台 crate 编译与单测
+- [x] `.github/workflows/ci.yml` `macos-check` job 已包含 `rustpin-app`（编译与单测均待 GitHub Actions `macos-latest` 实际验证）
 - [ ] macOS 实机/CI 联调：验证 `rfd` / `tray-icon` / `global-hotkey` 版本与编译，绑定 `muda::Menu` 常驻菜单与 `MenuEvent::receiver()`
 - [ ] macOS 权限引导与提示（屏幕录制、辅助功能、本地通知）
 - [x] 新增 `rustpin-app/src/controller_bus.rs`，将 11 条 `WM_USER` + `PostMessageW` 裸指针消息统一收敛为类型安全的 `ControllerMsg` 队列与可插拔唤醒器；移除 `pin.rs`、`record_ui/worker.rs`、`settings_ui/mod.rs`、`settings_ui/slint_bridge.rs`、`toast.rs` 中的控制器 `HWND`/`WM_USER` 依赖
@@ -56,10 +56,10 @@
 - [x] 截图翻译窗口（`translate_ui.rs`）
 - [x] 录屏结果卡片（`record_result.rs`）
 - [x] 桌面贴图窗口（`pin.rs`：无边框、置顶、缩放、透明度、鼠标穿透、双击标注）
-- [x] 独立图片编辑器（`image_editor/*`：已迁至 Slint `ImageEditorWindow`，纯 BGRA 缓冲 + `parley + swash` `draw_runs_bgra`，彻底移除 Win32/GDI 依赖）
+- [x] 独立图片编辑器（`image_editor/*`：已迁至 Slint `ImageEditorWindow`，纯 BGRA 缓冲 + `parley + swash` `draw_runs_bgra`，彻底移除 Win32/GDI 依赖；已接入隐形定位 `TextInput` 支持中文 IME 候选框跟随光标）
 - [~] 长截图控制条（`stitch_ui.rs`：控制条、方向弹层、侧边预览窗与 4 边 Slint 镂空选区框已完成；`DwmFlush` 已下沉至 `rustpin-platform::wait_compositor_frame()`，`HighResWaitTimer` / `PostMessageW` / `SendInput` 已 `cfg(windows)` 隔离并提供非 Windows 降级占位）
 - [~] 录屏 HUD（`record_ui/*`：控制条、选项弹层、4 边 Slint 镂空选区框与透明 `HudOverlayWindow` 已完成；`LowLevelInputHook` 与 `GlobalEscGuard` 已 `cfg(windows)` 隔离并提供非 Windows 占位，待接入 macOS `CGEventTap` 与全局热键）
-- [x] 截图全屏选区蒙层与标注工具栏（`overlay.rs`、`ui/overlay_window.slint`、`settings_ui/overlay_host.rs`：每屏独立无边框置顶 Slint 窗口，纯 Rust 增量 BGRA/RGBA 双缓冲 + `parley + swash` `draw_runs_bgra`，支持多屏负坐标、OCR 扫描动画、右键取消、贴图二次标注、二维码与跨平台键鼠映射）
+- [x] 截图全屏选区蒙层与标注工具栏（`overlay.rs`、`ui/overlay_window.slint`、`settings_ui/overlay_host.rs`：核心状态、增量脏区引擎与 `parley + swash` `draw_runs_bgra` 100% 跨平台共享；Windows 宿主在主线程同一 `winit` 消息循环中采用池化 GDI `CreateDIBSection` + 脏区 `BitBlt` 直接呈现，彻底规避全屏无边框 WGL OpenGL 触发显卡驱动 Exclusive Fullscreen / DirectFlip / G-Sync 切屏导致的 F1/Esc 黑屏，同时免去 `BGRA -> RGBA` 转码与每帧全屏纹理上传，配合后台线程异步释放重型帧缓冲与 60s 空闲 DIB 回收实现毫秒级零闪屏响应；macOS 等非 Windows 宿主使用池化 Slint `OverlayWindow` 并在原地刷新 `SharedPixelBuffer` 前先解除旧图引用避免每帧整屏克隆，已接入隐形定位 `TextInput` 支持中文 IME 候选框跟随光标）
 - [~] 替换底层 Direct2D / DirectWrite / D3D11 SVG 渲染（`icons/svg.rs` 已全平台迁至 `resvg 0.49` 并移除 D3D11 依赖；`text_engine.rs` 已全平台复用 Slint 的 `parley 0.12 + swash 0.2`，`text.rs` 已彻底移除 `FontSet` 与 GDI 文本回退，仅保留 `cfg(windows)` `canvas/d2d.rs` 使用的 `with_canvas_d2d` / `create_canvas_text_layout`；`floating_ui.rs` 的 `HollowFrameWindow`、`monitor_work_area_for_rect`、`scale_factor_for_rect`、`compute_floating_bar_pos` 已全部跨平台化，Win32 专属辅助均已 `cfg(windows)` 隔离）
 
 ### 阶段 4：OCR、录屏与采集后端完善

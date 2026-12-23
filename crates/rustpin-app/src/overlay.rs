@@ -123,14 +123,26 @@ impl PinViewport {
     }
 }
 
-/// 单块显示器的纯 Rust 增量渲染缓存与 BGRA / `SharedPixelBuffer` 双缓冲。
+/// 单次增量渲染返回给宿主窗口的脏区位图更新说明。
+#[cfg(target_os = "windows")]
+pub(crate) struct MonitorDirtyBlit {
+    pub dirty_rects: Vec<PhysicalRect>,
+    pub full_redraw: bool,
+}
+
+/// 单块显示器的纯 Rust 增量渲染缓存与帧状态。
+///
+/// - Windows 宿主直接把像素渲染进 `CreateDIBSection` 后备缓冲，零额外 `bgra`/`rgba_buf` 拷贝；
+/// - 非 Windows（macOS/Linux）宿主通过 `SharedPixelBuffer<Rgba8Pixel>` 驱动 Slint `OverlayWindow`。
 pub(crate) struct MonitorFrame {
     pub monitor_index: usize,
     pub bounds: PhysicalRect,
     pub scale: f32,
     width: usize,
     height: usize,
+    #[cfg(not(target_os = "windows"))]
     bgra: Vec<u8>,
+    #[cfg(not(target_os = "windows"))]
     rgba_buf: slint::SharedPixelBuffer<slint::Rgba8Pixel>,
     cache: MonitorCache,
     render_state: MonitorRenderState,
@@ -146,26 +158,81 @@ impl MonitorFrame {
         let scale = monitor.scale_factor().clamp(1.0, 3.0);
         let width = bounds.width as usize;
         let height = bounds.height as usize;
-        let byte_len = width.saturating_mul(height).saturating_mul(4);
         let cache = MonitorCache::build(&session.snapshot, monitor);
-        let mut frame = Self {
-            monitor_index,
-            bounds,
-            scale,
-            width,
-            height,
-            bgra: vec![0u8; byte_len],
-            rgba_buf: slint::SharedPixelBuffer::new(width as u32, height as u32),
-            cache,
-            render_state: MonitorRenderState::default(),
-            last_monitor_bounds: bounds,
-            last_rendered_epoch: u64::MAX,
-            presented_once: false,
+        #[cfg(not(target_os = "windows"))]
+        let mut frame = {
+            let byte_len = width.saturating_mul(height).saturating_mul(4);
+            Self {
+                monitor_index,
+                bounds,
+                scale,
+                width,
+                height,
+                bgra: vec![0u8; byte_len],
+                rgba_buf: slint::SharedPixelBuffer::new(width as u32, height as u32),
+                cache,
+                render_state: MonitorRenderState::default(),
+                last_monitor_bounds: bounds,
+                last_rendered_epoch: u64::MAX,
+                presented_once: false,
+            }
         };
-        let _ = frame.render_if_dirty(session, 0);
-        frame
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = frame.render_if_dirty(session, 0);
+            frame
+        }
+        #[cfg(target_os = "windows")]
+        {
+            Self {
+                monitor_index,
+                bounds,
+                scale,
+                width,
+                height,
+                cache,
+                render_state: MonitorRenderState::default(),
+                last_monitor_bounds: bounds,
+                last_rendered_epoch: u64::MAX,
+                presented_once: false,
+            }
+        }
     }
 
+    #[cfg(target_os = "windows")]
+    fn render_into_bgra(
+        &mut self,
+        session: &CaptureSession,
+        epoch: u64,
+        dst_bgra: &mut [u8],
+    ) -> Option<MonitorDirtyBlit> {
+        let expected = self.width.saturating_mul(self.height).saturating_mul(4);
+        if expected == 0 || dst_bgra.len() < expected {
+            return None;
+        }
+        if self.presented_once && self.last_rendered_epoch == epoch {
+            return None;
+        }
+        let monitor = &session.monitors[self.monitor_index];
+        if self.last_monitor_bounds != monitor.bounds {
+            self.render_state = MonitorRenderState::default();
+            self.last_monitor_bounds = monitor.bounds;
+            self.presented_once = false;
+        }
+        let buf = &mut dst_bgra[..expected];
+        let output =
+            render_monitor_incremental(session, monitor, &self.cache, buf, &mut self.render_state);
+        draw_runs_bgra(buf, self.width, self.height, self.scale, &output.texts);
+        let full_redraw = !self.presented_once || output.full_redraw;
+        self.last_rendered_epoch = epoch;
+        self.presented_once = true;
+        Some(MonitorDirtyBlit {
+            dirty_rects: output.dirty_rects,
+            full_redraw,
+        })
+    }
+
+    #[cfg(not(target_os = "windows"))]
     fn render_if_dirty(&mut self, session: &CaptureSession, epoch: u64) -> bool {
         if self.presented_once && self.last_rendered_epoch == epoch {
             return false;
@@ -213,6 +280,7 @@ impl MonitorFrame {
     }
 
     /// 零拷贝构造供 Slint `Image` 直接上传的帧句柄（O(1) 引用计数克隆）。
+    #[cfg(not(target_os = "windows"))]
     pub fn slint_image(&self) -> slint::Image {
         if self.width == 0 || self.height == 0 {
             return slint::Image::default();
@@ -297,6 +365,7 @@ impl OverlayShared {
             .map(|m| (m.bounds, m.scale))
     }
 
+    #[cfg(not(target_os = "windows"))]
     pub fn global_from_local(
         &self,
         monitor_index: usize,
@@ -412,7 +481,33 @@ impl OverlayShared {
         }
     }
 
+    /// 按当前 `render_epoch` 直接将指定显示器增量渲染至外部 32bpp BGRA 缓冲（Windows GDI 零拷贝路径）。
+    #[cfg(target_os = "windows")]
+    pub fn render_monitor_into_bgra(
+        &mut self,
+        idx: usize,
+        dst_bgra: &mut [u8],
+    ) -> Option<MonitorDirtyBlit> {
+        let epoch = self.render_epoch;
+        let core = self.core.as_mut()?;
+        let mon = core.monitors.get_mut(idx)?;
+        mon.render_into_bgra(&core.session, epoch, dst_bgra)
+    }
+
+    /// 判断指定显示器在当前 `render_epoch` 下是否需要重绘（供非 Windows 宿主在原地复用像素缓冲前解绑旧图）。
+    #[cfg(not(target_os = "windows"))]
+    pub fn monitor_needs_render(&self, idx: usize) -> bool {
+        let Some(core) = &self.core else {
+            return false;
+        };
+        let Some(mon) = core.monitors.get(idx) else {
+            return false;
+        };
+        !mon.presented_once || mon.last_rendered_epoch != self.render_epoch
+    }
+
     /// 按当前 `render_epoch` 增量渲染指定显示器，返回像素是否有更新。
+    #[cfg(not(target_os = "windows"))]
     pub fn render_monitor(&mut self, idx: usize) -> bool {
         let epoch = self.render_epoch;
         let Some(core) = &mut self.core else {
@@ -424,11 +519,71 @@ impl OverlayShared {
         mon.render_if_dirty(&core.session, epoch)
     }
 
+    #[cfg(not(target_os = "windows"))]
     pub fn monitor_slint_image(&self, idx: usize) -> Option<slint::Image> {
         self.core
             .as_ref()
             .and_then(|c| c.monitors.get(idx))
             .map(MonitorFrame::slint_image)
+    }
+
+    /// 当前是否处于需要接收可打印字符输入的状态（文字标注、水印编辑、尺寸输入条或调色板输入框）。
+    #[cfg(target_os = "windows")]
+    pub fn is_text_input_active(&self) -> bool {
+        self.session().is_some_and(|s| {
+            s.canvas.is_editing_text()
+                || s.size_editor.is_some()
+                || s.color_picker
+                    .as_ref()
+                    .is_some_and(|p| !p.eyedropper_active)
+        })
+    }
+
+    /// 返回当前文字标注或水印文字编辑位置在指定显示器局部物理坐标下的 `(x, y, height)`（供 IME 候选框定位）。
+    pub fn ime_target(&self, monitor_index: usize) -> Option<(i32, i32, u32)> {
+        let core = self.core.as_ref()?;
+        let mb = core.session.monitors.get(monitor_index)?.bounds;
+        if let Some(edit) = &core.session.canvas.editing_text {
+            if mb.contains(edit.pos) {
+                return Some((edit.pos.x - mb.x, edit.pos.y - mb.y, edit.font_size.max(14)));
+            }
+        }
+        if core.session.canvas.editing_watermark {
+            if let Some(bar) = core.session.style_bar_layout() {
+                if let Some(item) = bar
+                    .items
+                    .iter()
+                    .find(|it| it.widget == crate::session::StyleWidget::WatermarkTextPill)
+                {
+                    let anchor = PhysicalPoint::new(item.rect.x, item.rect.y);
+                    if mb.contains(anchor) {
+                        return Some((item.rect.x - mb.x, item.rect.y - mb.y, item.rect.height));
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// 提交来自隐藏 Slint `TextInput` 的输入法上屏文本（如中文词组）。
+    #[cfg(not(target_os = "windows"))]
+    pub fn commit_ime_text(&mut self, text: &str) -> bool {
+        let Some(core) = &mut self.core else {
+            return false;
+        };
+        if !core.session.canvas.is_editing_text() {
+            return false;
+        }
+        let mut changed = false;
+        for ch in text.chars() {
+            if core.session.canvas.push_text_char(ch) {
+                changed = true;
+            }
+        }
+        if changed {
+            self.mark_dirty();
+        }
+        changed
     }
 
     pub fn cursor_for_current(&self) -> OverlayCursor {
@@ -1516,11 +1671,27 @@ impl OverlayShared {
         let mut core = self.core.take()?;
         let outcome = self.outcome.take();
         let prefs = core.session.export_annotation_prefs();
-        let mut snapshot = core
-            .pin_viewport
-            .map_or(core.session.snapshot, |view| view.frame);
+        let mut snapshot = core.pin_viewport.take().map_or_else(
+            || {
+                std::mem::replace(
+                    &mut core.session.snapshot,
+                    CapturedFrame {
+                        bounds: PhysicalRect::default(),
+                        bgra: Vec::new(),
+                    },
+                )
+            },
+            |view| view.frame,
+        );
         if !matches!(outcome, None | Some(CaptureOutcome::Cancelled)) {
             core.session.canvas.composite_onto_frame(&mut snapshot);
+        }
+        // 将多显示器压暗缓存等大块内存移至后台线程释放，避免按 Esc 退出时主线程被堆释放阻塞。
+        if !core.monitors.is_empty() {
+            let monitors = std::mem::take(&mut core.monitors);
+            let _ = std::thread::Builder::new()
+                .name("rustpin-drop-overlay".into())
+                .spawn(move || drop(monitors));
         }
         Some((snapshot, outcome, prefs))
     }

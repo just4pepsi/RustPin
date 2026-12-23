@@ -68,8 +68,9 @@ use hud_host::{
 };
 use image_editor_host::{open_image_editor_on_slint_thread, ImageEditorSlot};
 use overlay_host::{
-    close_overlay_on_slint_thread, open_overlay_on_slint_thread, wake_overlay_on_slint_thread,
-    OverlaySlot,
+    close_overlay_on_slint_thread, open_overlay_on_slint_thread,
+    release_idle_overlay_buffers_on_slint_thread, wake_overlay_on_slint_thread, OverlaySlot,
+    PooledOverlayWindow,
 };
 use pin_host::{
     disable_all_pin_click_through_on_slint_thread, refresh_pin_styles_on_slint_thread,
@@ -140,7 +141,7 @@ struct SlintUiCtx {
     stitch_preview_win: Option<slint::Weak<StitchPreviewWindow>>,
     image_editor_wins: HashMap<u64, ImageEditorSlot>,
     overlay_slot: Option<OverlaySlot>,
-    overlay_pool: Vec<OverlayWindow>,
+    overlay_pool: Vec<PooledOverlayWindow>,
     hollow_frames: HashMap<u64, HollowFrameSlot>,
     hud_overlay: Option<HudOverlaySlot>,
     popup_owner_stitch: bool,
@@ -636,6 +637,16 @@ pub(crate) fn close_overlay(id: u64) {
     }
 }
 
+pub fn release_idle_overlay_buffers() {
+    if can_run_inline_on_slint_thread() {
+        release_idle_overlay_buffers_on_slint_thread();
+        return;
+    }
+    if SLINT_STARTED.load(Ordering::SeqCst) {
+        let _ = slint::invoke_from_event_loop(release_idle_overlay_buffers_on_slint_thread);
+    }
+}
+
 pub(crate) fn show_hollow_frame(
     id: u64,
     rect: rustpin_core::PhysicalRect,
@@ -1055,11 +1066,12 @@ fn init_slint_ctx_on_current_thread() {
         if slot.borrow().is_some() {
             return;
         }
-        // 预先实例化一扇隐藏的 OverlayWindow：一方面立即初始化 Slint/winit 后端与定时器队列，
-        // 另一方面放入复用池供首次截图复用（不调用 show，无任何启动闪屏）。
+        // 确保 Slint/winit 后端与定时器队列立即就绪，同时预创建一扇隐藏蒙层窗口放入复用池
+        //（Windows 为极轻量隐藏 GDI HWND，不触发任何 OpenGL 上下文初始化或启动闪屏）。
+        let _ = slint::BackendSelector::new().select();
         let mut overlay_pool = Vec::new();
-        if let Ok(win) = OverlayWindow::new() {
-            overlay_pool.push(win);
+        if let Some(pooled) = PooledOverlayWindow::create_prewarmed() {
+            overlay_pool.push(pooled);
         }
         *slot.borrow_mut() = Some(SlintUiCtx {
             win: None,

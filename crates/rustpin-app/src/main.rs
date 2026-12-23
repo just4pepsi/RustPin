@@ -585,6 +585,14 @@ fn complete_capture_on_main_thread() {
     memory::reclaim_with_overlay_state(false);
 }
 
+fn drop_snapshot_async(snapshot: CapturedFrame) {
+    if !snapshot.bgra.is_empty() {
+        let _ = std::thread::Builder::new()
+            .name("rustpin-drop-snapshot".into())
+            .spawn(move || drop(snapshot));
+    }
+}
+
 fn handle_capture_outcome(
     owner: WindowHandle,
     snapshot: CapturedFrame,
@@ -593,22 +601,29 @@ fn handle_capture_outcome(
     quick_copy: bool,
 ) {
     match outcome {
-        CaptureOutcome::Cancelled => info!("capture cancelled"),
+        CaptureOutcome::Cancelled => {
+            drop_snapshot_async(snapshot);
+            info!("capture cancelled");
+        }
         CaptureOutcome::OpenHistory => {
+            drop_snapshot_async(snapshot);
             if let Err(err) = history_ui::open_history_window() {
                 error!("failed to open history window from overlay: {err}");
             }
         }
-        CaptureOutcome::CopyColor(color) => match write_text_to_clipboard(&color) {
-            Ok(()) => {
-                with_controller_mut(|c| {
-                    c.config.push_recent_color(&color);
-                    let _ = c.config.save();
-                });
-                info!(%color, "copied color to clipboard");
+        CaptureOutcome::CopyColor(color) => {
+            drop_snapshot_async(snapshot);
+            match write_text_to_clipboard(&color) {
+                Ok(()) => {
+                    with_controller_mut(|c| {
+                        c.config.push_recent_color(&color);
+                        let _ = c.config.save();
+                    });
+                    info!(%color, "copied color to clipboard");
+                }
+                Err(err) => error!("failed to copy color: {err}"),
             }
-            Err(err) => error!("failed to copy color: {err}"),
-        },
+        }
         CaptureOutcome::CopyImage(rect) => {
             if editing_pin.is_none() {
                 with_controller_mut(|c| c.remember_selection(rect));
@@ -1035,8 +1050,7 @@ fn run_app() -> Result<(), PlatformError> {
         let _ = slint::invoke_from_event_loop(drain_controller_bus);
     });
 
-    // 启动完成后立即修剪初始工作集，压低常驻内存基线。
-    rustpin_platform::trim_working_set();
+    // 工作集修剪统一交由 60s 空闲巡检执行，避免启动后立刻驱逐刚预热的字体索引与 Overlay GPU 页。
 
     // 在进程主线程运行常驻 Slint 事件循环（Windows 下 winit 会同时派发本线程所有 HWND 消息）。
     let run_res = settings_ui::run_event_loop();

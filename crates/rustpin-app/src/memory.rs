@@ -26,20 +26,18 @@ pub fn reclaim_after_transient_close() {
     reclaim_with_overlay_state(false);
 }
 
-/// 截屏 Overlay 结束或定时巡检时按当前活跃状态回收空闲缓存与工作集。
-pub fn reclaim_with_overlay_state(has_active_overlay: bool) {
+/// 截屏 Overlay 或瞬态窗口关闭时仅尝试回收已超时闲置的 OCR 会话，
+/// **避免在热路径同步清空 SVG/字形缓存或调用 `trim_working_set()`**，消除退出卡帧与下次 F1 缺页抖动。
+/// 真正的缓存释放与工作集修剪统一由 60 秒低频巡检 [`periodic_idle_maintenance`] 执行。
+pub fn reclaim_with_overlay_state(_has_active_overlay: bool) {
     let _ = rustpin_ocr::mmmojo_ocr::shutdown_idle_session(OCR_IDLE_TTL);
-    if is_fully_idle(has_active_overlay) {
-        crate::text::release_dwrite_cache();
-        crate::icons::release_svg_cache();
-    }
-    rustpin_platform::trim_working_set();
 }
 
 /// 低频托盘空闲巡检（如每 60 秒一次）：仅在回收过期 OCR 会话或彻底空闲时修剪工作集。
 pub fn periodic_idle_maintenance(has_active_overlay: bool) {
     let ocr_closed = rustpin_ocr::mmmojo_ocr::shutdown_idle_session(OCR_IDLE_TTL);
     if is_fully_idle(has_active_overlay) {
+        crate::settings_ui::release_idle_overlay_buffers();
         crate::text::release_dwrite_cache();
         crate::icons::release_svg_cache();
         rustpin_platform::trim_working_set();
