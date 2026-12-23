@@ -1,22 +1,12 @@
 //! 在线更新：多源版本检测（CNB / GitHub）+ 应用内一键热更新（下载 → SHA-256 校验 → 原子替换 → 自动重启）。
 
-use std::ffi::c_void;
 use std::fs::{self, File};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
-
-use windows::core::{HSTRING, PCWSTR};
-use windows::Win32::Networking::WinHttp::{
-    WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryDataAvailable,
-    WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest,
-    WinHttpSetOption, WinHttpSetTimeouts, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
-    WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_DISABLE_REDIRECTS, WINHTTP_FLAG_SECURE,
-    WINHTTP_OPTION_DISABLE_FEATURE, WINHTTP_QUERY_CONTENT_LENGTH, WINHTTP_QUERY_FLAG_NUMBER,
-    WINHTTP_QUERY_LOCATION, WINHTTP_QUERY_STATUS_CODE,
-};
+use std::time::{Duration, Instant};
 
 use crate::sha256::{parse_sha256_text, Sha256};
 
@@ -32,8 +22,26 @@ const GITHUB_HOST: &str = "github.com";
 const GITHUB_API_HOST: &str = "api.github.com";
 const GITHUB_REPO: &str = "just4pepsi/RustPin";
 
+#[cfg(target_os = "windows")]
 const ASSET_NAME: &str = "rustpin.exe";
+#[cfg(target_os = "windows")]
 const CHECKSUM_ASSET_NAME: &str = "rustpin.exe.sha256";
+#[cfg(target_os = "macos")]
+const ASSET_NAME: &str = if cfg!(target_arch = "aarch64") {
+    "rustpin-macos-arm64"
+} else {
+    "rustpin-macos-x64"
+};
+#[cfg(target_os = "macos")]
+const CHECKSUM_ASSET_NAME: &str = if cfg!(target_arch = "aarch64") {
+    "rustpin-macos-arm64.sha256"
+} else {
+    "rustpin-macos-x64.sha256"
+};
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+const ASSET_NAME: &str = "rustpin-linux-x64";
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+const CHECKSUM_ASSET_NAME: &str = "rustpin-linux-x64.sha256";
 const MIN_EXE_SIZE: u64 = 64 * 1024;
 const MAX_EXE_SIZE: u64 = 256 * 1024 * 1024;
 
@@ -74,7 +82,7 @@ pub fn sync_cached_from_check_result(res: &UpdateCheckResult) {
         UpdateCheckResult::UpToDate { .. } | UpdateCheckResult::NoReleasePublished { .. } => {
             set_cached_available_update(None);
         }
-        UpdateCheckResult::Failed(_) => {}
+        UpdateCheckResult::Failed(_) | UpdateCheckResult::NotModified => {}
     }
 }
 
@@ -134,6 +142,7 @@ impl UpdateSourcePref {
     }
 }
 
+#[allow(dead_code)]
 #[derive(Debug, Clone)]
 pub enum UpdateCheckResult {
     UpToDate {
@@ -149,6 +158,8 @@ pub enum UpdateCheckResult {
     NoReleasePublished {
         current: String,
     },
+    /// 条件请求成功，保留已有的新版本缓存。
+    NotModified,
     Failed(String),
 }
 
@@ -159,15 +170,15 @@ pub struct DownloadProgress {
     pub total: Option<u64>,
 }
 
-enum ProbeOutcome {
-    Found { tag: String, url: String },
-    NoRelease,
-    Unavailable(String),
+/// 一次检查结果及该更新源对应的缓存标识；仅在主线程合并进配置。
+#[derive(Debug)]
+pub struct ReleaseCheck {
+    pub result: UpdateCheckResult,
+    pub etag: Option<String>,
 }
 
 struct HttpResponse {
     status: u32,
-    location: Option<String>,
     body: String,
 }
 
@@ -194,6 +205,7 @@ pub fn is_newer_version(current: &str, latest: &str) -> bool {
 }
 
 /// 从重定向 `Location` 头中提取 `/releases/tag/<tag>` 对应的版本标签。
+#[cfg(test)]
 pub fn extract_tag_from_redirect_location(location: &str) -> Option<String> {
     let marker = "/releases/tag/";
     let idx = location.find(marker)?;
@@ -205,6 +217,7 @@ pub fn extract_tag_from_redirect_location(location: &str) -> Option<String> {
     Some(percent_decode_basic(raw))
 }
 
+#[cfg(test)]
 fn percent_decode_basic(input: &str) -> String {
     let bytes = input.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
@@ -223,6 +236,7 @@ fn percent_decode_basic(input: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+#[cfg(test)]
 fn hex_val(b: u8) -> Option<u8> {
     match b {
         b'0'..=b'9' => Some(b - b'0'),
@@ -232,6 +246,7 @@ fn hex_val(b: u8) -> Option<u8> {
     }
 }
 
+#[cfg(test)]
 fn location_points_to_releases_list(location: &str) -> bool {
     let clean = location
         .split(['?', '#'])
@@ -354,160 +369,131 @@ fn parse_https_url(url: &str) -> Option<(String, u16, String)> {
 // 版本检测
 // ---------------------------------------------------------------------------
 
-/// 按用户选择的更新源策略检查最新版本。
-pub fn check_latest_release(pref: UpdateSourcePref) -> UpdateCheckResult {
-    let mut errors: Vec<String> = Vec::new();
-    let mut saw_no_release = false;
-
-    for &source in pref.sources() {
-        let outcome = match source {
-            UpdateSource::Cnb => probe_cnb_latest(),
-            UpdateSource::GitHub => probe_github_latest(),
-        };
-        match outcome {
-            ProbeOutcome::Found { tag, url } => {
-                return if is_newer_version(CURRENT_VERSION, &tag) {
-                    UpdateCheckResult::UpdateAvailable {
-                        current: CURRENT_VERSION.to_string(),
-                        latest: tag,
-                        url,
-                        source,
-                    }
-                } else {
-                    UpdateCheckResult::UpToDate {
-                        current: CURRENT_VERSION.to_string(),
-                        source,
-                    }
-                };
-            }
-            ProbeOutcome::NoRelease => saw_no_release = true,
-            ProbeOutcome::Unavailable(err) => errors.push(err),
-        }
-    }
-
-    if saw_no_release {
-        return UpdateCheckResult::NoReleasePublished {
-            current: CURRENT_VERSION.to_string(),
-        };
-    }
-    let detail = if errors.is_empty() {
-        "无法连接更新源".to_string()
-    } else {
-        errors.join("；")
-    };
-    UpdateCheckResult::Failed(detail)
+/// 手动检查不发送缓存标识，以便随时重新发现已跳过的版本。
+pub fn check_latest_release(pref: UpdateSourcePref) -> ReleaseCheck {
+    check_latest_release_cached(pref, "")
 }
 
-fn probe_cnb_latest() -> ProbeOutcome {
-    let mut saw_no_release = false;
-    let mut last_err = None;
-
-    // 1. 网页 302 重定向与徽章跳转（公开免 Token，不消耗 API 额度）
-    let redirect_paths = [
-        format!("/{CNB_REPO}/-/releases/latest"),
-        format!("/{CNB_REPO}/-/badge/release.link"),
-    ];
-    for path in &redirect_paths {
-        match https_get(CNB_HOST, 443, path, None, false, 5_000) {
-            Ok(resp) if is_redirect_status(resp.status) => {
-                if let Some(loc) = resp.location.as_deref() {
-                    if let Some(tag) = extract_tag_from_redirect_location(loc) {
-                        if is_safe_tag(&tag) {
-                            let url = UpdateSource::Cnb.release_page_url(&tag);
-                            return ProbeOutcome::Found { tag, url };
+/// 在后台线程发起跨平台 HTTPS 请求；检查只读取 Release 清单，不触发下载安装。
+pub fn check_latest_release_cached(pref: UpdateSourcePref, etag: &str) -> ReleaseCheck {
+    let source = pref.sources()[0];
+    let (host, path, accept) = match source {
+        UpdateSource::Cnb => (
+            CNB_API_HOST,
+            format!("/{CNB_REPO}/-/releases/latest"),
+            "application/vnd.cnb.api+json",
+        ),
+        UpdateSource::GitHub => (
+            GITHUB_API_HOST,
+            format!("/repos/{GITHUB_REPO}/releases/latest"),
+            "application/vnd.github+json",
+        ),
+    };
+    let mut headers = vec![("Accept", accept)];
+    if valid_etag(etag) {
+        headers.push(("If-None-Match", etag));
+    }
+    let response = get_release_manifest(host, &path, &headers);
+    match response {
+        Ok((status, body, received_etag)) => {
+            let result = match status {
+                304 if valid_etag(etag) => UpdateCheckResult::NotModified,
+                200 => match extract_json_string(&body, "tag_name") {
+                    Some(tag) if is_safe_tag(&tag) && parse_semver(&tag).is_some() => {
+                        if is_newer_version(CURRENT_VERSION, &tag) {
+                            UpdateCheckResult::UpdateAvailable {
+                                current: CURRENT_VERSION.into(),
+                                url: source.release_page_url(&tag),
+                                latest: tag,
+                                source,
+                            }
+                        } else {
+                            UpdateCheckResult::UpToDate {
+                                current: CURRENT_VERSION.into(),
+                                source,
+                            }
                         }
                     }
-                    if location_points_to_releases_list(loc) {
-                        saw_no_release = true;
+                    _ => {
+                        UpdateCheckResult::Failed(format!("{} 返回的版本格式异常", source.label()))
                     }
-                }
-            }
-            Ok(resp) if resp.status == 404 => saw_no_release = true,
-            Ok(resp) => last_err = Some(format!("CNB 响应 HTTP {}", resp.status)),
-            Err(err) => last_err = Some(format!("CNB 连接失败 ({err})")),
+                },
+                404 => UpdateCheckResult::NoReleasePublished {
+                    current: CURRENT_VERSION.into(),
+                },
+                403 | 429 => UpdateCheckResult::Failed(format!(
+                    "{} 请求被限流或拒绝 (HTTP {status})，请稍后重试",
+                    source.label()
+                )),
+                _ => UpdateCheckResult::Failed(format!("{} 返回 HTTP {status}", source.label())),
+            };
+            // 失败不污染缓存；200 未提供 ETag 时必须清除旧值。
+            let etag = if matches!(result, UpdateCheckResult::Failed(_)) {
+                None
+            } else if status == 304 {
+                Some(received_etag.unwrap_or_else(|| etag.into()))
+            } else {
+                Some(received_etag.unwrap_or_default())
+            };
+            ReleaseCheck { result, etag }
         }
-    }
-
-    // 2. CNB OpenAPI 兜底
-    let api_path = format!("/{CNB_REPO}/-/releases/latest");
-    match https_get(
-        CNB_API_HOST,
-        443,
-        &api_path,
-        Some("Accept: application/vnd.cnb.api+json\r\n"),
-        true,
-        5_000,
-    ) {
-        Ok(resp) if resp.status == 200 => {
-            if let Some(tag) = extract_json_string(&resp.body, "tag_name") {
-                if is_safe_tag(&tag) {
-                    let url = UpdateSource::Cnb.release_page_url(&tag);
-                    return ProbeOutcome::Found { tag, url };
-                }
-            }
-            last_err = Some("CNB API 返回格式异常".to_string());
-        }
-        Ok(resp) if resp.status == 404 => saw_no_release = true,
-        Ok(resp) => {
-            last_err.get_or_insert_with(|| format!("CNB API 返回 HTTP {}", resp.status));
-        }
-        Err(err) => {
-            last_err.get_or_insert_with(|| format!("CNB API 连接失败 ({err})"));
-        }
-    }
-
-    if saw_no_release {
-        ProbeOutcome::NoRelease
-    } else {
-        ProbeOutcome::Unavailable(last_err.unwrap_or_else(|| "CNB 暂不可用".to_string()))
+        Err(error) => ReleaseCheck {
+            result: UpdateCheckResult::Failed(format!("{}：{error}", source.label())),
+            etag: None,
+        },
     }
 }
 
-fn probe_github_latest() -> ProbeOutcome {
-    // 1. 网页 302 重定向（无匿名 60 次/小时 API 限流）
-    let redirect_path = format!("/{GITHUB_REPO}/releases/latest");
-    match https_get(GITHUB_HOST, 443, &redirect_path, None, false, 7_000) {
-        Ok(resp) if is_redirect_status(resp.status) => {
-            if let Some(loc) = resp.location.as_deref() {
-                if let Some(tag) = extract_tag_from_redirect_location(loc) {
-                    if is_safe_tag(&tag) {
-                        let url = UpdateSource::GitHub.release_page_url(&tag);
-                        return ProbeOutcome::Found { tag, url };
-                    }
-                }
-                if location_points_to_releases_list(loc) {
-                    return ProbeOutcome::NoRelease;
-                }
-            }
-        }
-        Ok(resp) if resp.status == 404 => return ProbeOutcome::NoRelease,
-        Ok(_) | Err(_) => {}
-    }
+fn valid_etag(value: &str) -> bool {
+    !value.is_empty() && value.len() <= 1024 && !value.contains(['\r', '\n'])
+}
 
-    // 2. REST API 兜底
-    let api_path = format!("/repos/{GITHUB_REPO}/releases/latest");
-    match https_get(
-        GITHUB_API_HOST,
-        443,
-        &api_path,
-        Some("Accept: application/vnd.github+json\r\n"),
-        true,
-        7_000,
-    ) {
-        Ok(resp) if resp.status == 200 => match extract_json_string(&resp.body, "tag_name") {
-            Some(tag) if is_safe_tag(&tag) => {
-                let url = UpdateSource::GitHub.release_page_url(&tag);
-                ProbeOutcome::Found { tag, url }
-            }
-            _ => ProbeOutcome::Unavailable("GitHub 响应格式异常".to_string()),
-        },
-        Ok(resp) if resp.status == 404 => ProbeOutcome::NoRelease,
-        Ok(resp) if resp.status == 403 => {
-            ProbeOutcome::Unavailable("GitHub API 匿名限流 (HTTP 403)".to_string())
-        }
-        Ok(resp) => ProbeOutcome::Unavailable(format!("GitHub 返回 HTTP {}", resp.status)),
-        Err(err) => ProbeOutcome::Unavailable(format!("GitHub 连接失败 ({err})")),
+/// 各同步阶段共享 15 秒截止时间；连接最多 5 秒，响应体有大小和剩余时间限制。
+fn get_release_manifest(
+    host: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+) -> Result<(u32, String, Option<String>), String> {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let url = format!("https://{host}{path}");
+    let agent = build_agent(Duration::from_secs(5), Duration::from_secs(15), false);
+    let mut req = agent.get(&url);
+    for (k, v) in headers {
+        req = req.header(*k, *v);
     }
+    let resp = req
+        .call()
+        .map_err(|e| format!("接收响应失败，请检查网络或代理 ({e})"))?;
+    let status = u32::from(resp.status().as_u16());
+    let etag = resp
+        .headers()
+        .get("etag")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string)
+        .filter(|value| valid_etag(value));
+    if status != 200 {
+        return Ok((status, String::new(), etag));
+    }
+    let mut body = Vec::new();
+    let mut chunk = [0u8; 8192];
+    let mut reader = resp.into_body().into_reader();
+    loop {
+        if Instant::now() >= deadline {
+            return Err("检查更新超时（15 秒）".into());
+        }
+        let count = reader
+            .read(&mut chunk)
+            .map_err(|error| format!("读取更新清单失败 ({error})"))?;
+        if count == 0 {
+            break;
+        }
+        body.extend_from_slice(&chunk[..count]);
+        if body.len() > 512 * 1024 {
+            return Err("更新清单超过大小限制".into());
+        }
+    }
+    let body = String::from_utf8(body).map_err(|_| "更新清单编码异常")?;
+    Ok((status, body, etag))
 }
 
 // ---------------------------------------------------------------------------
@@ -587,10 +573,18 @@ fn sibling_path(exe: &Path, tag: &str) -> Result<PathBuf, String> {
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_else(|| "rustpin".into());
-    Ok(dir.join(format!("{stem}.{tag}.exe")))
+    #[cfg(target_os = "windows")]
+    {
+        Ok(dir.join(format!("{stem}.{tag}.exe")))
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Ok(dir.join(format!("{stem}.{tag}")))
+    }
 }
 
 /// 通过同目录短脚本等待旧进程退出，再替换可执行文件并启动新版本。
+#[cfg(target_os = "windows")]
 fn install_staged(exe: &Path, staged: &Path) -> Result<(), String> {
     let mut old = sibling_path(exe, "old")?;
     if old.exists() && fs::remove_file(&old).is_err() {
@@ -640,7 +634,53 @@ try {{
     Ok(())
 }
 
-/// 启动时清理上次热更新残留的 `.old.exe`（文件可能仍被占用，后台短暂重试）。
+#[cfg(not(target_os = "windows"))]
+fn install_staged(exe: &Path, staged: &Path) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    let mut perms = fs::metadata(staged)
+        .map_err(|e| format!("读取更新文件权限失败 ({e})"))?
+        .permissions();
+    perms.set_mode(0o755);
+    fs::set_permissions(staged, perms).map_err(|e| format!("设置更新文件可执行权限失败 ({e})"))?;
+
+    let mut old = sibling_path(exe, "old")?;
+    if old.exists() && fs::remove_file(&old).is_err() {
+        old = sibling_path(exe, &format!("old-{}", std::process::id()))?;
+    }
+    let script = exe.with_extension("update.sh");
+    let pid = std::process::id();
+    let script_text = format!(
+        r#"#!/bin/sh
+set -e
+EXE='{exe}'
+STAGED='{staged}'
+OLD='{old}'
+PID='{pid}'
+i=0
+while kill -0 "$PID" 2>/dev/null && [ "$i" -lt 60 ]; do
+  sleep 0.5
+  i=$((i + 1))
+done
+if [ -e "$EXE" ]; then mv -f "$EXE" "$OLD"; fi
+mv -f "$STAGED" "$EXE"
+chmod +x "$EXE"
+nohup "$EXE" '{arg}' >/dev/null 2>&1 &
+rm -f "$OLD" "$0"
+"#,
+        exe = exe.to_string_lossy().replace('\'', "'\"'\"'"),
+        staged = staged.to_string_lossy().replace('\'', "'\"'\"'"),
+        old = old.to_string_lossy().replace('\'', "'\"'\"'"),
+        arg = AFTER_UPDATE_ARG,
+    );
+    fs::write(&script, script_text).map_err(|e| format!("无法创建更新脚本 ({e})"))?;
+    Command::new("/bin/sh").arg(&script).spawn().map_err(|e| {
+        let _ = fs::remove_file(&script);
+        format!("无法启动更新替换程序 ({e})")
+    })?;
+    Ok(())
+}
+
+/// 启动时清理上次热更新残留的旧版本备份文件（文件可能仍被占用，后台短暂重试）。
 pub fn cleanup_stale_update_files() {
     let Ok(exe) = std::env::current_exe() else {
         return;
@@ -655,6 +695,11 @@ pub fn cleanup_stale_update_files() {
 
     std::thread::spawn(move || {
         let old_prefix = format!("{stem}.old");
+        let suffix = if cfg!(target_os = "windows") {
+            ".exe"
+        } else {
+            ""
+        };
         for _ in 0..20 {
             let Ok(entries) = fs::read_dir(&dir) else {
                 return;
@@ -662,10 +707,10 @@ pub fn cleanup_stale_update_files() {
             let mut pending = false;
             for entry in entries.flatten() {
                 let name = entry.file_name().to_string_lossy().to_lowercase();
-                let stale = name == format!("{old_prefix}.exe")
+                let stale = name == format!("{old_prefix}{suffix}")
                     || (name
                         .strip_prefix(&format!("{old_prefix}-"))
-                        .and_then(|s| s.strip_suffix(".exe"))
+                        .and_then(|s| s.strip_suffix(suffix))
                         .is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())));
                 if stale && fs::remove_file(entry.path()).is_err() {
                     pending = true;
@@ -680,174 +725,77 @@ pub fn cleanup_stale_update_files() {
 }
 
 // ---------------------------------------------------------------------------
-// WinHTTP 底层封装
+// 跨平台 HTTPS 客户端封装（`ureq` + 系统原生 TLS）
 // ---------------------------------------------------------------------------
 
-fn is_redirect_status(status: u32) -> bool {
-    matches!(status, 301 | 302 | 303 | 307 | 308)
-}
-
-struct WinHttpHandle(*mut c_void);
-
-impl Drop for WinHttpHandle {
-    fn drop(&mut self) {
-        if !self.0.is_null() {
-            unsafe {
-                let _ = WinHttpCloseHandle(self.0);
-            }
-        }
-    }
-}
-
-/// 已收到响应头的请求。字段按 请求 → 连接 → 会话 顺序声明，保证按此顺序释放。
-struct OpenedRequest {
-    req: WinHttpHandle,
-    _conn: WinHttpHandle,
-    _session: WinHttpHandle,
-    status: u32,
-}
-
-fn open_request(
-    host: &str,
-    port: u16,
-    path: &str,
-    extra_headers: Option<&str>,
+fn build_agent(
+    connect_timeout: Duration,
+    global_timeout: Duration,
     follow_redirects: bool,
-    timeout_ms: i32,
-) -> Result<OpenedRequest, String> {
-    unsafe {
-        let ua = HSTRING::from(format!("RustPin/{CURRENT_VERSION}"));
-        let mut session = WinHttpOpen(
-            &ua,
-            WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
-            PCWSTR::null(),
-            PCWSTR::null(),
-            0,
-        );
-        if session.is_null() {
-            // Windows 8.1 之前不支持自动代理，回退旧模式
-            session = WinHttpOpen(
-                &ua,
-                WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
-                PCWSTR::null(),
-                PCWSTR::null(),
-                0,
-            );
-        }
-        let session = WinHttpHandle(session);
-        if session.0.is_null() {
-            return Err("初始化 WinHTTP 会话失败".into());
-        }
-        let _ = WinHttpSetTimeouts(
-            session.0,
-            timeout_ms,
-            timeout_ms,
-            timeout_ms,
-            timeout_ms.saturating_add(2_000),
-        );
-
-        let host_w = HSTRING::from(host);
-        let conn = WinHttpHandle(WinHttpConnect(session.0, &host_w, port, 0));
-        if conn.0.is_null() {
-            return Err(format!("无法连接 {host}"));
-        }
-
-        let verb = HSTRING::from("GET");
-        let path_w = HSTRING::from(path);
-        let req = WinHttpHandle(WinHttpOpenRequest(
-            conn.0,
-            &verb,
-            &path_w,
-            PCWSTR::null(),
-            PCWSTR::null(),
-            std::ptr::null(),
-            WINHTTP_FLAG_SECURE,
-        ));
-        if req.0.is_null() {
-            return Err("创建 HTTPS 请求失败".into());
-        }
-
-        if !follow_redirects {
-            let disable_redirects: u32 = WINHTTP_DISABLE_REDIRECTS;
-            let _ = WinHttpSetOption(
-                Some(req.0),
-                WINHTTP_OPTION_DISABLE_FEATURE,
-                Some(&disable_redirects.to_ne_bytes()),
-            );
-        }
-
-        let headers_w = extra_headers.map(HSTRING::from);
-        let sent = WinHttpSendRequest(
-            req.0,
-            headers_w.as_ref().map(|h| h.as_wide()),
-            None,
-            0,
-            0,
-            0,
-        );
-        if sent.is_err() || WinHttpReceiveResponse(req.0, std::ptr::null_mut()).is_err() {
-            return Err("请求超时或网络不可达".into());
-        }
-
-        let mut status: u32 = 0;
-        let mut status_len = std::mem::size_of::<u32>() as u32;
-        let _ = WinHttpQueryHeaders(
-            req.0,
-            WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-            PCWSTR::null(),
-            Some(&mut status as *mut u32 as *mut c_void),
-            &mut status_len,
-            std::ptr::null_mut(),
-        );
-
-        Ok(OpenedRequest {
-            req,
-            _conn: conn,
-            _session: session,
-            status,
-        })
-    }
+) -> ureq::Agent {
+    let max_redirects = if follow_redirects { 10 } else { 0 };
+    ureq::Agent::config_builder()
+        .timeout_connect(Some(connect_timeout))
+        .timeout_global(Some(global_timeout))
+        .max_redirects(max_redirects)
+        .max_redirects_will_error(false)
+        .http_status_as_error(false)
+        .user_agent(format!("RustPin/{CURRENT_VERSION}"))
+        .tls_config(
+            ureq::tls::TlsConfig::builder()
+                .provider(ureq::tls::TlsProvider::NativeTls)
+                .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+                .build(),
+        )
+        .build()
+        .into()
 }
 
-fn https_get(
-    host: &str,
-    port: u16,
-    path: &str,
-    extra_headers: Option<&str>,
-    follow_redirects: bool,
-    timeout_ms: i32,
-) -> Result<HttpResponse, String> {
-    let opened = open_request(
-        host,
-        port,
-        path,
-        extra_headers,
-        follow_redirects,
-        timeout_ms,
-    )?;
-    let redirected = is_redirect_status(opened.status);
-    unsafe {
-        let location = if redirected {
-            query_header_string(opened.req.0, WINHTTP_QUERY_LOCATION)
-        } else {
-            None
-        };
-        let body = if !follow_redirects && redirected {
-            String::new()
-        } else {
-            read_response_body(opened.req.0)
-        };
-        Ok(HttpResponse {
-            status: opened.status,
-            location,
-            body,
-        })
+fn is_valid_binary_header(header: &[u8]) -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        header.len() >= 2 && &header[..2] == b"MZ"
+    }
+    #[cfg(target_os = "macos")]
+    {
+        header.len() >= 4
+            && matches!(
+                [header[0], header[1], header[2], header[3]],
+                [0xFE, 0xED, 0xFA, 0xCF]
+                    | [0xCF, 0xFA, 0xED, 0xFE]
+                    | [0xFE, 0xED, 0xFA, 0xCE]
+                    | [0xCE, 0xFA, 0xED, 0xFE]
+                    | [0xCA, 0xFE, 0xBA, 0xBE]
+            )
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        header.len() >= 4 && &header[..4] == b"\x7FELF"
     }
 }
 
 fn https_get_url(url: &str, timeout_ms: i32) -> Result<HttpResponse, String> {
-    let (host, port, path) = parse_https_url(url).ok_or("非法的下载地址")?;
-    https_get(&host, port, &path, None, true, timeout_ms)
+    let _ = parse_https_url(url).ok_or("非法的下载地址")?;
+    let timeout = Duration::from_millis(timeout_ms.max(1_000) as u64);
+    let agent = build_agent(
+        timeout,
+        timeout.saturating_add(Duration::from_secs(5)),
+        true,
+    );
+    let resp = agent
+        .get(url)
+        .call()
+        .map_err(|e| format!("接收响应失败，请检查网络或代理 ({e})"))?;
+    let status = u32::from(resp.status().as_u16());
+    let mut body = Vec::new();
+    let mut reader = resp.into_body().into_reader().take(512 * 1024);
+    reader
+        .read_to_end(&mut body)
+        .map_err(|e| format!("读取响应失败 ({e})"))?;
+    Ok(HttpResponse {
+        status,
+        body: String::from_utf8_lossy(&body).into_owned(),
+    })
 }
 
 /// 流式下载到文件并同步计算 SHA-256，返回小写十六进制摘要。
@@ -856,15 +804,23 @@ fn download_to_file(
     dest: &Path,
     progress: &mut dyn FnMut(DownloadProgress),
 ) -> Result<String, String> {
-    let (host, port, path) = parse_https_url(url).ok_or("非法的下载地址")?;
-    let opened = open_request(&host, port, &path, None, true, 30_000)?;
-    match opened.status {
+    let _ = parse_https_url(url).ok_or("非法的下载地址")?;
+    let agent = build_agent(Duration::from_secs(30), Duration::from_secs(600), true);
+    let resp = agent
+        .get(url)
+        .call()
+        .map_err(|e| format!("接收响应失败，请检查网络或代理 ({e})"))?;
+    let status = u32::from(resp.status().as_u16());
+    match status {
         200 => {}
-        404 => return Err("该版本未提供 rustpin.exe 安装包".into()),
+        404 => return Err(format!("该版本未提供 {ASSET_NAME} 安装包")),
         code => return Err(format!("下载失败 HTTP {code}")),
     }
 
-    let total = unsafe { query_header_string(opened.req.0, WINHTTP_QUERY_CONTENT_LENGTH) }
+    let total = resp
+        .headers()
+        .get("content-length")
+        .and_then(|v| v.to_str().ok())
         .and_then(|s| s.trim().parse::<u64>().ok())
         .filter(|&n| n > 0);
     if let Some(n) = total {
@@ -877,40 +833,21 @@ fn download_to_file(
         File::create(dest).map_err(|e| format!("无法写入程序目录，可能无写入权限 ({e})"))?;
     let mut hasher = Sha256::new();
     let mut received: u64 = 0;
-    let mut header = [0u8; 2];
+    let mut header = [0u8; 4];
     let mut header_len = 0usize;
     let mut buf = vec![0u8; 64 * 1024];
+    let mut reader = resp.into_body().into_reader();
 
     progress(DownloadProgress { received, total });
     loop {
-        let mut avail: u32 = 0;
-        unsafe {
-            if WinHttpQueryDataAvailable(opened.req.0, &mut avail).is_err() {
-                return Err("下载中断，请检查网络后重试".into());
-            }
-        }
-        if avail == 0 {
-            break;
-        }
-        let want = (avail as usize).min(buf.len());
-        let mut read: u32 = 0;
-        unsafe {
-            if WinHttpReadData(
-                opened.req.0,
-                buf.as_mut_ptr() as *mut c_void,
-                want as u32,
-                &mut read,
-            )
-            .is_err()
-            {
-                return Err("下载中断，请检查网络后重试".into());
-            }
-        }
+        let read = reader
+            .read(&mut buf)
+            .map_err(|_| "下载中断，请检查网络后重试".to_string())?;
         if read == 0 {
             break;
         }
-        let chunk = &buf[..read as usize];
-        let take = (2 - header_len).min(chunk.len());
+        let chunk = &buf[..read];
+        let take = (header.len() - header_len).min(chunk.len());
         header[header_len..header_len + take].copy_from_slice(&chunk[..take]);
         header_len += take;
         hasher.update(chunk);
@@ -933,72 +870,74 @@ fn download_to_file(
             return Err(format!("下载不完整（{received}/{n} 字节）"));
         }
     }
-    if received < MIN_EXE_SIZE || &header[..header_len] != b"MZ" {
-        return Err("下载内容不是有效的 Windows 程序".into());
+    if received < MIN_EXE_SIZE || !is_valid_binary_header(&header[..header_len]) {
+        return Err("下载内容不是有效的可执行程序".into());
     }
     Ok(hasher.finalize_hex())
 }
 
-unsafe fn query_header_string(req: *mut c_void, info_level: u32) -> Option<String> {
-    let mut byte_len: u32 = 0;
-    let _ = WinHttpQueryHeaders(
-        req,
-        info_level,
-        PCWSTR::null(),
-        None,
-        &mut byte_len,
-        std::ptr::null_mut(),
-    );
-    if byte_len == 0 || byte_len > 16 * 1024 {
-        return None;
+/// 通过跨平台 HTTPS 通道流式下载模型文件，并把进度回传给设置中心。
+///
+/// 模型下载不要求可执行文件签名，但仍限制单文件大小，并由调用方在完成后执行
+/// SHA-256 或文件结构校验，再将临时文件原子改名到最终路径。
+#[allow(dead_code)]
+pub fn download_url_to_file(
+    url: &str,
+    dest: &Path,
+    max_size: u64,
+    progress: &mut dyn FnMut(DownloadProgress),
+) -> Result<(), String> {
+    let _ = parse_https_url(url).ok_or("非法的模型下载地址")?;
+    let agent = build_agent(Duration::from_secs(30), Duration::from_secs(600), true);
+    let resp = agent
+        .get(url)
+        .call()
+        .map_err(|e| format!("接收响应失败，请检查网络或代理 ({e})"))?;
+    let status = u32::from(resp.status().as_u16());
+    match status {
+        200 => {}
+        404 => return Err("ModelScope 文件不存在".into()),
+        code => return Err(format!("模型下载失败 HTTP {code}")),
     }
-    let word_len = (byte_len as usize).div_ceil(2);
-    let mut buf = vec![0u16; word_len];
-    if WinHttpQueryHeaders(
-        req,
-        info_level,
-        PCWSTR::null(),
-        Some(buf.as_mut_ptr() as *mut c_void),
-        &mut byte_len,
-        std::ptr::null_mut(),
-    )
-    .is_ok()
-    {
-        let chars = (byte_len as usize) / 2;
-        let slice = &buf[..chars.min(buf.len())];
-        let trimmed = slice
-            .iter()
-            .position(|&c| c == 0)
-            .map(|end| &slice[..end])
-            .unwrap_or(slice);
-        let s = String::from_utf16_lossy(trimmed).trim().to_string();
-        if !s.is_empty() {
-            return Some(s);
-        }
+    let total = resp
+        .headers()
+        .get("content-length")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .filter(|&n| n > 0);
+    if total.is_some_and(|n| n > max_size) {
+        return Err("模型文件体积超过限制".into());
     }
-    None
-}
-
-unsafe fn read_response_body(req: *mut c_void) -> String {
-    let mut body = Vec::new();
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("创建模型目录失败：{e}"))?;
+    }
+    let mut file = File::create(dest).map_err(|e| format!("创建模型临时文件失败：{e}"))?;
+    let mut received = 0u64;
+    let mut buf = vec![0u8; 128 * 1024];
+    let mut reader = resp.into_body().into_reader();
+    progress(DownloadProgress { received, total });
     loop {
-        let mut avail: u32 = 0;
-        if WinHttpQueryDataAvailable(req, &mut avail).is_err() || avail == 0 {
+        let read = reader
+            .read(&mut buf)
+            .map_err(|_| "模型下载中断".to_string())?;
+        if read == 0 {
             break;
         }
-        let mut chunk = vec![0u8; avail as usize];
-        let mut read: u32 = 0;
-        if WinHttpReadData(req, chunk.as_mut_ptr() as *mut c_void, avail, &mut read).is_err()
-            || read == 0
-        {
-            break;
+        received = received.saturating_add(read as u64);
+        if received > max_size {
+            return Err("模型文件体积超过限制".into());
         }
-        body.extend_from_slice(&chunk[..read as usize]);
-        if body.len() > 512 * 1024 {
-            break;
-        }
+        file.write_all(&buf[..read])
+            .map_err(|e| format!("写入模型文件失败：{e}"))?;
+        progress(DownloadProgress { received, total });
     }
-    String::from_utf8_lossy(&body).into_owned()
+    file.flush()
+        .and_then(|_| file.sync_all())
+        .map_err(|e| format!("保存模型文件失败：{e}"))?;
+    if total.is_some_and(|n| n != received) {
+        return Err(format!("模型下载不完整（{received}/{:?} 字节）", total));
+    }
+    Ok(())
 }
 
 #[cfg(test)]

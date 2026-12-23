@@ -7,14 +7,19 @@
 //!   悬浮滑块/下拉弹层的动态布局、命中检测及点击触发。
 
 mod layout;
+mod ocr_overlay;
+
+pub use ocr_overlay::{OcrChipAction, OcrOverlayMode, OcrOverlayState};
 use rustpin_core::{CapturedFrame, MonitorInfo, PhysicalPoint, PhysicalRect, Rgba};
 use rustpin_platform::SnapWindow;
 
 use crate::canvas::{
-    AnnotationCanvas, ArrowStyle, LineStyle, MosaicEffect, ShapeKind, StepFormat, ToolKind,
+    AnnotationCanvas, ArrowStyle, LineStyle, MosaicEffect, ShapeKind, StepFormat, StrokeMode,
+    ToolKind,
 };
 use crate::color_picker::{ColorPickerState, PickerFocus, PickerHit};
 use crate::config::AnnotationPrefs;
+use crate::size_editor::{SizeEditorHit, SizeEditorState};
 
 const HANDLE_HIT_RADIUS: i32 = 8;
 const MIN_SELECTION_PX: u32 = 2;
@@ -89,8 +94,17 @@ pub enum ShapeHit {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArrowHit {
+    Start,
+    End,
+    CurveControl,
+    Shaft,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PolylineHit {
     Vertex(usize),
+    CurveControl(usize),
     Segment,
 }
 
@@ -120,8 +134,32 @@ pub enum DragMode {
         handle: ResizeHandle,
         origin: PhysicalRect,
     },
+    MovingMosaicRect {
+        origin: PhysicalRect,
+        grab: PhysicalPoint,
+    },
+    ResizingMosaicRect {
+        handle: ResizeHandle,
+        origin: PhysicalRect,
+    },
+    MovingArrow {
+        origin_start: PhysicalPoint,
+        origin_end: PhysicalPoint,
+        origin_control: Option<PhysicalPoint>,
+        grab: PhysicalPoint,
+    },
+    MovingArrowEndpoint {
+        is_end: bool,
+        origin_start: PhysicalPoint,
+        origin_end: PhysicalPoint,
+        origin_control: Option<PhysicalPoint>,
+    },
+    BendingArrow,
     MovingPolylineVertex {
         index: usize,
+    },
+    BendingPolylineSegment {
+        seg_index: usize,
     },
     MovingPolyline {
         grab: PhysicalPoint,
@@ -146,6 +184,7 @@ pub enum ToolbarMenu {
     None,
     ArrowGroup,
     TextGroup,
+    Qr,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -158,7 +197,13 @@ pub enum ToolbarAction {
     Undo,
     LongScreenshot,
     RecordScreen,
+    CopyText,
     Translate,
+    QrCode,
+    QrCopy,
+    QrOpenUrl,
+    QrPrev,
+    QrNext,
     Pin,
     Save,
     Copy,
@@ -166,7 +211,7 @@ pub enum ToolbarAction {
 }
 
 impl ToolbarAction {
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 16] = [
         Self::Tool(ToolKind::Shape),
         Self::Tool(ToolKind::Pen),
         Self::Tool(ToolKind::Arrow),
@@ -177,6 +222,7 @@ impl ToolbarAction {
         Self::Undo,
         Self::LongScreenshot,
         Self::RecordScreen,
+        Self::CopyText,
         Self::Translate,
         Self::Pin,
         Self::Save,
@@ -201,7 +247,10 @@ impl ToolbarAction {
             Self::Undo => ("撤销", &["Ctrl", "Z"]),
             Self::LongScreenshot => ("长截图", &["L"]),
             Self::RecordScreen => ("录屏", &["G"]),
-            Self::Translate => ("翻译", &["T"]),
+            Self::CopyText => ("复制识别文字", &["Ctrl", "C"]),
+            Self::Translate => ("翻译 / 贴字", &["T"]),
+            Self::QrCode => ("识别到二维码", &[]),
+            Self::QrCopy | Self::QrOpenUrl | Self::QrPrev | Self::QrNext => ("", &[]),
             Self::Pin => ("贴图", &["F2"]),
             Self::Save => ("保存", &["Ctrl", "S"]),
             Self::Cancel => ("取消", &["Esc"]),
@@ -218,7 +267,8 @@ pub struct ToolbarButton {
 
 pub struct ToolbarLayout {
     pub bar_rect: PhysicalRect,
-    pub buttons: [ToolbarButton; 15],
+    pub buttons: [ToolbarButton; 16],
+    pub qr_button: Option<PhysicalRect>,
     pub arrow_chevron_rect: PhysicalRect,
     pub text_chevron_rect: PhysicalRect,
     pub dividers: [i32; 2],
@@ -329,11 +379,26 @@ pub enum PopupLayout {
     },
 }
 
+/// 工具栏二维码图标点击后弹出的紧凑悬浮卡片布局。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QrMenuLayout {
+    pub rect: PhysicalRect,
+    pub header_rect: Option<PhysicalRect>,
+    pub prev_rect: Option<PhysicalRect>,
+    pub count_rect: Option<PhysicalRect>,
+    pub next_rect: Option<PhysicalRect>,
+    pub preview_box: PhysicalRect,
+    pub preview_text: PhysicalRect,
+    pub copy_rect: PhysicalRect,
+    pub open_rect: Option<PhysicalRect>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CaptureOutcome {
     CopyImage(PhysicalRect),
     SaveImage(PhysicalRect),
     PinImage(PhysicalRect),
+    CopyText(PhysicalRect),
     TranslateImage(PhysicalRect),
     LongScreenshot(PhysicalRect),
     RecordScreen(PhysicalRect),
@@ -350,6 +415,8 @@ pub struct CaptureSession {
     pub snap_window_only: bool,
     pub show_guide_enabled: bool,
     pub show_ruler: bool,
+    /// 一键框选直拷模式（默认 F4 触发）：框选/点选完区域立即复制到剪贴板并关闭，不弹出任何工具栏。
+    pub quick_copy_mode: bool,
     pub last_selection: Option<PhysicalRect>,
     pub snap_level: usize,
     pub hovered_snap: Option<PhysicalRect>,
@@ -365,9 +432,27 @@ pub struct CaptureSession {
     pub hovered_style: Option<StyleWidget>,
     pub style_popover: StylePopover,
     pub color_picker: Option<ColorPickerState>,
+    pub size_editor: Option<SizeEditorState>,
+    pub hovered_size_badge: bool,
+    pub qr_results: Vec<rustpin_ocr::QrDetection>,
+    pub qr_index: usize,
+    pub qr_copied: bool,
+    pub ocr_overlay: OcrOverlayState,
     pub shift_down: bool,
     polyline_drag_origin: Vec<PhysicalPoint>,
+    polyline_drag_controls: Vec<Option<PhysicalPoint>>,
     pub canvas: AnnotationCanvas,
+}
+
+/// 选区尺寸内联编辑条左键点击结果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SizeEditorClickResult {
+    /// 点击已聚焦输入框内部落光标并开始拖拽选字（调用方应 `SetCapture`）。
+    DragText,
+    /// 点击未聚焦输入框（全选）或空白面板体，无选区提交。
+    Handled,
+    /// 点击确认按钮或面板外部，已提交并关闭编辑条；`changed` 表示选区相较打开前发生变更。
+    Confirmed { changed: bool },
 }
 
 impl CaptureSession {
@@ -384,6 +469,7 @@ impl CaptureSession {
             snap_window_only: false,
             show_guide_enabled: true,
             show_ruler: false,
+            quick_copy_mode: false,
             last_selection: None,
             snap_level: 0,
             hovered_snap: None,
@@ -399,8 +485,15 @@ impl CaptureSession {
             hovered_style: None,
             style_popover: StylePopover::None,
             color_picker: None,
+            size_editor: None,
+            hovered_size_badge: false,
+            qr_results: Vec::new(),
+            qr_index: 0,
+            qr_copied: false,
+            ocr_overlay: OcrOverlayState::default(),
             shift_down: false,
             polyline_drag_origin: Vec::new(),
+            polyline_drag_controls: Vec::new(),
             canvas: AnnotationCanvas::default(),
         };
         session.hovered_snap = session.find_snap_rect(cursor);
@@ -653,8 +746,55 @@ impl CaptureSession {
         self.hovered_snap = None;
         self.drag = DragMode::Idle;
         self.style_popover = StylePopover::None;
+        self.clear_qr();
         self.hovered_action = self.hit_toolbar(self.cursor);
         Some(clamped)
+    }
+
+    /// 清空当前选区的二维码识别结果并自动收起二维码菜单。
+    pub fn clear_qr(&mut self) {
+        self.qr_results.clear();
+        self.qr_index = 0;
+        self.qr_copied = false;
+        if self.toolbar_menu == ToolbarMenu::Qr {
+            self.toolbar_menu = ToolbarMenu::None;
+        }
+    }
+
+    /// 写入后台线程解码得到的二维码结果并刷新工具栏悬浮态。
+    pub fn set_qr_results(&mut self, results: Vec<rustpin_ocr::QrDetection>) {
+        self.qr_results = results;
+        self.qr_index = 0;
+        self.qr_copied = false;
+        if self.qr_results.is_empty() && self.toolbar_menu == ToolbarMenu::Qr {
+            self.toolbar_menu = ToolbarMenu::None;
+        }
+        self.hovered_action = self.hit_toolbar(self.cursor);
+    }
+
+    /// 返回当前展示的二维码识别项。
+    pub fn current_qr(&self) -> Option<&rustpin_ocr::QrDetection> {
+        self.qr_results.get(self.qr_index)
+    }
+
+    /// 在多枚二维码之间循环切换。
+    pub fn step_qr(&mut self, delta: isize) {
+        let len = self.qr_results.len();
+        if len <= 1 {
+            return;
+        }
+        let next = (self.qr_index as isize + delta).rem_euclid(len as isize) as usize;
+        self.qr_index = next;
+        self.qr_copied = false;
+    }
+
+    /// 一键框选直拷模式下，一旦选区确定立即产出复制结果（不展示工具栏与样式条）。
+    pub fn finish_quick_copy_if_ready(&self) -> Option<CaptureOutcome> {
+        if self.quick_copy_mode {
+            self.selection.map(CaptureOutcome::CopyImage)
+        } else {
+            None
+        }
     }
 
     /// 立即按上次选区执行一次快速复制截图。
@@ -665,6 +805,7 @@ impl CaptureSession {
     pub fn show_shortcut_guide(&self) -> bool {
         self.show_guide_enabled
             && self.color_picker.is_none()
+            && self.size_editor.is_none()
             && self.canvas.active_tool.is_none()
             && !self.canvas.is_editing_text()
     }
@@ -699,6 +840,116 @@ impl CaptureSession {
             mb,
             scale,
         ));
+    }
+
+    /// 打开选区左上角尺寸/坐标精确编辑弹层。
+    pub fn open_size_editor(&mut self, anchor_rect: PhysicalRect) {
+        if self.pin_image_bounds.is_some() {
+            return;
+        }
+        let Some(sel) = self.selection else {
+            return;
+        };
+        let mon = self
+            .monitor_for(PhysicalPoint::new(anchor_rect.x, anchor_rect.y))
+            .cloned();
+        let (mb, scale) = mon
+            .map(|m| (m.bounds, m.scale_factor().clamp(1.0, 3.0)))
+            .unwrap_or_else(|| (self.desktop_bounds(), 1.0));
+        self.toolbar_menu = ToolbarMenu::None;
+        self.style_popover = StylePopover::None;
+        self.color_picker = None;
+        self.hovered_action = None;
+        self.hovered_style = None;
+        self.size_editor = Some(SizeEditorState::open(sel, anchor_rect, mb, scale));
+    }
+
+    /// 将当前内联尺寸编辑条中的有效数值实时同步预览到选区矩形（不关闭编辑条）。
+    pub fn sync_size_editor_preview(&mut self) -> bool {
+        let Some(editor) = &self.size_editor else {
+            return false;
+        };
+        let next = editor.resolve_rect(editor.original_selection, self.desktop_bounds());
+        let changed = self.selection != Some(next);
+        if changed {
+            self.selection = Some(next);
+        }
+        changed
+    }
+
+    /// 确认尺寸/坐标编辑并关闭内联编辑条，返回选区相较打开前是否发生有效变更。
+    pub fn confirm_size_editor(&mut self) -> bool {
+        let Some(editor) = self.size_editor.take() else {
+            return false;
+        };
+        let next = editor.resolve_rect(editor.original_selection, self.desktop_bounds());
+        let changed = next != editor.original_selection;
+        if changed {
+            self.clear_qr();
+        }
+        self.selection = Some(next);
+        self.hovered_size_badge = self.hit_size_badge(self.cursor).is_some();
+        changed
+    }
+
+    /// 取消尺寸/坐标编辑：回滚至打开编辑条前的原始选区并关闭编辑条。
+    pub fn cancel_size_editor(&mut self) {
+        if let Some(editor) = self.size_editor.take() {
+            self.selection = Some(editor.original_selection);
+        }
+        self.hovered_size_badge = self.hit_size_badge(self.cursor).is_some();
+    }
+
+    /// 处理尺寸内联编辑条打开时的左键按下事件。
+    pub fn size_editor_left_down(&mut self, pt: PhysicalPoint) -> SizeEditorClickResult {
+        self.cursor = pt;
+        let hit = self.size_editor.as_ref().and_then(|e| e.hit_test(pt));
+        match hit {
+            Some(SizeEditorHit::Field(field)) => {
+                let switching = self.size_editor.as_ref().is_some_and(|e| e.focus != field);
+                if switching {
+                    self.sync_size_editor_preview();
+                }
+                let dragging = self
+                    .size_editor
+                    .as_mut()
+                    .is_some_and(|ed| ed.on_field_mouse_down(field, pt.x));
+                if dragging {
+                    SizeEditorClickResult::DragText
+                } else {
+                    SizeEditorClickResult::Handled
+                }
+            }
+            Some(SizeEditorHit::ConfirmBtn) | None => SizeEditorClickResult::Confirmed {
+                changed: self.confirm_size_editor(),
+            },
+            Some(SizeEditorHit::PanelBody) => SizeEditorClickResult::Handled,
+        }
+    }
+
+    /// 处理尺寸内联编辑条打开时的左键双击事件：命中输入框则直接全选其文本。
+    pub fn size_editor_double_click(&mut self, pt: PhysicalPoint) -> SizeEditorClickResult {
+        self.cursor = pt;
+        let hit = self.size_editor.as_ref().and_then(|e| e.hit_test(pt));
+        match hit {
+            Some(SizeEditorHit::Field(field)) => {
+                if let Some(ed) = self.size_editor.as_mut() {
+                    ed.on_field_double_click(field);
+                }
+                SizeEditorClickResult::Handled
+            }
+            Some(SizeEditorHit::ConfirmBtn) | None => SizeEditorClickResult::Confirmed {
+                changed: self.confirm_size_editor(),
+            },
+            Some(SizeEditorHit::PanelBody) => SizeEditorClickResult::Handled,
+        }
+    }
+
+    /// 结束尺寸编辑框内的鼠标拖拽选字。
+    pub fn size_editor_left_up(&mut self) {
+        if let Some(ed) = self.size_editor.as_mut() {
+            ed.stop_dragging_text();
+        }
     }
 
     /// 将调色板当前实时选色同步预览到画布及刚绘制的活动标注上。
@@ -868,7 +1119,10 @@ impl CaptureSession {
         if self.is_color_picker_eyedropper() {
             return true;
         }
-        if self.color_picker.is_some() || self.pin_image_bounds.is_some() {
+        if self.color_picker.is_some()
+            || self.size_editor.is_some()
+            || self.pin_image_bounds.is_some()
+        {
             return false;
         }
         !matches!(
@@ -877,7 +1131,13 @@ impl CaptureSession {
                 | DragMode::Drawing { .. }
                 | DragMode::MovingShape { .. }
                 | DragMode::ResizingShape { .. }
+                | DragMode::MovingMosaicRect { .. }
+                | DragMode::ResizingMosaicRect { .. }
+                | DragMode::MovingArrow { .. }
+                | DragMode::MovingArrowEndpoint { .. }
+                | DragMode::BendingArrow
                 | DragMode::MovingPolylineVertex { .. }
+                | DragMode::BendingPolylineSegment { .. }
                 | DragMode::MovingPolyline { .. }
                 | DragMode::MovingWatermark { .. }
                 | DragMode::AdjustingCornerRadius
@@ -887,6 +1147,7 @@ impl CaptureSession {
                 | DragMode::ColorPickerHue
                 | DragMode::ColorPickerAlpha
         ) && self.hovered_action.is_none()
+            && !self.hovered_size_badge
             && self.toolbar_menu == ToolbarMenu::None
             && self.canvas.active_tool.is_none()
     }
@@ -944,6 +1205,20 @@ impl CaptureSession {
     pub fn handle_wheel(&mut self, delta: i32) -> bool {
         if self.color_picker.is_some() {
             return self.color_picker_wheel(delta);
+        }
+        if let Some(ed) = self.size_editor.as_mut() {
+            let target_field = match ed.hovered {
+                Some(SizeEditorHit::Field(field)) => Some(field),
+                _ => Some(ed.focus),
+            };
+            if let Some(field) = target_field {
+                ed.focus = field;
+                if ed.step_focused(delta) {
+                    self.sync_size_editor_preview();
+                    return true;
+                }
+            }
+            return false;
         }
         if self.selection.is_none() {
             return self.cycle_snap_level(delta);
@@ -1019,19 +1294,73 @@ impl CaptureSession {
         rect.contains(pt).then_some(ShapeHit::Inside)
     }
 
-    /// 命中检测当前活动折线的顶点控点或线段主体（供二次拖拽微调折点/整体移动）。
+    /// 命中检测当前活动框选马赛克的 8 方向缩放控点或矩形内部移动区域。
+    pub fn hit_active_mosaic_rect(&self, pt: PhysicalPoint) -> Option<ShapeHit> {
+        if self.pin_image_bounds.is_some() && self.hit_test(pt) == HitTarget::Outside {
+            return None;
+        }
+        let rect = self.canvas.active_mosaic_rect()?;
+        for handle in ResizeHandle::ALL {
+            let hp = handle.position_on(rect);
+            if (pt.x - hp.x).abs() <= HANDLE_HIT_RADIUS && (pt.y - hp.y).abs() <= HANDLE_HIT_RADIUS
+            {
+                return Some(ShapeHit::Handle(handle));
+            }
+        }
+        rect.contains(pt).then_some(ShapeHit::Inside)
+    }
+
+    /// 命中检测当前活动箭头的起点、终点、中点曲线控点或箭身主体。
+    pub fn hit_active_arrow(&self, pt: PhysicalPoint) -> Option<ArrowHit> {
+        if self.pin_image_bounds.is_some() && self.hit_test(pt) == HitTarget::Outside {
+            return None;
+        }
+        let (start, end, control) = self.canvas.active_arrow()?;
+        if (pt.x - start.x).abs() <= HANDLE_HIT_RADIUS
+            && (pt.y - start.y).abs() <= HANDLE_HIT_RADIUS
+        {
+            return Some(ArrowHit::Start);
+        }
+        if (pt.x - end.x).abs() <= HANDLE_HIT_RADIUS && (pt.y - end.y).abs() <= HANDLE_HIT_RADIUS {
+            return Some(ArrowHit::End);
+        }
+        let mid = crate::canvas::quad_bezier_midpoint(start, control, end);
+        let dx = pt.x - mid.x;
+        let dy = pt.y - mid.y;
+        if dx * dx + dy * dy <= 10 * 10 {
+            return Some(ArrowHit::CurveControl);
+        }
+        let tol = (self.canvas.thickness * 0.5 + 8.0).max(10.0);
+        if crate::canvas::dist_to_quad_bezier(pt, start, control, end) <= tol {
+            return Some(ArrowHit::Shaft);
+        }
+        None
+    }
+
+    /// 命中检测当前活动折线的顶点控点、线段中点弯曲控点或线段主体（供二次拖拽微调折点/拉弯/整体移动）。
     pub fn hit_active_polyline(&self, pt: PhysicalPoint) -> Option<PolylineHit> {
         if self.pin_image_bounds.is_some() && self.hit_test(pt) == HitTarget::Outside {
             return None;
         }
-        let pts = self.canvas.active_polyline()?;
+        let (pts, controls) = self.canvas.active_polyline_with_controls()?;
         for (i, &v) in pts.iter().enumerate() {
             if (pt.x - v.x).abs() <= HANDLE_HIT_RADIUS && (pt.y - v.y).abs() <= HANDLE_HIT_RADIUS {
                 return Some(PolylineHit::Vertex(i));
             }
         }
-        for w in pts.windows(2) {
-            if point_to_segment_dist(pt, w[0], w[1]) <= (self.canvas.thickness * 0.5).max(8.0) {
+        for (seg_idx, w) in pts.windows(2).enumerate() {
+            let ctrl = controls.get(seg_idx).copied().flatten();
+            let mid = crate::canvas::quad_bezier_midpoint(w[0], ctrl, w[1]);
+            let dx = pt.x - mid.x;
+            let dy = pt.y - mid.y;
+            if dx * dx + dy * dy <= 10 * 10 {
+                return Some(PolylineHit::CurveControl(seg_idx));
+            }
+        }
+        let tol = (self.canvas.thickness * 0.5 + 6.0).max(9.0);
+        for (seg_idx, w) in pts.windows(2).enumerate() {
+            let ctrl = controls.get(seg_idx).copied().flatten();
+            if crate::canvas::dist_to_quad_bezier(pt, w[0], ctrl, w[1]) <= tol {
                 return Some(PolylineHit::Segment);
             }
         }
@@ -1067,6 +1396,88 @@ impl CaptureSession {
                     return;
                 }
             }
+            if let Some(shape_rect) = self.canvas.select_shape_at(pt) {
+                self.drag = DragMode::MovingShape {
+                    origin: shape_rect,
+                    grab: pt,
+                };
+                return;
+            }
+        }
+        if self.canvas.active_tool == Some(ToolKind::Arrow) {
+            if let Some((start, end, control)) = self.canvas.active_arrow() {
+                if let Some(hit) = self.hit_active_arrow(pt) {
+                    match hit {
+                        ArrowHit::Start => {
+                            self.drag = DragMode::MovingArrowEndpoint {
+                                is_end: false,
+                                origin_start: start,
+                                origin_end: end,
+                                origin_control: control,
+                            };
+                        }
+                        ArrowHit::End => {
+                            self.drag = DragMode::MovingArrowEndpoint {
+                                is_end: true,
+                                origin_start: start,
+                                origin_end: end,
+                                origin_control: control,
+                            };
+                        }
+                        ArrowHit::CurveControl => {
+                            self.drag = DragMode::BendingArrow;
+                        }
+                        ArrowHit::Shaft => {
+                            self.drag = DragMode::MovingArrow {
+                                origin_start: start,
+                                origin_end: end,
+                                origin_control: control,
+                                grab: pt,
+                            };
+                        }
+                    }
+                    return;
+                }
+            }
+            if let Some((start, end, control)) = self.canvas.select_arrow_at(pt) {
+                self.drag = DragMode::MovingArrow {
+                    origin_start: start,
+                    origin_end: end,
+                    origin_control: control,
+                    grab: pt,
+                };
+                return;
+            }
+        }
+        if self.canvas.active_tool == Some(ToolKind::Mosaic)
+            && self.canvas.mosaic_mode == StrokeMode::Rect
+        {
+            if let Some(mosaic_rect) = self.canvas.active_mosaic_rect() {
+                if let Some(hit) = self.hit_active_mosaic_rect(pt) {
+                    match hit {
+                        ShapeHit::Handle(handle) => {
+                            self.drag = DragMode::ResizingMosaicRect {
+                                handle,
+                                origin: mosaic_rect,
+                            };
+                        }
+                        ShapeHit::Inside | ShapeHit::CornerRadius => {
+                            self.drag = DragMode::MovingMosaicRect {
+                                origin: mosaic_rect,
+                                grab: pt,
+                            };
+                        }
+                    }
+                    return;
+                }
+            }
+            if let Some(mosaic_rect) = self.canvas.select_mosaic_rect_at(pt) {
+                self.drag = DragMode::MovingMosaicRect {
+                    origin: mosaic_rect,
+                    grab: pt,
+                };
+                return;
+            }
         }
         if self.canvas.active_tool == Some(ToolKind::Polyline) && !self.canvas.is_drawing_polyline()
         {
@@ -1075,12 +1486,24 @@ impl CaptureSession {
                     PolylineHit::Vertex(index) => {
                         self.drag = DragMode::MovingPolylineVertex { index };
                     }
+                    PolylineHit::CurveControl(seg_index) => {
+                        self.drag = DragMode::BendingPolylineSegment { seg_index };
+                    }
                     PolylineHit::Segment => {
-                        if let Some(pts) = self.canvas.active_polyline() {
+                        if let Some((pts, ctrls)) = self.canvas.active_polyline_with_controls() {
                             self.polyline_drag_origin = pts.to_vec();
+                            self.polyline_drag_controls = ctrls.to_vec();
                             self.drag = DragMode::MovingPolyline { grab: pt };
                         }
                     }
+                }
+                return;
+            }
+            if self.canvas.select_polyline_at(pt) {
+                if let Some((pts, ctrls)) = self.canvas.active_polyline_with_controls() {
+                    self.polyline_drag_origin = pts.to_vec();
+                    self.polyline_drag_controls = ctrls.to_vec();
+                    self.drag = DragMode::MovingPolyline { grab: pt };
                 }
                 return;
             }
@@ -1089,6 +1512,7 @@ impl CaptureSession {
         match self.hit_test(pt) {
             HitTarget::Handle(handle) => {
                 if let Some(origin) = self.selection {
+                    self.clear_qr();
                     self.drag = DragMode::Resizing { handle, origin };
                 }
             }
@@ -1108,6 +1532,7 @@ impl CaptureSession {
                     self.drag = DragMode::Drawing { anchor: pt };
                 } else if self.pin_image_bounds.is_none() {
                     if let Some(origin) = self.selection {
+                        self.clear_qr();
                         self.drag = DragMode::Moving { origin, grab: pt };
                     }
                 }
@@ -1122,6 +1547,7 @@ impl CaptureSession {
                 } else {
                     None
                 };
+                self.clear_qr();
                 self.selection = None;
                 self.hovered_snap = snap_candidate;
                 self.drag = DragMode::Creating {
@@ -1144,14 +1570,24 @@ impl CaptureSession {
                     }
                     return;
                 }
+                if let Some(ed) = self.size_editor.as_mut() {
+                    if ed.dragging_text {
+                        let _ = ed.on_mouse_drag(pt);
+                    } else {
+                        ed.hovered = ed.hit_test(pt);
+                    }
+                    return;
+                }
                 if self.selection.is_none() {
                     self.snap_level = 0;
                     self.hovered_snap = self.find_snap_rect(pt);
                     self.hovered_action = None;
                     self.hovered_style = None;
+                    self.hovered_size_badge = false;
                 } else {
                     self.hovered_snap = None;
                     self.hovered_action = self.hit_toolbar(pt);
+                    self.hovered_size_badge = self.hit_size_badge(pt).is_some();
                     self.update_style_hover(pt);
                     if self.canvas.is_drawing_polyline() {
                         let clamp = self.selection.unwrap_or(bounds);
@@ -1217,6 +1653,92 @@ impl CaptureSession {
                     }
                 }
             }
+            DragMode::MovingMosaicRect { origin, grab } => {
+                let clamp_bounds = self.pin_image_bounds.or(self.selection).unwrap_or(bounds);
+                let moved = origin
+                    .translated(pt.x - grab.x, pt.y - grab.y)
+                    .clamp_within(&clamp_bounds);
+                self.canvas.update_active_mosaic_rect(moved);
+            }
+            DragMode::ResizingMosaicRect { handle, origin } => {
+                let clamp_bounds = self.pin_image_bounds.or(self.selection).unwrap_or(bounds);
+                if let Some(resized) = resize_rect(origin, handle, pt).intersect(&clamp_bounds) {
+                    if resized.width >= 8 && resized.height >= 8 {
+                        self.canvas.update_active_mosaic_rect(resized);
+                    }
+                }
+            }
+            DragMode::MovingArrow {
+                origin_start,
+                origin_end,
+                origin_control,
+                grab,
+            } => {
+                let clamp_bounds = self.pin_image_bounds.or(self.selection).unwrap_or(bounds);
+                let min_x = origin_start.x.min(origin_end.x);
+                let max_x = origin_start.x.max(origin_end.x);
+                let min_y = origin_start.y.min(origin_end.y);
+                let max_y = origin_start.y.max(origin_end.y);
+                let dx = (pt.x - grab.x)
+                    .clamp(clamp_bounds.x - min_x, (clamp_bounds.right() - 1) - max_x);
+                let dy = (pt.y - grab.y)
+                    .clamp(clamp_bounds.y - min_y, (clamp_bounds.bottom() - 1) - max_y);
+                let next_start = PhysicalPoint::new(origin_start.x + dx, origin_start.y + dy);
+                let next_end = PhysicalPoint::new(origin_end.x + dx, origin_end.y + dy);
+                let next_ctrl = origin_control.map(|c| PhysicalPoint::new(c.x + dx, c.y + dy));
+                self.canvas
+                    .update_active_arrow(next_start, next_end, next_ctrl);
+            }
+            DragMode::MovingArrowEndpoint {
+                is_end,
+                origin_start,
+                origin_end,
+                origin_control,
+            } => {
+                let clamp_bounds = self.pin_image_bounds.or(self.selection).unwrap_or(bounds);
+                let mut target = PhysicalPoint::new(
+                    pt.x.clamp(clamp_bounds.x, clamp_bounds.right() - 1),
+                    pt.y.clamp(clamp_bounds.y, clamp_bounds.bottom() - 1),
+                );
+                let fixed = if is_end { origin_start } else { origin_end };
+                if self.shift_down {
+                    let snapped = crate::canvas::snap_45_degrees(fixed, target);
+                    target = PhysicalPoint::new(
+                        snapped.x.clamp(clamp_bounds.x, clamp_bounds.right() - 1),
+                        snapped.y.clamp(clamp_bounds.y, clamp_bounds.bottom() - 1),
+                    );
+                }
+                let (next_start, next_end, dx, dy) = if is_end {
+                    (
+                        origin_start,
+                        target,
+                        target.x - origin_end.x,
+                        target.y - origin_end.y,
+                    )
+                } else {
+                    (
+                        target,
+                        origin_end,
+                        target.x - origin_start.x,
+                        target.y - origin_start.y,
+                    )
+                };
+                let next_ctrl =
+                    origin_control.map(|c| PhysicalPoint::new(c.x + dx / 2, c.y + dy / 2));
+                self.canvas
+                    .update_active_arrow(next_start, next_end, next_ctrl);
+            }
+            DragMode::BendingArrow => {
+                if let Some((start, end, _)) = self.canvas.active_arrow() {
+                    let clamp_bounds = self.pin_image_bounds.or(self.selection).unwrap_or(bounds);
+                    let target = PhysicalPoint::new(
+                        pt.x.clamp(clamp_bounds.x, clamp_bounds.right() - 1),
+                        pt.y.clamp(clamp_bounds.y, clamp_bounds.bottom() - 1),
+                    );
+                    let next_ctrl = crate::canvas::quad_control_from_midpoint(start, target, end);
+                    self.canvas.update_active_arrow(start, end, next_ctrl);
+                }
+            }
             DragMode::MovingPolylineVertex { index } => {
                 let clamp = self.selection.unwrap_or(bounds);
                 let mut target = PhysicalPoint::new(
@@ -1241,10 +1763,26 @@ impl CaptureSession {
                 }
                 self.canvas.update_active_polyline_vertex(index, target);
             }
+            DragMode::BendingPolylineSegment { seg_index } => {
+                if let Some(pts) = self.canvas.active_polyline() {
+                    if let (Some(&a), Some(&b)) = (pts.get(seg_index), pts.get(seg_index + 1)) {
+                        let clamp_bounds =
+                            self.pin_image_bounds.or(self.selection).unwrap_or(bounds);
+                        let target = PhysicalPoint::new(
+                            pt.x.clamp(clamp_bounds.x, clamp_bounds.right() - 1),
+                            pt.y.clamp(clamp_bounds.y, clamp_bounds.bottom() - 1),
+                        );
+                        let next_ctrl = crate::canvas::quad_control_from_midpoint(a, target, b);
+                        self.canvas
+                            .update_active_polyline_curve(seg_index, next_ctrl);
+                    }
+                }
+            }
             DragMode::MovingPolyline { grab } => {
                 let clamp_bounds = self.pin_image_bounds.or(self.selection).unwrap_or(bounds);
                 self.canvas.translate_active_polyline(
                     &self.polyline_drag_origin,
+                    &self.polyline_drag_controls,
                     pt.x - grab.x,
                     pt.y - grab.y,
                     clamp_bounds,
@@ -1306,7 +1844,13 @@ impl CaptureSession {
             DragMode::Sliding(_)
                 | DragMode::MovingShape { .. }
                 | DragMode::ResizingShape { .. }
+                | DragMode::MovingMosaicRect { .. }
+                | DragMode::ResizingMosaicRect { .. }
+                | DragMode::MovingArrow { .. }
+                | DragMode::MovingArrowEndpoint { .. }
+                | DragMode::BendingArrow
                 | DragMode::MovingPolylineVertex { .. }
+                | DragMode::BendingPolylineSegment { .. }
                 | DragMode::MovingPolyline { .. }
                 | DragMode::MovingWatermark { .. }
                 | DragMode::AdjustingCornerRadius
@@ -1344,6 +1888,58 @@ impl CaptureSession {
                     return;
                 }
             }
+            if let Some(shape_rect) = self.canvas.select_shape_at(pt) {
+                self.drag = DragMode::MovingShape {
+                    origin: shape_rect,
+                    grab: pt,
+                };
+                return;
+            }
+        }
+        if self.canvas.active_tool == Some(ToolKind::Arrow) {
+            if let Some((start, end, control)) = self.canvas.active_arrow() {
+                if let Some(hit) = self.hit_active_arrow(pt) {
+                    match hit {
+                        ArrowHit::Start => {
+                            self.drag = DragMode::MovingArrowEndpoint {
+                                is_end: false,
+                                origin_start: start,
+                                origin_end: end,
+                                origin_control: control,
+                            };
+                        }
+                        ArrowHit::End => {
+                            self.drag = DragMode::MovingArrowEndpoint {
+                                is_end: true,
+                                origin_start: start,
+                                origin_end: end,
+                                origin_control: control,
+                            };
+                        }
+                        ArrowHit::CurveControl => {
+                            self.drag = DragMode::BendingArrow;
+                        }
+                        ArrowHit::Shaft => {
+                            self.drag = DragMode::MovingArrow {
+                                origin_start: start,
+                                origin_end: end,
+                                origin_control: control,
+                                grab: pt,
+                            };
+                        }
+                    }
+                    return;
+                }
+            }
+            if let Some((start, end, control)) = self.canvas.select_arrow_at(pt) {
+                self.drag = DragMode::MovingArrow {
+                    origin_start: start,
+                    origin_end: end,
+                    origin_control: control,
+                    grab: pt,
+                };
+                return;
+            }
         }
 
         if let Some(sel) = self.selection.filter(|_| self.pin_image_bounds.is_none()) {
@@ -1356,6 +1952,10 @@ impl CaptureSession {
 
     // 激活标注工具时右键先结束折线/文字或退出工具；已有选区时清空选区；无选区时直接取消本次截图。
     pub fn on_right_click(&mut self) -> Option<CaptureOutcome> {
+        if self.ocr_overlay.is_active() {
+            self.ocr_overlay.reset();
+            return None;
+        }
         if let Some(picker) = self.color_picker.as_mut() {
             if picker.eyedropper_active {
                 picker.eyedropper_active = false;
@@ -1366,6 +1966,10 @@ impl CaptureSession {
                 return None;
             }
             self.cancel_color_picker();
+            return None;
+        }
+        if self.size_editor.is_some() {
+            self.cancel_size_editor();
             return None;
         }
         if self.toolbar_menu != ToolbarMenu::None {
@@ -1394,6 +1998,7 @@ impl CaptureSession {
             Some(CaptureOutcome::Cancelled)
         } else if self.selection.is_some() {
             self.selection = None;
+            self.clear_qr();
             self.canvas.clear();
             self.drag = DragMode::Idle;
             self.hovered_action = None;
@@ -1424,6 +2029,7 @@ impl CaptureSession {
             return;
         }
         if let Some(sel) = self.selection {
+            self.clear_qr();
             self.selection = Some(sel.translated(dx, dy).clamp_within(&self.desktop_bounds()));
         }
     }
@@ -1440,6 +2046,7 @@ impl CaptureSession {
         let max_h = (bounds.bottom() - sel.y).max(MIN_SELECTION_PX as i32);
         let new_w = (sel.width as i32 + dw).clamp(MIN_SELECTION_PX as i32, max_w) as u32;
         let new_h = (sel.height as i32 + dh).clamp(MIN_SELECTION_PX as i32, max_h) as u32;
+        self.clear_qr();
         self.selection = Some(PhysicalRect::new(sel.x, sel.y, new_w, new_h));
     }
 
@@ -1447,6 +2054,7 @@ impl CaptureSession {
         if self.pin_image_bounds.is_some() {
             return;
         }
+        self.clear_qr();
         self.selection = Some(self.desktop_bounds());
         self.drag = DragMode::Idle;
     }
@@ -1473,6 +2081,11 @@ impl CaptureSession {
         (!rect.is_empty()).then_some(CaptureOutcome::PinImage(rect))
     }
 
+    pub fn confirm_copy_text(&self) -> Option<CaptureOutcome> {
+        let rect = self.target_rect_or_desktop();
+        (!rect.is_empty()).then_some(CaptureOutcome::CopyText(rect))
+    }
+
     pub fn confirm_translate(&self) -> Option<CaptureOutcome> {
         let rect = self.target_rect_or_desktop();
         (!rect.is_empty()).then_some(CaptureOutcome::TranslateImage(rect))
@@ -1497,22 +2110,6 @@ impl CaptureSession {
     pub fn confirm_copy_color(&self) -> Option<CaptureOutcome> {
         self.formatted_color().map(CaptureOutcome::CopyColor)
     }
-}
-
-fn point_to_segment_dist(pt: PhysicalPoint, a: PhysicalPoint, b: PhysicalPoint) -> f32 {
-    let ax = a.x as f32;
-    let ay = a.y as f32;
-    let vx = (b.x - a.x) as f32;
-    let vy = (b.y - a.y) as f32;
-    let len_sq = vx * vx + vy * vy;
-    let t = if len_sq > 1e-4 {
-        (((pt.x as f32 - ax) * vx + (pt.y as f32 - ay) * vy) / len_sq).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    let dx = pt.x as f32 - (ax + vx * t);
-    let dy = pt.y as f32 - (ay + vy * t);
-    (dx * dx + dy * dy).sqrt()
 }
 
 fn resize_rect(origin: PhysicalRect, handle: ResizeHandle, pt: PhysicalPoint) -> PhysicalRect {
@@ -1568,7 +2165,7 @@ mod tests {
             frame,
             vec![monitor],
             vec![SnapWindow {
-                hwnd: 1,
+                handle: 1,
                 bounds: PhysicalRect::new(200, 200, 600, 400),
                 elements: vec![
                     PhysicalRect::new(200, 200, 180, 400),
@@ -1950,5 +2547,342 @@ mod tests {
         // 验证导出偏好包含自定义色块
         let prefs = s.export_annotation_prefs();
         assert_eq!(prefs.palette[1], expected_final);
+    }
+
+    #[test]
+    fn qr_toolbar_icon_and_popover_menu_interaction() {
+        let mut s = test_session();
+        s.selection = Some(PhysicalRect::new(120, 100, 420, 300));
+        assert!(s.toolbar_layout().unwrap().qr_button.is_none());
+        assert!(s.qr_menu_layout().is_none());
+
+        s.set_qr_results(vec![
+            rustpin_ocr::QrDetection {
+                text: "https://example.com/qr".into(),
+                is_url: true,
+            },
+            rustpin_ocr::QrDetection {
+                text: "纯文本二维码".into(),
+                is_url: false,
+            },
+        ]);
+
+        let center = |r: PhysicalRect| {
+            PhysicalPoint::new(r.x + r.width as i32 / 2, r.y + r.height as i32 / 2)
+        };
+        let toolbar = s.toolbar_layout().expect("toolbar layout");
+        let qr_btn = toolbar
+            .qr_button
+            .expect("qr icon should appear inside toolbar");
+        assert_eq!(s.hit_toolbar(center(qr_btn)), Some(ToolbarAction::QrCode));
+
+        // 点击二维码图标弹出悬浮卡片菜单
+        assert!(s.trigger_toolbar(ToolbarAction::QrCode).is_none());
+        assert_eq!(s.toolbar_menu, ToolbarMenu::Qr);
+        let menu = s.qr_menu_layout().expect("qr popover menu");
+        assert!(menu.rect.intersect(&toolbar.bar_rect).is_none());
+        assert!(menu.open_rect.is_some());
+        assert!(menu.prev_rect.is_some());
+        assert!(menu.next_rect.is_some());
+        assert!(s.point_in_toolbar_menu(center(menu.preview_box)));
+
+        assert_eq!(
+            s.hit_toolbar(center(menu.copy_rect)),
+            Some(ToolbarAction::QrCopy)
+        );
+        assert_eq!(
+            s.hit_toolbar(center(menu.open_rect.unwrap())),
+            Some(ToolbarAction::QrOpenUrl)
+        );
+        assert_eq!(
+            s.hit_toolbar(center(menu.next_rect.unwrap())),
+            Some(ToolbarAction::QrNext)
+        );
+
+        // 切换到纯文本结果后不再显示「打开链接」项并重置已复制状态
+        s.qr_copied = true;
+        assert!(s.trigger_toolbar(ToolbarAction::QrNext).is_none());
+        assert_eq!(s.qr_index, 1);
+        assert!(!s.qr_copied);
+        let menu2 = s.qr_menu_layout().expect("qr popover menu after step");
+        assert!(menu2.open_rect.is_none());
+
+        // 移动选区时清空旧二维码结果并收起菜单、隐藏工具栏图标
+        s.nudge(4, 0);
+        assert!(s.qr_results.is_empty());
+        assert_eq!(s.toolbar_menu, ToolbarMenu::None);
+        assert!(s.toolbar_layout().unwrap().qr_button.is_none());
+    }
+
+    #[test]
+    fn rect_mosaic_supports_drag_box_and_post_draw_reedit() {
+        let mut s = test_session();
+        s.selection = Some(PhysicalRect::new(100, 100, 500, 360));
+        s.canvas.select_tool(ToolKind::Mosaic);
+        s.canvas.mosaic_mode = StrokeMode::Rect;
+
+        // 绘制第一个框选马赛克
+        s.on_left_down(PhysicalPoint::new(140, 140));
+        s.on_mouse_move(PhysicalPoint::new(240, 220));
+        assert!(matches!(
+            s.canvas.draft,
+            Some(crate::canvas::Annotation::Mosaic {
+                mode: StrokeMode::Rect,
+                ..
+            })
+        ));
+        s.on_left_up(PhysicalPoint::new(240, 220));
+        assert_eq!(
+            s.canvas.active_mosaic_rect(),
+            Some(PhysicalRect::new(140, 140, 100, 80))
+        );
+
+        // 拖拽移动该框选马赛克
+        s.on_left_down(PhysicalPoint::new(180, 180));
+        s.on_mouse_move(PhysicalPoint::new(210, 200));
+        s.on_left_up(PhysicalPoint::new(210, 200));
+        assert_eq!(
+            s.canvas.active_mosaic_rect(),
+            Some(PhysicalRect::new(170, 160, 100, 80))
+        );
+
+        // 绘制第二个框选马赛克后再点选第一个，应重新激活第一个
+        s.on_left_down(PhysicalPoint::new(340, 260));
+        s.on_mouse_move(PhysicalPoint::new(460, 340));
+        s.on_left_up(PhysicalPoint::new(460, 340));
+        assert_eq!(
+            s.canvas.active_mosaic_rect(),
+            Some(PhysicalRect::new(340, 260, 120, 80))
+        );
+
+        s.on_left_down(PhysicalPoint::new(200, 190));
+        s.on_left_up(PhysicalPoint::new(200, 190));
+        assert_eq!(
+            s.canvas.active_mosaic_rect(),
+            Some(PhysicalRect::new(170, 160, 100, 80))
+        );
+
+        // 拖拽右下角控点缩放第一个框选马赛克
+        let br = ResizeHandle::BottomRight.position_on(s.canvas.active_mosaic_rect().unwrap());
+        s.on_left_down(br);
+        s.on_mouse_move(PhysicalPoint::new(br.x + 30, br.y + 20));
+        s.on_left_up(PhysicalPoint::new(br.x + 30, br.y + 20));
+        assert_eq!(
+            s.canvas.active_mosaic_rect(),
+            Some(PhysicalRect::new(170, 160, 130, 100))
+        );
+    }
+
+    #[test]
+    fn shapes_arrows_and_lines_support_post_draw_reedit_and_curve_bending() {
+        let mut s = test_session();
+        s.selection = Some(PhysicalRect::new(80, 80, 620, 420));
+
+        // 1. 画两个形状后，再次点击第一个形状的边框可重新选中并缩放移动
+        s.canvas.select_tool(ToolKind::Shape);
+        s.on_left_down(PhysicalPoint::new(120, 120));
+        s.on_mouse_move(PhysicalPoint::new(280, 240));
+        s.on_left_up(PhysicalPoint::new(280, 240));
+        assert_eq!(
+            s.canvas.active_shape().map(|(_, r, _)| r),
+            Some(PhysicalRect::new(120, 120, 160, 120))
+        );
+
+        s.on_left_down(PhysicalPoint::new(360, 260));
+        s.on_mouse_move(PhysicalPoint::new(540, 380));
+        s.on_left_up(PhysicalPoint::new(540, 380));
+        assert_eq!(
+            s.canvas.active_shape().map(|(_, r, _)| r),
+            Some(PhysicalRect::new(360, 260, 180, 120))
+        );
+
+        // 点击第一个形状顶边 -> 重新选中并拖拽平移 (+20, +10)
+        s.on_left_down(PhysicalPoint::new(200, 120));
+        s.on_mouse_move(PhysicalPoint::new(220, 130));
+        s.on_left_up(PhysicalPoint::new(220, 130));
+        assert_eq!(
+            s.canvas.active_shape().map(|(_, r, _)| r),
+            Some(PhysicalRect::new(140, 130, 160, 120))
+        );
+
+        // 2. 画箭头后拖拽中点弯曲为二次贝塞尔曲线，并支持端点微调与二次点选
+        s.canvas.select_tool(ToolKind::Arrow);
+        s.on_left_down(PhysicalPoint::new(150, 320));
+        s.on_mouse_move(PhysicalPoint::new(350, 320));
+        s.on_left_up(PhysicalPoint::new(350, 320));
+        let (st, ed, ctrl) = s.canvas.active_arrow().expect("arrow should be active");
+        assert_eq!(
+            (st, ed, ctrl),
+            (
+                PhysicalPoint::new(150, 320),
+                PhysicalPoint::new(350, 320),
+                None
+            )
+        );
+
+        // 拖拽箭头中点 (250, 320) 向上弯曲至 (250, 260)
+        s.on_left_down(PhysicalPoint::new(250, 320));
+        s.on_mouse_move(PhysicalPoint::new(250, 260));
+        s.on_left_up(PhysicalPoint::new(250, 260));
+        let (st, ed, ctrl) = s.canvas.active_arrow().unwrap();
+        assert!(ctrl.is_some());
+        assert_eq!(
+            crate::canvas::quad_bezier_midpoint(st, ctrl, ed),
+            PhysicalPoint::new(250, 260)
+        );
+
+        // 再画第二条箭头，然后点击第一条弯曲箭头的拱顶重新选中它
+        s.on_left_down(PhysicalPoint::new(400, 150));
+        s.on_mouse_move(PhysicalPoint::new(560, 180));
+        s.on_left_up(PhysicalPoint::new(560, 180));
+        assert_eq!(
+            s.canvas.active_arrow().unwrap().0,
+            PhysicalPoint::new(400, 150)
+        );
+
+        s.on_left_down(PhysicalPoint::new(250, 260));
+        s.on_left_up(PhysicalPoint::new(250, 260));
+        assert_eq!(
+            s.canvas.active_arrow().unwrap().0,
+            PhysicalPoint::new(150, 320)
+        );
+
+        // 把中点拖回弦中点附近，应自动吸附恢复为直线
+        s.on_left_down(PhysicalPoint::new(250, 260));
+        s.on_mouse_move(PhysicalPoint::new(252, 319));
+        s.on_left_up(PhysicalPoint::new(252, 319));
+        assert_eq!(s.canvas.active_arrow().unwrap().2, None);
+
+        // 3. 直线/折线同样支持拖拽中点变为平滑曲线并正确光栅化到拱顶像素
+        s.canvas.select_tool(ToolKind::Polyline);
+        s.canvas.set_color(Rgba::new(255, 0, 0, 255));
+        s.on_left_down(PhysicalPoint::new(160, 420));
+        s.on_mouse_move(PhysicalPoint::new(360, 420));
+        s.on_left_up(PhysicalPoint::new(360, 420));
+        let (_, ctrls) = s
+            .canvas
+            .active_polyline_with_controls()
+            .expect("line active");
+        assert_eq!(ctrls, &[None]);
+
+        s.on_left_down(PhysicalPoint::new(260, 420));
+        s.on_mouse_move(PhysicalPoint::new(260, 360));
+        s.on_left_up(PhysicalPoint::new(260, 360));
+        let (pts, ctrls) = s.canvas.active_polyline_with_controls().unwrap();
+        assert_eq!(
+            crate::canvas::quad_bezier_midpoint(pts[0], ctrls[0], pts[1]),
+            PhysicalPoint::new(260, 360)
+        );
+
+        let mut frame = CapturedFrame::new(
+            PhysicalRect::new(80, 80, 620, 420),
+            vec![255u8; 620 * 420 * 4],
+        )
+        .unwrap();
+        s.canvas.composite_onto_frame(&mut frame);
+        let apex_px = frame.pixel_at_global(PhysicalPoint::new(260, 360)).unwrap();
+        assert!(
+            apex_px.r > 200 && apex_px.g < 120,
+            "curved polyline apex should render red pixels, got {apex_px:?}"
+        );
+    }
+
+    #[test]
+    fn clicking_size_badge_opens_popover_and_updates_selection() {
+        let mut s = test_session();
+        s.selection = Some(PhysicalRect::new(160, 140, 320, 240));
+
+        // 命中左上角尺寸徽标并打开编辑弹层
+        let sel = s.selection.unwrap();
+        let pill_local = crate::render::compute_region_pill_local_rect(
+            sel,
+            s.monitors[0].bounds,
+            1.0,
+            &s.region_label(sel),
+        )
+        .expect("pill rect");
+        let badge_pt = PhysicalPoint::new(
+            s.monitors[0].bounds.x + pill_local.x + pill_local.width as i32 / 2,
+            s.monitors[0].bounds.y + pill_local.y + pill_local.height as i32 / 2,
+        );
+        let hit_badge = s.hit_size_badge(badge_pt).expect("should hit size badge");
+        s.open_size_editor(hit_badge);
+        assert!(s.size_editor.is_some());
+        assert!(!s.show_magnifier());
+
+        // 编辑宽=500、高=280、X=200、Y=180 并点击「确定」
+        {
+            let ed = s.size_editor.as_mut().unwrap();
+            for ch in ['5', '0', '0'] {
+                assert!(ed.push_char(ch));
+            }
+            ed.cycle_focus(false);
+            for ch in ['2', '8', '0'] {
+                assert!(ed.push_char(ch));
+            }
+            ed.cycle_focus(false);
+            for ch in ['2', '0', '0'] {
+                assert!(ed.push_char(ch));
+            }
+            ed.cycle_focus(false);
+            for ch in ['1', '8', '0'] {
+                assert!(ed.push_char(ch));
+            }
+        }
+        let confirm_rc = s.size_editor.as_ref().unwrap().layout().confirm_rect;
+        let confirm_pt = PhysicalPoint::new(
+            confirm_rc.x + confirm_rc.width as i32 / 2,
+            confirm_rc.y + confirm_rc.height as i32 / 2,
+        );
+        assert_eq!(
+            s.size_editor_left_down(confirm_pt),
+            SizeEditorClickResult::Confirmed { changed: true }
+        );
+        assert!(s.size_editor.is_none());
+        assert_eq!(s.selection, Some(PhysicalRect::new(200, 180, 500, 280)));
+
+        // 再次打开后修改宽度并按 Esc 取消，应完整回滚至原始选区
+        let badge2 = s
+            .hit_size_badge(PhysicalPoint::new(210, 156))
+            .expect("updated badge hit");
+        s.open_size_editor(badge2);
+        assert!(s.size_editor.is_some());
+        s.size_editor.as_mut().unwrap().step_focused(40);
+        s.sync_size_editor_preview();
+        assert_eq!(s.selection, Some(PhysicalRect::new(200, 180, 540, 280)));
+        s.cancel_size_editor();
+        assert!(s.size_editor.is_none());
+        assert_eq!(s.selection, Some(PhysicalRect::new(200, 180, 500, 280)));
+
+        // 未作修改时点击外部关闭，不视为变更
+        s.open_size_editor(badge2);
+        assert_eq!(
+            s.size_editor_left_down(PhysicalPoint::new(5, 5)),
+            SizeEditorClickResult::Confirmed { changed: false }
+        );
+        assert!(s.size_editor.is_none());
+        assert_eq!(s.selection, Some(PhysicalRect::new(200, 180, 500, 280)));
+    }
+
+    #[test]
+    fn quick_copy_mode_hides_toolbar_and_finishes_on_region_selection() {
+        let mut s = test_session();
+        s.quick_copy_mode = true;
+
+        // 拖拽框选一段区域
+        s.on_left_down(PhysicalPoint::new(100, 120));
+        s.on_mouse_move(PhysicalPoint::new(420, 360));
+        s.on_left_up(PhysicalPoint::new(420, 360));
+
+        // 直拷模式下绝不展示主工具栏、样式条与尺寸编辑徽标
+        assert!(s.toolbar_layout().is_none());
+        assert!(s.style_bar_layout().is_none());
+        assert!(s.hit_size_badge(PhysicalPoint::new(110, 96)).is_none());
+        assert_eq!(
+            s.finish_quick_copy_if_ready(),
+            Some(CaptureOutcome::CopyImage(PhysicalRect::new(
+                100, 120, 320, 240
+            )))
+        );
     }
 }

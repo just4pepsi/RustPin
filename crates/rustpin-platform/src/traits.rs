@@ -1,0 +1,167 @@
+//! `rustpin-platform` 跨平台核心 Trait 与公共数据类型定义。
+//!
+//! 约束：本模块严禁引入任何 OS 专属类型（如 Win32 `HWND` 或 macOS `NSWindow`），
+//! 以保证 Windows、macOS 及未来 Linux/Wayland 后端共享同一套最小核心接口。
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
+
+use rustpin_core::{CapturedFrame, MonitorInfo, PhysicalRect};
+
+use crate::error::PlatformError;
+use crate::hotkey_parse::ParsedHotKey;
+
+/// 平台无关的原生窗口句柄包装（Windows 为 `HWND`，macOS 为 `NSWindow*` 数值地址）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub struct WindowHandle(pub isize);
+
+impl WindowHandle {
+    pub const NONE: Self = Self(0);
+
+    pub const fn new(raw: isize) -> Self {
+        Self(raw)
+    }
+
+    pub const fn is_none(self) -> bool {
+        self.0 == 0
+    }
+
+    pub const fn as_raw(self) -> isize {
+        self.0
+    }
+}
+
+/// 剪贴板内容枚举。
+#[derive(Debug, Clone)]
+pub enum ClipboardContent {
+    Image(CapturedFrame),
+    Text(String),
+}
+
+/// 按 Z 轴顺序保存的顶层窗口及其内部 UI 控件区域集合。
+#[derive(Debug, Clone)]
+pub struct SnapWindow {
+    pub handle: isize,
+    pub bounds: PhysicalRect,
+    pub elements: Vec<PhysicalRect>,
+}
+
+/// 托盘上下文菜单展示所需的快照状态。
+#[derive(Debug, Clone)]
+pub struct TrayMenuState<'a> {
+    pub capture_hotkey: &'a str,
+    pub pin_hotkey: Option<&'a str>,
+    pub toggle_pins_hotkey: Option<&'a str>,
+    pub pins_hidden: bool,
+    pub recent_colors: &'a [String],
+    pub available_update: Option<&'a str>,
+}
+
+/// 单实例锁守卫 Trait（Drop 时自动释放）。
+pub trait InstanceLock: Sized + Send {
+    fn acquire() -> Result<Self, PlatformError>;
+}
+
+/// 全局快捷键注册守卫 Trait（Drop 时自动注销）。
+pub trait HotKeyHandle: Sized + Send {
+    fn register(owner: WindowHandle, id: i32, parsed: &ParsedHotKey)
+        -> Result<Self, PlatformError>;
+    fn id(&self) -> i32;
+    fn label(&self) -> &str;
+}
+
+/// 系统托盘图标与菜单 Trait（Drop 时自动移除）。
+pub trait TrayHandle: Sized {
+    fn create(owner: WindowHandle, tooltip: &str) -> Result<Self, PlatformError>;
+    fn update_tooltip(&self, tooltip: &str);
+    fn show_notification(&self, title: &str, message: &str) -> bool;
+    fn show_context_menu(owner: WindowHandle, state: &TrayMenuState<'_>);
+}
+
+/// 剪贴板读写服务 Trait。
+pub trait ClipboardService {
+    fn write_image(&self, frame: &CapturedFrame) -> Result<(), PlatformError>;
+    fn write_text(&self, text: &str) -> Result<(), PlatformError>;
+    fn read_content(&self) -> Result<Option<ClipboardContent>, PlatformError>;
+}
+
+/// 原生文件/目录对话框服务 Trait。
+pub trait DialogService {
+    fn save_png(
+        &self,
+        owner: WindowHandle,
+        frame: &CapturedFrame,
+    ) -> Result<Option<PathBuf>, PlatformError>;
+
+    fn pick_folder(
+        &self,
+        owner: WindowHandle,
+        title: &str,
+        initial_dir: Option<&Path>,
+    ) -> Option<PathBuf>;
+
+    /// `filter` 使用双 `\0` 结尾的描述/通配符对，例如 `"TOML (*.toml)\0*.toml\0\0"`；
+    /// 非 Windows 后端可自行解析扩展名列表。
+    fn pick_file(
+        &self,
+        owner: WindowHandle,
+        title: &str,
+        filter: &str,
+        initial_path: Option<&Path>,
+    ) -> Option<PathBuf>;
+
+    fn save_file(
+        &self,
+        owner: WindowHandle,
+        title: &str,
+        filter: &str,
+        def_ext: &str,
+        default_name: &str,
+        initial_dir: Option<&Path>,
+    ) -> Option<PathBuf>;
+}
+
+/// 显示器枚举与 DPI 能力 Trait。
+pub trait DisplayService {
+    fn enable_hidpi(&self);
+    fn enumerate_monitors(&self) -> Result<Vec<MonitorInfo>, PlatformError>;
+}
+
+/// 桌面窗口与 UI 元素吸附探测 Trait（Wayland 等受限环境下可返回空列表）。
+pub trait WindowService {
+    fn enumerate_visible_windows(&self, virtual_bounds: PhysicalRect) -> Vec<SnapWindow>;
+    fn collect_window_elements(
+        &self,
+        targets: &[(isize, PhysicalRect)],
+        cancel: &AtomicBool,
+    ) -> Vec<Vec<PhysicalRect>>;
+}
+
+/// 通用系统集成服务 Trait（目录、主题、自启、文件管理器定位、原子写、时间、内存）。
+pub trait SystemService {
+    fn trim_working_set(&self);
+    fn local_datetime_stamp(&self) -> String;
+    fn default_app_data_dir(&self) -> PathBuf;
+    fn default_pictures_dir(&self) -> Option<PathBuf>;
+    fn system_prefers_dark(&self) -> bool;
+    fn set_auto_start(&self, enabled: bool) -> std::io::Result<()>;
+    fn reveal_in_file_manager(&self, path: &Path) -> std::io::Result<()>;
+    fn atomic_write_file(&self, path: &Path, data: &[u8]) -> std::io::Result<()>;
+    /// 等待桌面合成器完成当前帧提交（Windows 调用 `DwmFlush`，其他平台默认短休眠）。
+    fn wait_compositor_frame(&self);
+}
+
+/// 聚合的最小跨平台后端 Trait。
+///
+/// 通过关联类型绑定当前目标平台的零成本具体实现，
+/// 构建某一平台时其他平台模块不会参与编译或链接。
+pub trait Platform:
+    ClipboardService + DialogService + DisplayService + WindowService + SystemService + Sync + 'static
+{
+    type Instance: InstanceLock;
+    type HotKey: HotKeyHandle;
+    type Tray: TrayHandle;
+
+    /// 当前编译的目标平台名称（如 `"windows"`、`"macos"`、`"unsupported"`）。
+    fn name(&self) -> &'static str;
+}

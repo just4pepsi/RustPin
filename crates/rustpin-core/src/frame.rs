@@ -135,3 +135,79 @@ impl CapturedFrame {
         Self::new(PhysicalRect::new(origin.x, origin.y, w, h), bgra).ok()
     }
 }
+
+/// 将源 BGRA 帧指定矩形区域按暗化系数（`138/256`）拷贝至目标 BGRA 缓冲（用于截屏蒙层压暗底图）。
+///
+/// 置于 `rustpin-core` 以在 dev/release 构建中均享受 `opt-level = 3` 自动向量化优化。
+pub fn darken_bgra_region(
+    snapshot: &CapturedFrame,
+    src_x0: usize,
+    src_y0: usize,
+    width: usize,
+    height: usize,
+    dst: &mut [u8],
+) {
+    let row_bytes = width.saturating_mul(4);
+    for y in 0..height {
+        let Some(src_row) = snapshot.row_bytes((src_y0 + y) as u32) else {
+            continue;
+        };
+        let src_start = src_x0.saturating_mul(4);
+        let dst_start = y.saturating_mul(row_bytes);
+        if src_start + row_bytes > src_row.len() || dst_start + row_bytes > dst.len() {
+            continue;
+        }
+        let src_slice = &src_row[src_start..src_start + row_bytes];
+        let dst_slice = &mut dst[dst_start..dst_start + row_bytes];
+        for (&[b, g, r, _], d) in src_slice
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(dst_slice.as_chunks_mut::<4>().0.iter_mut())
+        {
+            *d = [
+                ((u32::from(b) * 138) >> 8) as u8,
+                ((u32::from(g) * 138) >> 8) as u8,
+                ((u32::from(r) * 138) >> 8) as u8,
+                255,
+            ];
+        }
+    }
+}
+
+/// 将不透明 BGRA 像素流批量转换为 RGBA（强制 Alpha = 255）。
+pub fn copy_bgra_to_rgba_opaque(bgra: &[u8], rgba: &mut [u8]) {
+    for (&[b, g, r, _], dst) in bgra
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(rgba.as_chunks_mut::<4>().0.iter_mut())
+    {
+        *dst = [r, g, b, 255];
+    }
+}
+
+/// 仅将指定局部脏矩形内的不透明 BGRA 像素转换为 RGBA，避免全屏扫描。
+pub fn copy_bgra_to_rgba_opaque_rect(
+    bgra: &[u8],
+    rgba: &mut [u8],
+    buf_w: usize,
+    buf_h: usize,
+    rect: PhysicalRect,
+) {
+    let x0 = rect.x.max(0) as usize;
+    let y0 = rect.y.max(0) as usize;
+    let x1 = rect.right().clamp(0, buf_w as i32) as usize;
+    let y1 = rect.bottom().clamp(0, buf_h as i32) as usize;
+    if x1 <= x0 || y1 <= y0 {
+        return;
+    }
+    let stride = buf_w * 4;
+    for y in y0..y1 {
+        let start = y * stride + x0 * 4;
+        let end = y * stride + x1 * 4;
+        if end <= bgra.len() && end <= rgba.len() {
+            copy_bgra_to_rgba_opaque(&bgra[start..end], &mut rgba[start..end]);
+        }
+    }
+}

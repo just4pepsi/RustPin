@@ -5,8 +5,12 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+ort = { version = "=2.0.0-rc.10", default-features = false, features = ["std", "ndarray", "load-dynamic"] }
+rqrr = { workspace = true }
 rustpin-core = { workspace = true }
 thiserror = { workspace = true }
+ureq = { workspace = true }
+[target.'cfg(windows)'.dependencies]
 windows = { workspace = true, features = [
     "Foundation",
     "Foundation_Collections",
@@ -15,6 +19,5 @@ windows = { workspace = true, features = [
     "Media_Ocr",
     "Storage_Streams",
     "Win32_Foundation",
-    "Win32_Networking_WinHttp",
     "Win32_System_LibraryLoader",
 ] }

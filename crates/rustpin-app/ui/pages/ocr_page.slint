@@ -1,0 +1,242 @@
+import { ScrollView } from "std-widgets.slint";
+import { Palette } from "../theme.slint";
+import {
+    ActionButton,
+    SectionCard,
+    SettingRow,
+    ToggleSwitch,
+} from "../components/common.slint";
+import {
+    FlatComboBox,
+    FlatLineEdit,
+    PathPickerField,
+    PathSettingRow,
+} from "../components/inputs.slint";
+
+// Tab 2: 文字识别
+export component OcrPage inherits ScrollView {
+    in-out property <bool> is-windows: true;
+    in-out property <int> ocr-engine-index: 0;
+    in-out property <bool> ocr-fallback-windows: true;
+    in-out property <string> local-ocr-exe: "";
+    in-out property <string> local-ocr-dir: "";
+    in-out property <bool> local-ocr-detecting: false;
+    in-out property <int> pp-ocr-model-size-index: 0;
+    in-out property <string> pp-ocr-models-dir: "";
+    in-out property <string> pp-ocr-status: "未下载；需包含 det.onnx、rec.onnx 和字典文件";
+    in-out property <bool> pp-ocr-ready: false;
+    in-out property <bool> pp-ocr-downloading: false;
+    in-out property <int> ai-protocol-index: 0;
+    in-out property <string> ai-endpoint: "";
+    in-out property <string> ai-model: "";
+    in-out property <string> ai-api-key: "";
+    in-out property <bool> ai-key-visible: false;
+    in-out property <string> ai-test-status: "";
+    in-out property <bool> ai-test-busy: false;
+
+    callback config-bool-changed(string, bool);
+    callback config-index-changed(string, int);
+    callback config-string-changed(string, string);
+    callback detect-local-ocr();
+    callback browse-ocr-path(string);
+    callback open-ocr-dir();
+    callback download-pp-ocr();
+    callback open-pp-ocr-models-dir();
+    callback test-ai-ocr();
+
+    VerticalLayout {
+        width: root.width - 14px;
+        alignment: start;
+        spacing: 12px;
+        padding-bottom: 12px;
+
+        SectionCard {
+            title: "OCR 识别引擎";
+
+            SettingRow {
+                title: "识别引擎";
+
+                FlatComboBox {
+                    width: 160px;
+                    model: root.is-windows
+                        ? ["本地OCR", "原生OCR", "离线OCR", "AI OCR"]
+                        : ["本地OCR（仅 Windows）", "原生OCR（仅 Windows）", "离线OCR", "AI OCR"];
+                    current-index <=> root.ocr-engine-index;
+                    selected => { root.config-index-changed("ocr_engine", root.ocr-engine-index); }
+                }
+            }
+
+            if root.is-windows: SettingRow {
+                title: "失败时自动回退 Windows OCR";
+                divider: false;
+
+                ToggleSwitch {
+                    checked <=> root.ocr-fallback-windows;
+                    toggled(v) => { root.config-bool-changed("ocr_fallback_windows", v); }
+                }
+            }
+
+            if !root.is-windows: SettingRow {
+                title: "跨平台提示";
+                description: "当前平台推荐使用离线 OCR（PP-OCR）或 AI OCR";
+                divider: false;
+            }
+        }
+
+        if root.ocr-engine-index == 0: SectionCard {
+            title: "本地 OCR 路径";
+
+            SettingRow {
+                title: "自动检测路径";
+                title-tooltip: "扫描本机 OCR 组件与运行库";
+
+                ActionButton {
+                    text: root.local-ocr-detecting ? "检测中…" : "检测路径";
+                    primary: true;
+                    loading: root.local-ocr-detecting;
+                    min-w: 96px;
+                    clicked => { root.detect-local-ocr(); }
+                }
+            }
+
+            PathSettingRow {
+                title: "OCR 可执行文件";
+
+                PathPickerField {
+                    text <=> root.local-ocr-exe;
+                    placeholder-text: "未指定（留空自动探测）";
+                    is-folder: false;
+                    browse-tooltip: "选择 OCR 可执行文件 (.exe)";
+                    edited(s) => { root.config-string-changed("local_ocr_exe", s); }
+                    browse-clicked => { root.browse-ocr-path("exe"); }
+                }
+            }
+
+            PathSettingRow {
+                title: "OCR 模型目录";
+                divider: false;
+
+                PathPickerField {
+                    text <=> root.local-ocr-dir;
+                    placeholder-text: "未指定（留空自动探测）";
+                    is-folder: true;
+                    show-open-btn: true;
+                    browse-tooltip: "选择 OCR 模型目录";
+                    edited(s) => { root.config-string-changed("local_ocr_dir", s); }
+                    browse-clicked => { root.browse-ocr-path("dir"); }
+                    open-clicked => { root.open-ocr-dir(); }
+                }
+            }
+        }
+
+        if root.ocr-engine-index == 2: SectionCard {
+            title: "离线 OCR 模型";
+
+            SettingRow {
+                title: "模型规格";
+                title-tooltip: "采用PP-OCR最新一代通用文字识别解决方案，支持更多语言、识别更准，但耗时约为轻量的两倍";
+
+                FlatComboBox {
+                    width: 120px;
+                    model: ["轻量", "标准"];
+                    current-index <=> root.pp-ocr-model-size-index;
+                    selected => { root.config-index-changed("pp_ocr_model_size", root.pp-ocr-model-size-index); }
+                }
+            }
+
+            PathSettingRow {
+                title: "模型目录";
+
+                PathPickerField {
+                    text: root.pp-ocr-models-dir;
+                    placeholder-text: "未下载";
+                    is-folder: true;
+                    read-only: true;
+                    show-open-btn: true;
+                    show-browse-btn: false;
+                    open-tooltip: "打开模型目录";
+                    open-clicked => { root.open-pp-ocr-models-dir(); }
+                }
+            }
+
+            SettingRow {
+                title: "模型状态";
+                description: root.pp-ocr-status;
+                description-color: root.pp-ocr-ready ? (Palette.dark ? Palette.success : #16a34a) : Palette.text-muted;
+                description-dot: root.pp-ocr-ready;
+                description-dot-color: root.pp-ocr-ready ? (Palette.dark ? Palette.success : #16a34a) : Palette.text-muted;
+                divider: false;
+
+                ActionButton {
+                    text: root.pp-ocr-downloading ? "下载中…" : "下载模型";
+                    primary: true;
+                    loading: root.pp-ocr-downloading;
+                    min-w: 96px;
+                    clicked => { root.download-pp-ocr(); }
+                }
+            }
+        }
+
+        if root.ocr-engine-index == 3: SectionCard {
+            title: "AI 视觉协议配置";
+
+            SettingRow {
+                title: "API 协议";
+
+                FlatComboBox {
+                    width: 260px;
+                    model: ["OpenAI 兼容协议", "Ollama 原生协议", "Anthropic 协议"];
+                    current-index <=> root.ai-protocol-index;
+                    selected => { root.config-index-changed("ai_protocol", root.ai-protocol-index); }
+                }
+            }
+
+            SettingRow {
+                title: "接口地址 (Endpoint)";
+
+                FlatLineEdit {
+                    width: 260px;
+                    placeholder-text: "https://api.example.com/v1";
+                    text <=> root.ai-endpoint;
+                    edited(s) => { root.config-string-changed("ai_endpoint", s); }
+                }
+            }
+
+            SettingRow {
+                title: "模型名称";
+
+                FlatLineEdit {
+                    width: 260px;
+                    placeholder-text: "gpt-4o-mini / qwen-vl-max";
+                    text <=> root.ai-model;
+                    edited(s) => { root.config-string-changed("ai_model", s); }
+                }
+            }
+
+            SettingRow {
+                title: "API Key";
+
+                FlatLineEdit {
+                    width: 260px;
+                    is-password: true;
+                    password-visible <=> root.ai-key-visible;
+                    text <=> root.ai-api-key;
+                    edited(s) => { root.config-string-changed("ai_api_key", s); }
+                }
+            }
+
+            SettingRow {
+                title: "连接测试";
+                description: root.ai-test-status;
+                divider: false;
+
+                ActionButton {
+                    text: root.ai-test-busy ? "测试中…" : "测试 AI 连接";
+                    primary: true;
+                    loading: root.ai-test-busy;
+                    clicked => { root.test-ai-ocr(); }
+                }
+            }
+        }
+    }
+}

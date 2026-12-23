@@ -1,13 +1,7 @@
+use std::io::Read;
+use std::time::Duration;
+
 use rustpin_core::CapturedFrame;
-use windows::core::{w, HSTRING, PCWSTR};
-use windows::Win32::Foundation::GetLastError;
-use windows::Win32::Networking::WinHttp::{
-    WinHttpAddRequestHeaders, WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest,
-    WinHttpQueryDataAvailable, WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse,
-    WinHttpSendRequest, WinHttpSetTimeouts, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
-    WINHTTP_ADDREQ_FLAG_ADD, WINHTTP_FLAG_SECURE, WINHTTP_QUERY_FLAG_NUMBER,
-    WINHTTP_QUERY_STATUS_CODE,
-};
 
 use crate::local_ocr::lines_to_result;
 use crate::{OcrEngine, OcrError, OcrProviderKind, OcrResult};
@@ -312,7 +306,7 @@ fn format_http_error(status: u32, resp: &str) -> String {
     }
 }
 
-fn parse_url(url: &str) -> Result<(bool, String, u16, String), OcrError> {
+pub(crate) fn parse_url(url: &str) -> Result<(bool, String, u16, String), OcrError> {
     let (https, rest) = if let Some(r) = url.strip_prefix("https://") {
         (true, r)
     } else if let Some(r) = url.strip_prefix("http://") {
@@ -364,122 +358,78 @@ pub(crate) fn winhttp_post_json(
     api_key: &str,
     body: &[u8],
 ) -> Result<(u32, String), OcrError> {
-    let (https, host, port, path) = parse_url(url)?;
-    unsafe {
-        let session = WinHttpOpen(
-            w!("RustPin/1.0"),
-            WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
-            PCWSTR::null(),
-            PCWSTR::null(),
-            0,
-        );
-        if session.is_null() {
-            return Err(OcrError::Failed("WinHttpOpen 初始化失败".into()));
-        }
-        // 解析 10s、连接 10s、发送 20s、接收 60s（适配视觉模型推理耗时）
-        let _ = WinHttpSetTimeouts(session, 10_000, 10_000, 20_000, 60_000);
-
-        let host_w = HSTRING::from(host);
-        let connect = WinHttpConnect(session, &host_w, port, 0);
-        if connect.is_null() {
-            let _ = WinHttpCloseHandle(session);
-            return Err(OcrError::Failed("WinHttpConnect 连接失败".into()));
-        }
-
-        let path_w = HSTRING::from(path);
-        let flags = if https {
-            WINHTTP_FLAG_SECURE
-        } else {
-            Default::default()
-        };
-        let request = WinHttpOpenRequest(
-            connect,
-            w!("POST"),
-            &path_w,
-            PCWSTR::null(),
-            PCWSTR::null(),
-            std::ptr::null(),
-            flags,
-        );
-        if request.is_null() {
-            let _ = WinHttpCloseHandle(connect);
-            let _ = WinHttpCloseHandle(session);
-            return Err(OcrError::Failed("WinHttpOpenRequest 创建失败".into()));
-        }
-
-        let mut header_str =
-            "Content-Type: application/json\r\nAccept: application/json\r\n".to_string();
-        let trimmed_key = api_key.trim();
-        match protocol {
-            AiApiProtocol::Anthropic => {
-                header_str.push_str("anthropic-version: 2023-06-01\r\n");
-                if !trimmed_key.is_empty() {
-                    header_str.push_str(&format!("x-api-key: {trimmed_key}\r\n"));
-                }
-            }
-            AiApiProtocol::OpenAi | AiApiProtocol::Ollama => {
-                if !trimmed_key.is_empty() {
-                    header_str.push_str(&format!("Authorization: Bearer {trimmed_key}\r\n"));
-                }
+    let trimmed_key = api_key.trim();
+    let mut headers: Vec<(&str, String)> = vec![
+        ("Content-Type", "application/json".into()),
+        ("Accept", "application/json".into()),
+    ];
+    match protocol {
+        AiApiProtocol::Anthropic => {
+            headers.push(("anthropic-version", "2023-06-01".into()));
+            if !trimmed_key.is_empty() {
+                headers.push(("x-api-key", trimmed_key.to_string()));
             }
         }
-        let headers = HSTRING::from(header_str);
-        let _ = WinHttpAddRequestHeaders(request, headers.as_wide(), WINHTTP_ADDREQ_FLAG_ADD);
-
-        let sent = WinHttpSendRequest(
-            request,
-            None,
-            Some(body.as_ptr() as *const _),
-            body.len() as u32,
-            body.len() as u32,
-            0,
-        );
-        if sent.is_err() || WinHttpReceiveResponse(request, std::ptr::null_mut()).is_err() {
-            let code = GetLastError().0;
-            let _ = WinHttpCloseHandle(request);
-            let _ = WinHttpCloseHandle(connect);
-            let _ = WinHttpCloseHandle(session);
-            return Err(OcrError::Failed(format!(
-                "AI 接口网络请求失败（WinHTTP 错误码 {code}），请检查地址、网络或代理"
-            )));
-        }
-
-        let mut status_code: u32 = 0;
-        let mut status_size = std::mem::size_of::<u32>() as u32;
-        let _ = WinHttpQueryHeaders(
-            request,
-            WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-            PCWSTR::null(),
-            Some((&mut status_code as *mut u32).cast()),
-            &mut status_size,
-            std::ptr::null_mut(),
-        );
-
-        let mut resp_bytes = Vec::new();
-        loop {
-            let mut avail = 0u32;
-            if WinHttpQueryDataAvailable(request, &mut avail).is_err() || avail == 0 {
-                break;
+        AiApiProtocol::OpenAi | AiApiProtocol::Ollama => {
+            if !trimmed_key.is_empty() {
+                headers.push(("Authorization", format!("Bearer {trimmed_key}")));
             }
-            let mut chunk = vec![0u8; avail as usize];
-            let mut read = 0u32;
-            if WinHttpReadData(request, chunk.as_mut_ptr() as *mut _, avail, &mut read).is_err()
-                || read == 0
-            {
-                break;
-            }
-            resp_bytes.extend_from_slice(&chunk[..read as usize]);
         }
-
-        let _ = WinHttpCloseHandle(request);
-        let _ = WinHttpCloseHandle(connect);
-        let _ = WinHttpCloseHandle(session);
-
-        Ok((
-            status_code,
-            String::from_utf8_lossy(&resp_bytes).into_owned(),
-        ))
     }
+    let header_refs: Vec<(&str, &str)> = headers.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    winhttp_post_with_headers(url, &header_refs, body, 60_000)
+}
+
+/// 发送带自定义请求头的跨平台 HTTP/HTTPS POST 请求（基于 `ureq` + 系统原生 TLS），
+/// 供 AI 视觉、大模型翻译与第三方翻译 API 复用。
+pub(crate) fn winhttp_post_with_headers(
+    url: &str,
+    headers: &[(&str, &str)],
+    body: &[u8],
+    recv_timeout_ms: i32,
+) -> Result<(u32, String), OcrError> {
+    let _ = parse_url(url)?;
+    let recv_ms = recv_timeout_ms.max(1_000) as u64;
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_connect(Some(Duration::from_secs(10)))
+        .timeout_send_body(Some(Duration::from_secs(20)))
+        .timeout_recv_response(Some(Duration::from_millis(recv_ms)))
+        .timeout_recv_body(Some(Duration::from_millis(recv_ms)))
+        .http_status_as_error(false)
+        .user_agent("RustPin/1.0")
+        .tls_config(
+            ureq::tls::TlsConfig::builder()
+                .provider(ureq::tls::TlsProvider::NativeTls)
+                .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+                .build(),
+        )
+        .build()
+        .into();
+
+    let mut req = agent.post(url);
+    for (k, v) in headers {
+        req = req.header(*k, *v);
+    }
+
+    let resp = req
+        .send(body)
+        .map_err(|e| OcrError::Failed(format!("网络请求失败（{e}），请检查地址、网络或代理")))?;
+    let status = u32::from(resp.status().as_u16());
+
+    let mut bytes = Vec::new();
+    const MAX_RESP_BYTES: usize = 8 * 1024 * 1024;
+    let mut reader = resp
+        .into_body()
+        .into_reader()
+        .take((MAX_RESP_BYTES + 1) as u64);
+    reader
+        .read_to_end(&mut bytes)
+        .map_err(|e| OcrError::Failed(format!("读取响应体失败：{e}")))?;
+    if bytes.len() > MAX_RESP_BYTES {
+        bytes.truncate(MAX_RESP_BYTES);
+    }
+
+    Ok((status, String::from_utf8_lossy(&bytes).into_owned()))
 }
 
 /// 统一解析 OpenAI / Ollama / Anthropic 三种协议的文本响应体。
@@ -629,7 +579,7 @@ fn encode_base64(input: &[u8]) -> String {
 
 // ---------- 轻量零依赖 JSON 解析器（仅用于解析 AI API 响应） ----------
 
-enum JsonVal {
+pub(crate) enum JsonVal {
     Null,
     Bool,
     Number,
@@ -639,21 +589,21 @@ enum JsonVal {
 }
 
 impl JsonVal {
-    fn get(&self, key: &str) -> Option<&JsonVal> {
+    pub(crate) fn get(&self, key: &str) -> Option<&JsonVal> {
         let JsonVal::Object(entries) = self else {
             return None;
         };
         entries.iter().find(|(k, _)| k == key).map(|(_, v)| v)
     }
 
-    fn as_str(&self) -> Option<&str> {
+    pub(crate) fn as_str(&self) -> Option<&str> {
         match self {
             JsonVal::Str(s) => Some(s.as_str()),
             _ => None,
         }
     }
 
-    fn as_array(&self) -> Option<&[JsonVal]> {
+    pub(crate) fn as_array(&self) -> Option<&[JsonVal]> {
         match self {
             JsonVal::Array(arr) => Some(arr.as_slice()),
             _ => None,
@@ -661,13 +611,13 @@ impl JsonVal {
     }
 }
 
-struct MiniJson<'a> {
+pub(crate) struct MiniJson<'a> {
     bytes: &'a [u8],
     pos: usize,
 }
 
 impl<'a> MiniJson<'a> {
-    fn new(src: &'a str) -> Self {
+    pub(crate) fn new(src: &'a str) -> Self {
         Self {
             bytes: src.as_bytes(),
             pos: 0,
@@ -685,7 +635,7 @@ impl<'a> MiniJson<'a> {
         self.bytes.get(self.pos).copied()
     }
 
-    fn parse_value(&mut self) -> Option<JsonVal> {
+    pub(crate) fn parse_value(&mut self) -> Option<JsonVal> {
         match self.peek()? {
             b'{' => self.parse_object(),
             b'[' => self.parse_array(),

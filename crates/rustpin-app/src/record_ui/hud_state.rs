@@ -7,15 +7,21 @@
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(not(target_os = "windows"))]
+use std::sync::{Arc, Mutex};
+#[cfg(target_os = "windows")]
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 use rustpin_core::{PhysicalPoint, PhysicalRect};
+#[cfg(target_os = "windows")]
 use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
+#[cfg(target_os = "windows")]
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, VK_CONTROL, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU, VK_RCONTROL,
     VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT,
 };
+#[cfg(target_os = "windows")]
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, SetWindowsHookExW, UnhookWindowsHookEx, HHOOK, KBDLLHOOKSTRUCT, MSLLHOOKSTRUCT,
     WH_KEYBOARD_LL, WH_MOUSE_LL, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_MBUTTONDOWN,
@@ -75,7 +81,9 @@ impl HudSnapshot {
 struct InputHudInner {
     rect: PhysicalRect,
     excluded_rects: [PhysicalRect; 2],
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
     held_keys: [bool; 256],
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
     pending_solo_modifier: Option<u16>,
     ripples: Vec<ClickRipple>,
     keys: VecDeque<KeyBubble>,
@@ -136,6 +144,7 @@ impl InputHudInner {
         });
     }
 
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
     fn on_key_down(
         &mut self,
         vk: u16,
@@ -167,6 +176,7 @@ impl InputHudInner {
         }
     }
 
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
     fn on_key_up(&mut self, vk: u16, now: Instant) {
         let idx = vk as usize;
         if idx < self.held_keys.len() {
@@ -180,6 +190,7 @@ impl InputHudInner {
         }
     }
 
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
     fn on_mouse_click(&mut self, pt: PhysicalPoint, button: ClickButton, now: Instant) {
         if !self.rect.contains(pt) {
             return;
@@ -253,6 +264,7 @@ impl InputHudShared {
         }
     }
 
+    #[cfg(target_os = "windows")]
     fn modifier_flags(&self, inner: &InputHudInner) -> (bool, bool, bool, bool) {
         unsafe {
             let ctrl = inner.held_keys[VK_LCONTROL.0 as usize]
@@ -273,14 +285,17 @@ impl InputHudShared {
     }
 }
 
+#[cfg(target_os = "windows")]
 static ACTIVE_HUD_SINK: OnceLock<Mutex<Option<Weak<InputHudShared>>>> = OnceLock::new();
 
 /// RAII 低级键盘 + 鼠标全局钩子守卫（随录屏会话自动安装与卸载）。
+#[cfg(target_os = "windows")]
 pub(super) struct LowLevelInputHook {
     kbd_hook: HHOOK,
     mouse_hook: HHOOK,
 }
 
+#[cfg(target_os = "windows")]
 impl LowLevelInputHook {
     pub(super) fn install(shared: &Arc<InputHudShared>) -> Self {
         let slot = ACTIVE_HUD_SINK.get_or_init(|| Mutex::new(None));
@@ -301,6 +316,7 @@ impl LowLevelInputHook {
     }
 }
 
+#[cfg(target_os = "windows")]
 impl Drop for LowLevelInputHook {
     fn drop(&mut self) {
         unsafe {
@@ -319,6 +335,18 @@ impl Drop for LowLevelInputHook {
     }
 }
 
+/// 非 Windows 平台的键鼠全局钩子占位守卫（待接入 macOS `CGEventTap`）。
+#[cfg(not(target_os = "windows"))]
+pub(super) struct LowLevelInputHook;
+
+#[cfg(not(target_os = "windows"))]
+impl LowLevelInputHook {
+    pub(super) fn install(_shared: &Arc<InputHudShared>) -> Self {
+        Self
+    }
+}
+
+#[cfg(target_os = "windows")]
 fn with_active_hud(f: impl FnOnce(&Arc<InputHudShared>)) {
     let Some(slot) = ACTIVE_HUD_SINK.get() else {
         return;
@@ -334,6 +362,7 @@ fn with_active_hud(f: impl FnOnce(&Arc<InputHudShared>)) {
     }
 }
 
+#[cfg(target_os = "windows")]
 unsafe extern "system" fn ll_keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if code >= 0 && lparam.0 != 0 {
         let msg = wparam.0 as u32;
@@ -356,6 +385,7 @@ unsafe extern "system" fn ll_keyboard_proc(code: i32, wparam: WPARAM, lparam: LP
     CallNextHookEx(HHOOK::default(), code, wparam, lparam)
 }
 
+#[cfg(target_os = "windows")]
 unsafe extern "system" fn ll_mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if code >= 0 && lparam.0 != 0 {
         let button = match wparam.0 as u32 {
@@ -377,11 +407,13 @@ unsafe extern "system" fn ll_mouse_proc(code: i32, wparam: WPARAM, lparam: LPARA
     CallNextHookEx(HHOOK::default(), code, wparam, lparam)
 }
 
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 #[inline]
 const fn is_modifier_vk(vk: u16) -> bool {
     matches!(vk, 0x10..=0x12 | 0x5B | 0x5C | 0xA0..=0xA5)
 }
 
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 #[inline]
 const fn modifier_name(vk: u16) -> Option<&'static str> {
     match vk {
@@ -394,6 +426,7 @@ const fn modifier_name(vk: u16) -> Option<&'static str> {
 }
 
 /// 将虚拟键码与修饰键组合格式化为易读按键标签（覆盖字母、数字、F1–F24、小键盘、标点与导航键）。
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 pub(super) fn format_key_combo(
     ctrl: bool,
     alt: bool,
@@ -419,6 +452,7 @@ pub(super) fn format_key_combo(
     Some(parts.join(" + "))
 }
 
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 fn format_primary_vk(vk: u16) -> Option<String> {
     let fixed: Option<&'static str> = match vk {
         0x08 => Some("Backspace"),
@@ -515,21 +549,23 @@ mod tests {
         assert_eq!(st.keys[0].display_text(), "Ctrl + C ×2");
 
         // 单独轻点 Win 键松开后输出 Win
+        const VK_LWIN_CODE: u16 = 0x5B;
+        const VK_LCONTROL_CODE: u16 = 0xA2;
         st.on_key_down(
-            VK_LWIN.0,
+            VK_LWIN_CODE,
             false,
             false,
             false,
             true,
             t0 + Duration::from_millis(200),
         );
-        st.on_key_up(VK_LWIN.0, t0 + Duration::from_millis(250));
+        st.on_key_up(VK_LWIN_CODE, t0 + Duration::from_millis(250));
         assert_eq!(st.keys.len(), 2);
         assert_eq!(st.keys[1].display_text(), "Win");
 
         // 组合键期间按下修饰键不额外输出单修饰气泡
         st.on_key_down(
-            VK_LCONTROL.0,
+            VK_LCONTROL_CODE,
             true,
             false,
             false,
@@ -545,7 +581,7 @@ mod tests {
             t0 + Duration::from_millis(320),
         );
         st.on_key_up(b'V' as u16, t0 + Duration::from_millis(350));
-        st.on_key_up(VK_LCONTROL.0, t0 + Duration::from_millis(380));
+        st.on_key_up(VK_LCONTROL_CODE, t0 + Duration::from_millis(380));
         assert_eq!(st.keys.len(), 3);
         assert_eq!(st.keys[2].display_text(), "Ctrl + V");
     }

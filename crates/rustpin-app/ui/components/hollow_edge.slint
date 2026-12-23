@@ -1,0 +1,12 @@
+// ---------------------------------------------------------------------------
+// 镂空选区单边置顶色条窗口（4 条组合围成选区框，内部完全无窗口遮挡、跨平台原生穿透）
+// ---------------------------------------------------------------------------
+export component HollowEdgeWindow inherits Window {
+    title: root.win-title;
+    no-frame: true;
+    always-on-top: true;
+    background: root.edge-color;
+
+    in-out property <string> win-title: "RustPin.HollowEdge";
+    in-out property <color> edge-color: #2589FF;
+}

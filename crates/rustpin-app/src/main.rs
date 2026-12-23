@@ -1,8 +1,11 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod app_events;
 mod canvas;
 mod color_picker;
 mod config;
+mod controller_bus;
+mod countdown;
 mod floating_ui;
 mod history;
 mod history_ui;
@@ -12,77 +15,124 @@ mod logging;
 mod memory;
 mod overlay;
 mod pin;
+mod record_result;
 mod record_ui;
 mod render;
 mod session;
 mod settings_ui;
 mod sha256;
+mod size_editor;
 mod stitch_ui;
 mod text;
+mod text_engine;
 mod theme;
 mod toast;
 mod translate_ui;
+mod update_schedule;
 mod updater;
 
 use std::cell::RefCell;
-use std::path::PathBuf;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use rustpin_capture::capture_desktop;
 use rustpin_core::{CapturedFrame, PhysicalPoint, PhysicalRect};
 use rustpin_platform::{
-    enable_per_monitor_v2, enumerate_monitors, enumerate_visible_windows, is_capture_hotkey_id,
-    save_png_with_dialog, write_image_to_clipboard, write_text_to_clipboard, HotKeyRegistration,
-    PlatformError, SingleInstance, TrayIcon, CMD_CAPTURE, CMD_DISABLE_UPDATE_NOTIFY, CMD_EXIT,
-    CMD_HISTORY, CMD_IGNORE_UPDATE, CMD_PIN_CLIPBOARD, CMD_RECENT_COLOR_BASE, CMD_RESTORE_PIN,
-    CMD_SETTINGS, CMD_TOGGLE_PINS, CMD_UNTHRU_PINS, CMD_UPDATE, HOTKEY_PIN_ID,
-    HOTKEY_TOGGLE_PINS_ID, WM_TRAY_ICON,
+    enable_per_monitor_v2, enumerate_monitors, enumerate_visible_windows, save_png_with_dialog,
+    wait_compositor_frame, write_image_to_clipboard, write_text_to_clipboard, HotKeyRegistration,
+    PlatformError, SingleInstance, TrayIcon, TrayMenuState, WindowHandle,
 };
 use tracing::{error, info, warn};
-use windows::core::w;
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
-use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
-    GetWindowLongPtrW, KillTimer, PostMessageW, PostQuitMessage, RegisterClassW, SetTimer,
-    SetWindowLongPtrW, TranslateMessage, GWLP_USERDATA, MSG, WM_COMMAND, WM_HOTKEY,
-    WM_LBUTTONDBLCLK, WM_RBUTTONUP, WM_TIMER, WM_USER, WNDCLASSW, WS_EX_TOOLWINDOW, WS_POPUP,
-};
 
-const TIMER_IDLE_MAINTENANCE: usize = 0x4101;
-const IDLE_MAINTENANCE_MS: u32 = 60_000;
-const TIMER_BG_UPDATE_CHECK: usize = 0x4102;
-const BG_UPDATE_CHECK_DELAY_MS: u32 = 6_000;
-const WM_BG_UPDATE_DONE: u32 = WM_USER + 140;
-const WM_OPEN_UPDATE_SETTINGS: u32 = WM_USER + 141;
-
+use crate::app_events::AppEvent;
 use crate::config::AppConfig;
+use crate::controller_bus::ControllerMsg;
 use crate::history::HistoryStore;
-use crate::overlay::{ActiveOverlay, OverlayOptions, PinViewport, WM_CAPTURE_DONE};
+use crate::overlay::{ActiveOverlay, OverlayOptions, PinViewport};
 use crate::session::CaptureOutcome;
 use crate::settings_ui::ActiveHotkeys;
 
+const IDLE_MAINTENANCE_INTERVAL: Duration = Duration::from_secs(60);
+const BG_UPDATE_CHECK_INTERVAL: Duration = Duration::from_secs(60 * 60);
+const DELAYED_CAPTURE_TICK: Duration = Duration::from_millis(32);
+
 struct AppController {
-    hwnd: HWND,
+    owner: WindowHandle,
     tray: TrayIcon,
     capture_hotkey: Option<HotKeyRegistration>,
     capture_extra_hotkeys: Vec<Option<HotKeyRegistration>>,
+    quick_copy_hotkey: Option<HotKeyRegistration>,
+    delayed_capture_hotkey: Option<HotKeyRegistration>,
     pin_hotkey: Option<HotKeyRegistration>,
     toggle_pins_hotkey: Option<HotKeyRegistration>,
     overlay: Option<ActiveOverlay>,
-    editing_pin: Option<HWND>,
+    delayed_capture_at: Option<Instant>,
+    delayed_capture_timer: slint::Timer,
+    _idle_maintenance_timer: slint::Timer,
+    bg_update_timer: slint::Timer,
+    overlay_quick_copy: bool,
+    editing_pin: Option<u64>,
     config: AppConfig,
     history: HistoryStore,
+    update_in_flight: bool,
+    update_notified_version: String,
+}
+
+thread_local! {
+    /// 进程主线程唯一主控制器实例（与 Slint 事件循环同线程，满足 macOS AppKit 主线程约束）。
+    static CONTROLLER: RefCell<Option<AppController>> = const { RefCell::new(None) };
+}
+
+fn with_controller<R>(f: impl FnOnce(&AppController) -> R) -> Option<R> {
+    CONTROLLER.with(|slot| slot.borrow().as_ref().map(f))
+}
+
+fn with_controller_mut<R>(f: impl FnOnce(&mut AppController) -> R) -> Option<R> {
+    CONTROLLER.with(|slot| slot.borrow_mut().as_mut().map(f))
+}
+
+fn update_interaction_active(c: &AppController) -> bool {
+    c.overlay.is_some()
+        || c.editing_pin.is_some()
+        || c.delayed_capture_at.is_some()
+        || record_ui::is_active()
+        || image_editor::active_count() > 0
+        || settings_ui::is_open()
+}
+
+fn maybe_notify_cached_update() {
+    let notice = with_controller_mut(|c| {
+        if update_interaction_active(c) || !c.config.auto_check_update {
+            return None;
+        }
+        let info = updater::cached_available_update()?;
+        if update_schedule::should_suppress_version(&c.config.skipped_version, &info.latest)
+            || c.update_notified_version == info.latest
+        {
+            return None;
+        }
+        c.update_notified_version.clone_from(&info.latest);
+        Some((
+            format!("RustPin 有新版本 {}", info.latest),
+            format!(
+                "来自 {} · 点击前往设置，右键托盘可关闭提醒",
+                info.source.label()
+            ),
+        ))
+    })
+    .flatten();
+    if let Some((title, subtitle)) = notice {
+        toast::show_update_toast(title, subtitle);
+    }
 }
 
 fn register_extra_capture_hotkeys(
-    hwnd: HWND,
+    owner: WindowHandle,
     specs: &[String],
 ) -> (Vec<Option<HotKeyRegistration>>, bool) {
     let mut regs = Vec::with_capacity(specs.len());
     let mut conflict = false;
     for (idx, spec) in specs.iter().enumerate() {
-        match HotKeyRegistration::register_capture_extra(hwnd, idx, spec) {
+        match HotKeyRegistration::register_capture_extra(owner, idx, spec) {
             Ok(reg) => regs.push(Some(reg)),
             Err(err) => {
                 warn!(index = idx, spec = %spec, "failed to bind extra capture hotkey: {err}");
@@ -126,7 +176,15 @@ impl AppController {
                 .iter()
                 .map(|reg| reg.as_ref().map(|h| h.label().to_string()))
                 .collect(),
+            quick_copy: self
+                .quick_copy_hotkey
+                .as_ref()
+                .map(|h| h.label().to_string()),
             pin: self.pin_hotkey.as_ref().map(|h| h.label().to_string()),
+            delayed_capture: self
+                .delayed_capture_hotkey
+                .as_ref()
+                .map(|h| h.label().to_string()),
             toggle_pins: self
                 .toggle_pins_hotkey
                 .as_ref()
@@ -143,7 +201,7 @@ impl AppController {
             return None;
         }
         let info = updater::cached_available_update()?;
-        if info.latest == self.config.ignored_update_version {
+        if update_schedule::should_suppress_version(&self.config.skipped_version, &info.latest) {
             return None;
         }
         Some(info.latest)
@@ -166,15 +224,23 @@ impl AppController {
         self.tray.update_tooltip(&tooltip);
     }
 
+    fn schedule_bg_update_check(&self, delay: Duration) {
+        self.bg_update_timer
+            .start(slint::TimerMode::SingleShot, delay, on_bg_update_timer);
+    }
+
     /// 释放旧热键并按当前配置重新注册全局热键，返回冲突提示（如有）。
     fn rebind_hotkeys(&mut self) -> Option<String> {
         self.capture_hotkey = None;
         self.capture_extra_hotkeys.clear();
+        self.quick_copy_hotkey = None;
+        self.delayed_capture_hotkey = None;
         self.pin_hotkey = None;
         self.toggle_pins_hotkey = None;
 
+        let owner = self.owner;
         let mut any_conflict = false;
-        match HotKeyRegistration::register_capture(self.hwnd, &self.config.hotkey_capture) {
+        match HotKeyRegistration::register_capture(owner, &self.config.hotkey_capture) {
             Ok(reg) => self.capture_hotkey = Some(reg),
             Err(err) => {
                 warn!("failed to bind capture hotkey: {err}");
@@ -182,18 +248,37 @@ impl AppController {
             }
         }
         let (extra_regs, extra_conflict) =
-            register_extra_capture_hotkeys(self.hwnd, &self.config.hotkey_capture_extra);
+            register_extra_capture_hotkeys(owner, &self.config.hotkey_capture_extra);
         self.capture_extra_hotkeys = extra_regs;
         any_conflict |= extra_conflict;
 
-        match HotKeyRegistration::register_pin(self.hwnd, &self.config.hotkey_pin) {
+        match HotKeyRegistration::register_quick_copy(owner, &self.config.hotkey_quick_copy) {
+            Ok(reg) => self.quick_copy_hotkey = Some(reg),
+            Err(err) => {
+                warn!("failed to bind quick-copy hotkey: {err}");
+                any_conflict = true;
+            }
+        }
+        if !self.config.hotkey_delayed_capture.trim().is_empty() {
+            match HotKeyRegistration::register_delayed_capture(
+                owner,
+                &self.config.hotkey_delayed_capture,
+            ) {
+                Ok(reg) => self.delayed_capture_hotkey = Some(reg),
+                Err(err) => {
+                    warn!("failed to bind delayed-capture hotkey: {err}");
+                    any_conflict = true;
+                }
+            }
+        }
+        match HotKeyRegistration::register_pin(owner, &self.config.hotkey_pin) {
             Ok(reg) => self.pin_hotkey = Some(reg),
             Err(err) => {
                 warn!("failed to bind pin hotkey: {err}");
                 any_conflict = true;
             }
         }
-        match HotKeyRegistration::register_toggle_pins(self.hwnd, &self.config.hotkey_toggle_pins) {
+        match HotKeyRegistration::register_toggle_pins(owner, &self.config.hotkey_toggle_pins) {
             Ok(reg) => self.toggle_pins_hotkey = Some(reg),
             Err(err) => {
                 warn!("failed to bind toggle-pins hotkey: {err}");
@@ -210,9 +295,12 @@ impl AppController {
     fn apply_config(&mut self, next: AppConfig) -> (ActiveHotkeys, Option<String>) {
         let hotkeys_changed = self.config.hotkey_capture != next.hotkey_capture
             || self.config.hotkey_capture_extra != next.hotkey_capture_extra
+            || self.config.hotkey_quick_copy != next.hotkey_quick_copy
+            || self.config.hotkey_delayed_capture != next.hotkey_delayed_capture
             || self.config.hotkey_pin != next.hotkey_pin
             || self.config.hotkey_toggle_pins != next.hotkey_toggle_pins;
-        let auto_check_changed = self.config.auto_check_update != next.auto_check_update;
+        let auto_check_changed = self.config.update_check_interval != next.update_check_interval;
+        let update_source_changed = self.config.update_source != next.update_source;
         let expected_history_dir = AppConfig::app_data_dir().join("history");
         if self.history.root() != expected_history_dir {
             self.history = HistoryStore::open(expected_history_dir);
@@ -223,12 +311,23 @@ impl AppController {
             &next.pin_double_click,
             next.pin_default_topmost,
         );
+        let theme_changed = theme::apply_theme_mode(&next.theme_mode);
         self.config = next;
-        if !self.config.auto_check_update {
-            unsafe {
-                let _ = KillTimer(self.hwnd, TIMER_BG_UPDATE_CHECK);
-            }
+        if theme_changed {
+            history_ui::refresh_theme_if_open();
+            translate_ui::refresh_theme_if_open();
+            settings_ui::refresh_theme_if_open();
+        }
+        if update_source_changed {
+            self.config.update_etag.clear();
             updater::set_cached_available_update(None);
+        }
+        if !self.config.auto_check_update {
+            self.bg_update_timer.stop();
+            updater::set_cached_available_update(None);
+        } else if auto_check_changed || update_source_changed {
+            let delay_ms = 60_000 + (update_schedule::unix_now() % 60_001);
+            self.schedule_bg_update_check(Duration::from_millis(delay_ms));
         }
         let warning = if hotkeys_changed {
             self.rebind_hotkeys()
@@ -253,12 +352,12 @@ impl AppController {
     fn archive_capture(&mut self, frame: &CapturedFrame, kind: &str, auto_save: bool) {
         if let Err(err) = self
             .history
-            .record_frame(frame, kind, self.config.history_limit)
+            .record_frame(frame, kind, history::DEFAULT_HISTORY_LIMIT)
         {
             error!("failed to record capture history: {err}");
         }
         if auto_save && self.config.auto_save {
-            let dir = PathBuf::from(&self.config.save_dir);
+            let dir = AppConfig::pictures_dir();
             if std::fs::create_dir_all(&dir).is_ok() {
                 let path = dir.join(self.config.format_auto_save_filename());
                 if let Ok(bytes) = frame.encode_png() {
@@ -271,12 +370,54 @@ impl AppController {
             }
         }
     }
+
+    /// 一键框选复制到剪贴板：若当前正处于截图蒙层中，直接将当前选区/悬停区域复制到剪贴板；
+    /// 否则进入直拷选区蒙层，框选/点选松手后立即复制到剪贴板且不弹出工具栏。
+    fn trigger_quick_copy_capture(&mut self) {
+        if let Some(overlay) = &self.overlay {
+            if overlay.confirm_copy() {
+                self.overlay_quick_copy = true;
+            }
+            return;
+        }
+        self.start_capture_with_mode(true);
+    }
+
     fn start_capture(&mut self) {
+        self.start_capture_with_mode(false);
+    }
+
+    /// 延时结束后再采集桌面，给用户留出打开目标菜单或弹窗的时间。
+    fn schedule_delayed_capture(&mut self, seconds: u32) {
+        if self.overlay.is_some() {
+            return;
+        }
+        let duration = Duration::from_secs(u64::from(seconds));
+        let deadline = Instant::now() + duration;
+        self.delayed_capture_at = Some(deadline);
+        self.delayed_capture_timer.start(
+            slint::TimerMode::Repeated,
+            DELAYED_CAPTURE_TICK,
+            on_delayed_capture_timer,
+        );
+        toast::hide_capture_feedback();
+        toast::show_capture_delay(deadline, duration);
+    }
+
+    fn start_capture_with_mode(&mut self, quick_copy_mode: bool) {
+        if self.delayed_capture_at.take().is_some() {
+            self.delayed_capture_timer.stop();
+        }
+        if toast::hide_capture_feedback() {
+            // 等待桌面合成移除浮层，再采集屏幕。
+            wait_compositor_frame();
+        }
         if self.overlay.is_some() {
             return;
         }
 
         let started = Instant::now();
+        let t0 = Instant::now();
         let monitors = match enumerate_monitors() {
             Ok(m) if !m.is_empty() => m,
             Ok(_) => {
@@ -288,8 +429,10 @@ impl AppController {
                 return;
             }
         };
+        let monitors_ms = t0.elapsed().as_millis();
 
         // 在创建 Overlay 之前先采集可见窗口轮廓并冻结桌面帧，防止抢占焦点导致悬浮弹窗消失。
+        let t1 = Instant::now();
         let snapshot = match capture_desktop(&monitors) {
             Ok(frame) => frame,
             Err(err) => {
@@ -297,27 +440,40 @@ impl AppController {
                 return;
             }
         };
-        let snap_rects = enumerate_visible_windows(snapshot.bounds);
+        let capture_ms = t1.elapsed().as_millis();
 
+        let t2 = Instant::now();
+        let snap_rects = enumerate_visible_windows(snapshot.bounds);
+        let windows_ms = t2.elapsed().as_millis();
+
+        let t3 = Instant::now();
         match ActiveOverlay::start(
-            self.hwnd,
             monitors,
             snapshot,
             snap_rects,
             OverlayOptions {
                 show_shortcut_guide: self.config.show_shortcut_guide,
                 default_window_snap: self.config.default_window_snap,
+                quick_copy_mode,
                 last_selection: self.config.last_selection,
                 initial_selection: None,
                 annotation_prefs: self.config.annotation.clone(),
                 pin_viewport: None,
+                ocr_config: self.config.to_ocr_config(),
+                translate_config: self.config.to_translation_config(),
             },
         ) {
             Ok(overlay) => {
                 self.editing_pin = None;
+                self.overlay_quick_copy = quick_copy_mode;
                 self.overlay = Some(overlay);
                 info!(
-                    elapsed_ms = started.elapsed().as_millis(),
+                    monitors_ms,
+                    capture_ms,
+                    windows_ms,
+                    overlay_ms = t3.elapsed().as_millis(),
+                    total_ms = started.elapsed().as_millis(),
+                    quick_copy_mode,
                     "capture overlay ready"
                 );
             }
@@ -326,7 +482,7 @@ impl AppController {
     }
 
     /// 打开贴图二次标注：将原分辨率贴图合成到桌面画布并预选中该区域，复用完整矢量标注工具栏。
-    fn start_pin_annotate(&mut self, pin_hwnd: HWND, pin_frame: CapturedFrame) {
+    fn start_pin_annotate(&mut self, pin_id: u64, pin_frame: CapturedFrame) {
         if self.overlay.is_some() {
             return;
         }
@@ -342,7 +498,7 @@ impl AppController {
             .or_else(|| monitors.iter().position(|monitor| monitor.is_primary))
             .unwrap_or(0);
         let bounds = monitors[monitor_index].bounds;
-        let (snapshot, initial_selection, pin_viewport) = if pin_hwnd.0.is_null()
+        let (snapshot, initial_selection, pin_viewport) = if pin_id == 0
             || pin_frame.width() > bounds.width
             || pin_frame.height() > bounds.height
         {
@@ -365,21 +521,24 @@ impl AppController {
             (snapshot, Some(placed), None)
         };
         match ActiveOverlay::start(
-            self.hwnd,
             monitors,
             snapshot,
             Vec::new(),
             OverlayOptions {
                 show_shortcut_guide: false,
                 default_window_snap: true,
+                quick_copy_mode: false,
                 last_selection: self.config.last_selection,
                 initial_selection,
                 annotation_prefs: self.config.annotation.clone(),
                 pin_viewport,
+                ocr_config: self.config.to_ocr_config(),
+                translate_config: self.config.to_translation_config(),
             },
         ) {
             Ok(overlay) => {
-                self.editing_pin = Some(pin_hwnd);
+                self.editing_pin = Some(pin_id);
+                self.overlay_quick_copy = false;
                 self.overlay = Some(overlay);
                 info!("opened vector annotation editor for pinned image");
             }
@@ -387,131 +546,389 @@ impl AppController {
         }
     }
 
-    fn complete_capture(&mut self) {
-        let Some(overlay) = self.overlay.take() else {
-            return;
-        };
-        let editing_pin = self.editing_pin.take();
-
-        // 先销毁所有全屏置顶 Overlay，再持久化标注样式偏好并执行剪贴板/保存/贴图动作。
-        let (snapshot, outcome, next_prefs) = overlay.take_result();
-        if self.config.annotation != next_prefs {
-            self.config.annotation = next_prefs;
-            if let Err(err) = self.config.save() {
-                warn!("failed to persist annotation prefs: {err}");
-            }
-        }
-        if let Some(outcome) = outcome {
-            self.handle_capture_outcome(snapshot, outcome, editing_pin);
-        }
-        memory::reclaim_with_overlay_state(false);
-    }
-
-    fn handle_capture_outcome(
-        &mut self,
-        snapshot: CapturedFrame,
-        outcome: CaptureOutcome,
-        editing_pin: Option<HWND>,
-    ) {
-        match outcome {
-            CaptureOutcome::Cancelled => info!("capture cancelled"),
-            CaptureOutcome::OpenHistory => {
-                if let Err(err) = history_ui::open_history_window() {
-                    error!("failed to open history window from overlay: {err}");
-                }
-            }
-            CaptureOutcome::CopyColor(color) => match write_text_to_clipboard(&color) {
-                Ok(()) => {
-                    self.config.push_recent_color(&color);
-                    let _ = self.config.save();
-                    info!(%color, "copied color to clipboard");
-                }
-                Err(err) => error!("failed to copy color: {err}"),
-            },
-            CaptureOutcome::CopyImage(rect) => {
-                if editing_pin.is_none() {
-                    self.remember_selection(rect);
-                }
-                let Some(cropped) = capture_image(snapshot, rect) else {
-                    return;
-                };
-                self.archive_capture(&cropped, "复制", true);
-                match write_image_to_clipboard(&cropped) {
-                    Ok(()) => info!(
-                        width = cropped.width(),
-                        height = cropped.height(),
-                        "copied screenshot to clipboard"
-                    ),
-                    Err(err) => error!("clipboard write failed: {err}"),
-                }
-            }
-            CaptureOutcome::SaveImage(rect) => {
-                if editing_pin.is_none() {
-                    self.remember_selection(rect);
-                }
-                let Some(cropped) = capture_image(snapshot, rect) else {
-                    return;
-                };
-                self.archive_capture(&cropped, "保存", false);
-                match save_png_with_dialog(self.hwnd, &cropped) {
-                    Ok(Some(path)) => info!(path = %path.display(), "saved screenshot"),
-                    Ok(None) => info!("save dialog dismissed"),
-                    Err(err) => error!("failed to save PNG: {err}"),
-                }
-            }
-            CaptureOutcome::PinImage(rect) => {
-                if editing_pin.is_none() {
-                    self.remember_selection(rect);
-                }
-                let Some(cropped) = capture_image(snapshot, rect) else {
-                    return;
-                };
-                self.archive_capture(&cropped, "贴图", true);
-                if let Some(pin_hwnd) = editing_pin {
-                    match pin::replace_pin_frame(pin_hwnd, cropped) {
-                        Ok(()) => {
-                            info!("updated pinned image with annotations");
-                            return;
-                        }
-                        Err(frame) => return self.spawn_pin(frame),
-                    }
-                }
-                self.spawn_pin(cropped);
-            }
-            CaptureOutcome::TranslateImage(rect) => {
-                if editing_pin.is_none() {
-                    self.remember_selection(rect);
-                }
-                let Some(cropped) = capture_image(snapshot, rect) else {
-                    return;
-                };
-                let ocr_cfg = self.config.to_ocr_config();
-                match translate_ui::spawn_translate_window(cropped, ocr_cfg) {
-                    Ok(()) => info!("opened screenshot translation window"),
-                    Err(err) => error!("failed to open translation window: {err}"),
-                }
-            }
-            CaptureOutcome::LongScreenshot(rect) => {
-                self.remember_selection(rect);
-                match stitch_ui::spawn_stitch_session(rect) {
-                    Ok(()) => info!("started long screenshot session"),
-                    Err(err) => error!("failed to start long screenshot: {err}"),
-                }
-            }
-            CaptureOutcome::RecordScreen(rect) => {
-                self.remember_selection(rect);
-                match record_ui::spawn_record_session(rect) {
-                    Ok(()) => info!("started screen recording session"),
-                    Err(err) => error!("failed to start screen recording: {err}"),
-                }
-            }
-        }
-    }
-
     fn spawn_pin(&self, frame: CapturedFrame) {
         match pin::spawn_pin_window(frame) {
             Ok(()) => info!("pinned screenshot to desktop"),
             Err(err) => error!("failed to spawn pin window: {err}"),
+        }
+    }
+}
+
+/// 完成一次截图会话（释放 `CONTROLLER` 借用后再执行模态保存对话框，防止嵌套消息循环重入）。
+fn complete_capture_on_main_thread() {
+    let taken = with_controller_mut(|c| {
+        let overlay = c.overlay.take()?;
+        let editing_pin = c.editing_pin.take();
+        let quick_copy = c.overlay_quick_copy;
+        c.overlay_quick_copy = false;
+        Some((overlay, editing_pin, quick_copy, c.owner))
+    })
+    .flatten();
+    let Some((overlay, editing_pin, quick_copy, owner)) = taken else {
+        return;
+    };
+
+    // 先同步隐藏所有全屏置顶 Overlay，再持久化标注样式偏好并执行剪贴板/保存/贴图动作。
+    let (snapshot, outcome, next_prefs) = overlay.take_result();
+    with_controller_mut(|c| {
+        if c.config.annotation != next_prefs {
+            c.config.annotation = next_prefs;
+            if let Err(err) = c.config.save() {
+                warn!("failed to persist annotation prefs: {err}");
+            }
+        }
+    });
+
+    if let Some(outcome) = outcome {
+        handle_capture_outcome(owner, snapshot, outcome, editing_pin, quick_copy);
+    }
+    memory::reclaim_with_overlay_state(false);
+}
+
+fn drop_snapshot_async(snapshot: CapturedFrame) {
+    if !snapshot.bgra.is_empty() {
+        let _ = std::thread::Builder::new()
+            .name("rustpin-drop-snapshot".into())
+            .spawn(move || drop(snapshot));
+    }
+}
+
+fn handle_capture_outcome(
+    owner: WindowHandle,
+    snapshot: CapturedFrame,
+    outcome: CaptureOutcome,
+    editing_pin: Option<u64>,
+    quick_copy: bool,
+) {
+    match outcome {
+        CaptureOutcome::Cancelled => {
+            drop_snapshot_async(snapshot);
+            info!("capture cancelled");
+        }
+        CaptureOutcome::OpenHistory => {
+            drop_snapshot_async(snapshot);
+            if let Err(err) = history_ui::open_history_window() {
+                error!("failed to open history window from overlay: {err}");
+            }
+        }
+        CaptureOutcome::CopyColor(color) => {
+            drop_snapshot_async(snapshot);
+            match write_text_to_clipboard(&color) {
+                Ok(()) => {
+                    with_controller_mut(|c| {
+                        c.config.push_recent_color(&color);
+                        let _ = c.config.save();
+                    });
+                    info!(%color, "copied color to clipboard");
+                }
+                Err(err) => error!("failed to copy color: {err}"),
+            }
+        }
+        CaptureOutcome::CopyImage(rect) => {
+            if editing_pin.is_none() {
+                with_controller_mut(|c| c.remember_selection(rect));
+            }
+            let Some(cropped) = capture_image(snapshot, rect) else {
+                return;
+            };
+            with_controller_mut(|c| c.archive_capture(&cropped, "复制", true));
+            match write_image_to_clipboard(&cropped) {
+                Ok(()) => {
+                    if quick_copy {
+                        toast::show_capture_copied();
+                    }
+                    info!(
+                        width = cropped.width(),
+                        height = cropped.height(),
+                        quick_copy,
+                        "copied screenshot to clipboard"
+                    );
+                }
+                Err(err) => {
+                    error!("clipboard write failed: {err}");
+                    if quick_copy {
+                        toast::show_pill_toast("写入剪贴板失败".into());
+                    }
+                }
+            }
+        }
+        CaptureOutcome::SaveImage(rect) => {
+            if editing_pin.is_none() {
+                with_controller_mut(|c| c.remember_selection(rect));
+            }
+            let Some(cropped) = capture_image(snapshot, rect) else {
+                return;
+            };
+            with_controller_mut(|c| c.archive_capture(&cropped, "保存", false));
+            match save_png_with_dialog(owner, &cropped) {
+                Ok(Some(path)) => info!(path = %path.display(), "saved screenshot"),
+                Ok(None) => info!("save dialog dismissed"),
+                Err(err) => error!("failed to save PNG: {err}"),
+            }
+        }
+        CaptureOutcome::PinImage(rect) => {
+            if editing_pin.is_none() {
+                with_controller_mut(|c| c.remember_selection(rect));
+            }
+            let Some(cropped) = capture_image(snapshot, rect) else {
+                return;
+            };
+            with_controller_mut(|c| c.archive_capture(&cropped, "贴图", true));
+            if let Some(pin_id) = editing_pin {
+                match pin::replace_pin_frame(pin_id, cropped) {
+                    Ok(()) => {
+                        info!("updated pinned image with annotations");
+                        return;
+                    }
+                    Err(frame) => {
+                        with_controller(|c| c.spawn_pin(frame));
+                        return;
+                    }
+                }
+            }
+            with_controller(|c| c.spawn_pin(cropped));
+        }
+        CaptureOutcome::CopyText(rect) => {
+            if editing_pin.is_none() {
+                with_controller_mut(|c| c.remember_selection(rect));
+            }
+            let Some(cropped) = capture_image(snapshot, rect) else {
+                return;
+            };
+            let Some(ocr_cfg) = with_controller(|c| c.config.to_ocr_config()) else {
+                return;
+            };
+            toast::show_pill_loading("正在识别文字...".into());
+            std::thread::spawn(move || {
+                let result = rustpin_ocr::OcrManager::new(ocr_cfg)
+                    .recognize_with_provider(&cropped)
+                    .map(|(res, _)| res.full_text())
+                    .map_err(|e| e.to_string());
+                controller_bus::send(ControllerMsg::CopyTextDone(result));
+            });
+        }
+        CaptureOutcome::TranslateImage(rect) => {
+            if editing_pin.is_none() {
+                with_controller_mut(|c| c.remember_selection(rect));
+            }
+            let Some(cropped) = capture_image(snapshot, rect) else {
+                return;
+            };
+            let Some((ocr_cfg, trans_cfg)) =
+                with_controller(|c| (c.config.to_ocr_config(), c.config.to_translation_config()))
+            else {
+                return;
+            };
+            match translate_ui::spawn_translate_window(cropped, ocr_cfg, trans_cfg) {
+                Ok(()) => info!("opened screenshot translation window"),
+                Err(err) => error!("failed to open translation window: {err}"),
+            }
+        }
+        CaptureOutcome::LongScreenshot(rect) => {
+            with_controller_mut(|c| c.remember_selection(rect));
+            match stitch_ui::spawn_stitch_session(owner, rect) {
+                Ok(()) => info!("started long screenshot session"),
+                Err(err) => error!("failed to start long screenshot: {err}"),
+            }
+        }
+        CaptureOutcome::RecordScreen(rect) => {
+            with_controller_mut(|c| c.remember_selection(rect));
+            match record_ui::spawn_record_session(owner, rect) {
+                Ok(()) => info!("started screen recording session"),
+                Err(err) => error!("failed to start screen recording: {err}"),
+            }
+        }
+    }
+}
+
+fn on_delayed_capture_timer() {
+    let fire = with_controller_mut(|c| {
+        let Some(deadline) = c.delayed_capture_at else {
+            c.delayed_capture_timer.stop();
+            return Some(false);
+        };
+        Some(Instant::now() >= deadline)
+    })
+    .flatten();
+    match fire {
+        Some(true) => {
+            with_controller_mut(AppController::start_capture);
+        }
+        Some(false) => toast::refresh_capture_delay(),
+        None => {}
+    }
+}
+
+fn on_idle_maintenance_timer() {
+    let has_overlay = with_controller(|c| c.overlay.is_some()).unwrap_or(false);
+    memory::periodic_idle_maintenance(has_overlay);
+    maybe_notify_cached_update();
+}
+
+fn on_bg_update_timer() {
+    let check_job = with_controller_mut(|c| {
+        let enabled = c.config.update_check_interval != "manual";
+        let now = update_schedule::unix_now();
+        let due = update_schedule::is_due(
+            now,
+            c.config.last_check_time,
+            c.config.update_retry_at,
+            &c.config.update_check_interval,
+        );
+        let already_running = c.update_in_flight || settings_ui::update_is_busy();
+        if enabled {
+            c.schedule_bg_update_check(BG_UPDATE_CHECK_INTERVAL);
+        } else {
+            c.bg_update_timer.stop();
+        }
+        if !enabled || !due || already_running {
+            return None;
+        }
+        c.update_in_flight = true;
+        Some((
+            c.config.update_source.clone(),
+            c.config.update_etag.clone(),
+            now,
+        ))
+    })
+    .flatten();
+
+    let Some((source_key, etag, started_at)) = check_job else {
+        return;
+    };
+    let pref = updater::UpdateSourcePref::from_key(&source_key);
+    std::thread::spawn(move || {
+        let check = updater::check_latest_release_cached(pref, &etag);
+        controller_bus::send(ControllerMsg::BgUpdateDone {
+            source_key,
+            started_at,
+            check,
+        });
+    });
+}
+
+/// Windows 平台极薄消息桥接窗口（仅用于承载 `RegisterHotKey` 与 `Shell_NotifyIconW` 句柄，
+/// 由主线程 `winit` 消息循环自动派发，回调内只向 `controller_bus` 入队，彻底杜绝重入）。
+#[cfg(target_os = "windows")]
+mod win32_bridge {
+    use rustpin_platform::{PlatformError, WindowHandle, WM_TRAY_ICON};
+    use windows::core::w;
+    use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DefWindowProcW, DestroyWindow, RegisterClassW, WM_COMMAND, WM_HOTKEY,
+        WM_LBUTTONUP, WM_POWERBROADCAST, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMECHANGE, WNDCLASSW,
+        WS_EX_TOOLWINDOW, WS_POPUP,
+    };
+
+    use crate::app_events;
+    use crate::controller_bus::{self, ControllerMsg};
+
+    pub struct PlatformBridgeWindow {
+        hwnd: HWND,
+    }
+
+    impl PlatformBridgeWindow {
+        pub fn create() -> Result<Self, PlatformError> {
+            let hinstance = unsafe { GetModuleHandleW(None)? };
+            let class_name = w!("RustPin.ControllerWindow");
+            let wc = WNDCLASSW {
+                lpfnWndProc: Some(bridge_wnd_proc),
+                hInstance: hinstance.into(),
+                lpszClassName: class_name,
+                ..Default::default()
+            };
+            unsafe {
+                RegisterClassW(&wc);
+            }
+            let hwnd = unsafe {
+                CreateWindowExW(
+                    WS_EX_TOOLWINDOW,
+                    class_name,
+                    w!("RustPin"),
+                    WS_POPUP,
+                    0,
+                    0,
+                    0,
+                    0,
+                    None,
+                    None,
+                    hinstance,
+                    None,
+                )?
+            };
+            Ok(Self { hwnd })
+        }
+
+        pub fn handle(&self) -> WindowHandle {
+            WindowHandle::new(self.hwnd.0 as isize)
+        }
+    }
+
+    impl Drop for PlatformBridgeWindow {
+        fn drop(&mut self) {
+            if !self.hwnd.0.is_null() {
+                unsafe {
+                    let _ = DestroyWindow(self.hwnd);
+                }
+            }
+        }
+    }
+
+    unsafe extern "system" fn bridge_wnd_proc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        match msg {
+            WM_HOTKEY => {
+                controller_bus::send(ControllerMsg::HotkeyPressed(wparam.0 as i32));
+                LRESULT(0)
+            }
+            WM_TRAY_ICON => {
+                match lparam.0 as u32 {
+                    WM_LBUTTONUP => controller_bus::send(ControllerMsg::TrayLeftClick),
+                    WM_RBUTTONUP => controller_bus::send(ControllerMsg::TrayRightClick),
+                    _ => {}
+                }
+                LRESULT(0)
+            }
+            WM_COMMAND => {
+                let cmd = wparam.0 & 0xFFFF;
+                if let Some(event) = app_events::tray_command_to_event(cmd) {
+                    controller_bus::send(ControllerMsg::AppEvent(event));
+                }
+                LRESULT(0)
+            }
+            WM_SETTINGCHANGE => {
+                controller_bus::send(ControllerMsg::SystemThemeChanged);
+                LRESULT(0)
+            }
+            WM_TIMECHANGE | WM_POWERBROADCAST => {
+                if msg == WM_TIMECHANGE || matches!(wparam.0, 7 | 18) {
+                    controller_bus::send(ControllerMsg::SystemTimeOrPowerChanged);
+                }
+                LRESULT(0)
+            }
+            _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+mod win32_bridge {
+    use rustpin_platform::{PlatformError, WindowHandle};
+
+    pub struct PlatformBridgeWindow;
+
+    impl PlatformBridgeWindow {
+        pub fn create() -> Result<Self, PlatformError> {
+            Ok(Self)
+        }
+
+        pub fn handle(&self) -> WindowHandle {
+            WindowHandle::NONE
         }
     }
 }
@@ -539,47 +956,36 @@ fn main() {
 }
 
 fn run_app() -> Result<(), PlatformError> {
-    let hinstance = unsafe { GetModuleHandleW(None)? };
-    let class_name = w!("RustPin.ControllerWindow");
-    let wc = WNDCLASSW {
-        lpfnWndProc: Some(controller_wnd_proc),
-        hInstance: hinstance.into(),
-        lpszClassName: class_name,
-        ..Default::default()
-    };
-    unsafe {
-        RegisterClassW(&wc);
-    }
+    // 1. 立即在进程主线程初始化 Slint 上下文与后端（启动即预热 winit 事件循环与定时器队列）。
+    settings_ui::init_on_main_thread()?;
 
-    let hwnd = unsafe {
-        CreateWindowExW(
-            WS_EX_TOOLWINDOW,
-            class_name,
-            w!("RustPin"),
-            WS_POPUP,
-            0,
-            0,
-            0,
-            0,
-            None,
-            None,
-            hinstance,
-            None,
-        )?
-    };
+    // 2. 后台预热系统字体索引，确保首次按 F1 截图即刻响应（0ms 字体扫描等待）。
+    std::thread::spawn(text_engine::prewarm);
+
+    let bridge = win32_bridge::PlatformBridgeWindow::create()?;
+    let owner = bridge.handle();
 
     let config = AppConfig::load();
+    theme::apply_theme_mode(&config.theme_mode);
     pin::apply_pin_preferences(
         &config.pin_card_style,
         &config.pin_double_click,
         config.pin_default_topmost,
     );
-    let capture_hotkey = HotKeyRegistration::register_capture(hwnd, &config.hotkey_capture).ok();
+
+    let capture_hotkey = HotKeyRegistration::register_capture(owner, &config.hotkey_capture).ok();
     let (capture_extra_hotkeys, _) =
-        register_extra_capture_hotkeys(hwnd, &config.hotkey_capture_extra);
-    let pin_hotkey = HotKeyRegistration::register_pin(hwnd, &config.hotkey_pin).ok();
+        register_extra_capture_hotkeys(owner, &config.hotkey_capture_extra);
+    let quick_copy_hotkey =
+        HotKeyRegistration::register_quick_copy(owner, &config.hotkey_quick_copy).ok();
+    let delayed_capture_hotkey = (!config.hotkey_delayed_capture.trim().is_empty())
+        .then(|| {
+            HotKeyRegistration::register_delayed_capture(owner, &config.hotkey_delayed_capture).ok()
+        })
+        .flatten();
+    let pin_hotkey = HotKeyRegistration::register_pin(owner, &config.hotkey_pin).ok();
     let toggle_pins_hotkey =
-        HotKeyRegistration::register_toggle_pins(hwnd, &config.hotkey_toggle_pins).ok();
+        HotKeyRegistration::register_toggle_pins(owner, &config.hotkey_toggle_pins).ok();
 
     let capture_label =
         format_capture_hotkey_summary(capture_hotkey.as_ref(), &capture_extra_hotkeys);
@@ -587,324 +993,353 @@ fn run_app() -> Result<(), PlatformError> {
         Some(p) => format!("RustPin ({capture_label} / {p})"),
         None => format!("RustPin ({capture_label})"),
     };
-    let tray = TrayIcon::create(hwnd, &tooltip)?;
+    let tray = TrayIcon::create(owner, &tooltip)?;
 
     info!(hotkey = %capture_label, "RustPin ready in system tray");
 
     let auto_check_update = config.auto_check_update;
-    let controller = Box::new(RefCell::new(AppController {
-        hwnd,
+    let notify_on_startup = config.notify_on_startup;
+
+    let idle_maintenance_timer = slint::Timer::default();
+    idle_maintenance_timer.start(
+        slint::TimerMode::Repeated,
+        IDLE_MAINTENANCE_INTERVAL,
+        on_idle_maintenance_timer,
+    );
+    let bg_update_timer = slint::Timer::default();
+    if auto_check_update {
+        let delay_ms = 60_000 + (update_schedule::unix_now() % 60_001);
+        bg_update_timer.start(
+            slint::TimerMode::SingleShot,
+            Duration::from_millis(delay_ms),
+            on_bg_update_timer,
+        );
+    }
+
+    let controller = AppController {
+        owner,
         tray,
         capture_hotkey,
         capture_extra_hotkeys,
+        quick_copy_hotkey,
+        delayed_capture_hotkey,
         pin_hotkey,
         toggle_pins_hotkey,
         overlay: None,
+        delayed_capture_at: None,
+        delayed_capture_timer: slint::Timer::default(),
+        _idle_maintenance_timer: idle_maintenance_timer,
+        bg_update_timer,
+        overlay_quick_copy: false,
         editing_pin: None,
         config,
         history: HistoryStore::open_default(),
-    }));
-    pin::set_controller_hwnd(hwnd);
-    record_ui::set_controller_hwnd(hwnd);
-    settings_ui::set_controller_hwnd(hwnd);
-    let controller_ptr = Box::into_raw(controller);
-    unsafe {
-        SetWindowLongPtrW(hwnd, GWLP_USERDATA, controller_ptr as isize);
-        SetTimer(hwnd, TIMER_IDLE_MAINTENANCE, IDLE_MAINTENANCE_MS, None);
-        if auto_check_update {
-            SetTimer(hwnd, TIMER_BG_UPDATE_CHECK, BG_UPDATE_CHECK_DELAY_MS, None);
-        }
-    }
-    if !unsafe { &*controller_ptr }
-        .borrow()
-        .tray
-        .show_notification("RustPin 已启动", "RustPin 正在系统托盘运行。")
+        update_in_flight: false,
+        update_notified_version: String::new(),
+    };
+    if notify_on_startup
+        && !controller
+            .tray
+            .show_notification("RustPin 已启动", "RustPin 正在系统托盘运行。")
     {
         warn!("failed to send RustPin startup notification");
     }
-    // 启动完成后立即修剪初始工作集，压低常驻内存基线。
-    rustpin_platform::trim_working_set();
 
-    let mut msg = MSG::default();
-    unsafe {
-        while GetMessageW(&mut msg, HWND::default(), 0, 0).as_bool() {
-            let _ = TranslateMessage(&msg);
-            DispatchMessageW(&msg);
-        }
+    CONTROLLER.with(|slot| *slot.borrow_mut() = Some(controller));
+    controller_bus::set_waker(|| {
+        let _ = slint::invoke_from_event_loop(drain_controller_bus);
+    });
 
-        let _ = KillTimer(hwnd, TIMER_IDLE_MAINTENANCE);
-        let _ = KillTimer(hwnd, TIMER_BG_UPDATE_CHECK);
-        SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
-        let _ = DestroyWindow(hwnd);
-        drop(Box::from_raw(controller_ptr));
-    }
+    // 工作集修剪统一交由 60s 空闲巡检执行，避免启动后立刻驱逐刚预热的字体索引与 Overlay GPU 页。
 
-    Ok(())
+    // 在进程主线程运行常驻 Slint 事件循环（Windows 下 winit 会同时派发本线程所有 HWND 消息）。
+    let run_res = settings_ui::run_event_loop();
+
+    toast::hide_capture_feedback();
+    controller_bus::clear_waker();
+    CONTROLLER.with(|slot| {
+        slot.borrow_mut().take();
+    });
+    drop(bridge);
+    run_res
 }
 
-unsafe extern "system" fn controller_wnd_proc(
-    hwnd: HWND,
-    msg: u32,
-    wparam: WPARAM,
-    lparam: LPARAM,
-) -> LRESULT {
-    let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const RefCell<AppController>;
-    if ptr.is_null() {
-        return DefWindowProcW(hwnd, msg, wparam, lparam);
+fn drain_controller_bus() {
+    for msg in controller_bus::drain() {
+        dispatch_controller_msg(msg);
     }
-    let controller = &*ptr;
+}
 
+/// 统一处理来自 [`controller_bus`] 的强类型跨平台消息（在进程主线程执行）。
+fn dispatch_controller_msg(msg: ControllerMsg) {
     match msg {
-        WM_HOTKEY => {
-            if settings_ui::is_recording_hotkey() {
-                return LRESULT(0);
-            }
-            match wparam.0 as i32 {
-                id if is_capture_hotkey_id(id) => controller.borrow_mut().start_capture(),
-                HOTKEY_PIN_ID => {
-                    if let Err(err) = crate::pin::pin_from_clipboard() {
-                        error!("failed to pin clipboard: {err}");
-                    }
-                }
-                HOTKEY_TOGGLE_PINS_ID => {
-                    let _ = crate::pin::toggle_all_pins_visibility();
-                }
-                _ => {}
-            }
-            LRESULT(0)
+        ControllerMsg::AppEvent(event) => dispatch_app_event(event),
+        ControllerMsg::TrayLeftClick => {
+            with_controller_mut(AppController::start_capture);
         }
-        WM_CAPTURE_DONE => {
-            controller.borrow_mut().complete_capture();
-            LRESULT(0)
-        }
-        pin::WM_PIN_ANNOTATE => {
-            if lparam.0 != 0 {
-                let payload = Box::from_raw(lparam.0 as *mut (HWND, CapturedFrame));
-                let (pin_hwnd, frame) = *payload;
-                controller.borrow_mut().start_pin_annotate(pin_hwnd, frame);
-            }
-            LRESULT(0)
-        }
-        record_ui::WM_RECORD_FINISHED => {
-            if lparam.0 != 0 {
-                let notice = Box::from_raw(lparam.0 as *mut record_ui::RecordFinishNotice);
-                toast::show_toast(notice.title, notice.subtitle, notice.saved_path);
-                memory::reclaim_after_transient_close();
-            }
-            LRESULT(0)
-        }
-        WM_TIMER if wparam.0 == TIMER_IDLE_MAINTENANCE => {
-            let has_overlay = controller.borrow().overlay.is_some();
-            memory::periodic_idle_maintenance(has_overlay);
-            LRESULT(0)
-        }
-        WM_TIMER if wparam.0 == TIMER_BG_UPDATE_CHECK => {
-            let _ = KillTimer(hwnd, TIMER_BG_UPDATE_CHECK);
-            let (enabled, source_key) = {
-                let c = controller.borrow();
-                (c.config.auto_check_update, c.config.update_source.clone())
-            };
-            if !enabled {
-                return LRESULT(0);
-            }
-            let pref = updater::UpdateSourcePref::from_key(&source_key);
-            let hwnd_raw = hwnd.0 as isize;
-            std::thread::spawn(move || {
-                let res = updater::check_latest_release(pref);
-                let payload = Box::into_raw(Box::new(res));
-                let _ = PostMessageW(
-                    HWND(hwnd_raw as *mut _),
-                    WM_BG_UPDATE_DONE,
-                    WPARAM(0),
-                    LPARAM(payload as isize),
-                );
+        ControllerMsg::TrayRightClick => {
+            // 先释放 CONTROLLER 借用再弹出模态右键菜单，避免嵌套消息循环重入借用冲突。
+            let snapshot = with_controller(|c| {
+                (
+                    c.owner,
+                    c.capture_summary_label(),
+                    c.active_hotkeys(),
+                    c.config.recent_colors.clone(),
+                    c.visible_available_update(),
+                )
             });
-            LRESULT(0)
+            if let Some((owner, capture_summary, active, colors, available_tag)) = snapshot {
+                TrayIcon::show_context_menu(
+                    owner,
+                    &TrayMenuState {
+                        capture_hotkey: &capture_summary,
+                        pin_hotkey: active.pin.as_deref(),
+                        toggle_pins_hotkey: active.toggle_pins.as_deref(),
+                        pins_hidden: crate::pin::are_pins_hidden(),
+                        recent_colors: &colors,
+                        available_update: available_tag.as_deref(),
+                    },
+                );
+            }
         }
-        WM_BG_UPDATE_DONE => {
-            if lparam.0 != 0 {
-                let res = *Box::from_raw(lparam.0 as *mut updater::UpdateCheckResult);
-                let (enabled, ignored) = {
-                    let c = controller.borrow();
+        ControllerMsg::HotkeyPressed(id) => {
+            if settings_ui::is_recording_hotkey() {
+                return;
+            }
+            if id == record_ui::HOTKEY_ESC_RECORD && record_ui::is_active() {
+                record_ui::handle_esc_hotkey();
+                return;
+            }
+            if id == stitch_ui::HOTKEY_ESC_STITCH && stitch_ui::is_active() {
+                stitch_ui::handle_esc_hotkey();
+                return;
+            }
+            if let Some(event) = app_events::hotkey_id_to_event(id) {
+                dispatch_app_event(event);
+            }
+        }
+        ControllerMsg::SystemThemeChanged => {
+            if let Some(mode) = with_controller(|c| c.config.theme_mode.clone()) {
+                if theme::apply_theme_mode(&mode) {
+                    history_ui::refresh_theme_if_open();
+                    translate_ui::refresh_theme_if_open();
+                    settings_ui::refresh_theme_if_open();
+                }
+            }
+        }
+        ControllerMsg::SystemTimeOrPowerChanged => {
+            with_controller(|c| {
+                if c.config.auto_check_update {
+                    c.schedule_bg_update_check(Duration::from_secs(60));
+                }
+            });
+        }
+        ControllerMsg::CaptureDone => complete_capture_on_main_thread(),
+        ControllerMsg::PinAnnotate { pin_id, frame } => {
+            with_controller_mut(|c| c.start_pin_annotate(pin_id, frame));
+        }
+        ControllerMsg::RecordBarEvent(event) => record_ui::handle_bar_event(event),
+        ControllerMsg::StitchBarEvent(event) => stitch_ui::handle_bar_event(event),
+        ControllerMsg::RecordFinished(mut notice) => {
+            toast::hide_pill();
+            match notice.saved_path.clone() {
+                Some(path) => record_result::show(record_result::RecordResult {
+                    path,
+                    duration_ms: notice.duration_ms,
+                    bytes: notice.bytes,
+                    frames: notice.frames,
+                    dropped: notice.dropped,
+                    thumbnail: notice.thumbnail.take(),
+                }),
+                // 初始化或保存失败时没有可交互的成品，仍用轻提示说明原因。
+                None => toast::show_toast(notice.title, notice.subtitle, None),
+            }
+            memory::reclaim_after_transient_close();
+        }
+        ControllerMsg::UpdateStateChanged => {
+            with_controller(AppController::refresh_tray_tooltip);
+        }
+        ControllerMsg::SettingsApply => settings_ui::handle_apply_message(),
+        ControllerMsg::HistoryPin(frame) => {
+            if let Err(err) = pin::spawn_pin_window(frame) {
+                error!("failed to pin history image: {err}");
+            }
+        }
+        ControllerMsg::BgUpdateDone {
+            source_key,
+            started_at,
+            check,
+        } => {
+            let outcome = with_controller_mut(|c| {
+                c.update_in_flight = false;
+                // 请求期间切换更新源或完成了较新的手动检查时，丢弃过期结果。
+                if c.config.update_source != source_key || c.config.last_check_time > started_at {
+                    return None;
+                }
+                c.config.record_update_check(&check, true);
+                if let Err(err) = c.config.save() {
+                    warn!("failed to persist update check schedule: {err}");
+                }
+                Some((
+                    c.config.auto_check_update,
+                    c.config.skipped_version.clone(),
+                    c.config.clone(),
+                ))
+            })
+            .flatten();
+            let Some((enabled, ignored, config)) = outcome else {
+                return;
+            };
+            settings_ui::sync_update_metadata(&config);
+            let res = check.result;
+            if !enabled {
+                return;
+            }
+            if let updater::UpdateCheckResult::UpdateAvailable {
+                ref latest, source, ..
+            } = res
+            {
+                if update_schedule::should_suppress_version(&ignored, latest) {
+                    return;
+                }
+                updater::sync_cached_from_check_result(&res);
+                with_controller(AppController::refresh_tray_tooltip);
+                settings_ui::refresh_update_badge();
+                info!(latest = %latest, source = source.label(), "background update available");
+                maybe_notify_cached_update();
+            } else {
+                updater::sync_cached_from_check_result(&res);
+                with_controller(AppController::refresh_tray_tooltip);
+                settings_ui::refresh_update_badge();
+            }
+        }
+        ControllerMsg::OpenUpdateSettings => {
+            dispatch_app_event(AppEvent::OpenUpdateSettings);
+        }
+        ControllerMsg::CopyTextDone(result) => match result {
+            Ok(text) => {
+                let trimmed = text.trim();
+                if trimmed.is_empty() {
+                    toast::show_pill_error("未识别到文字".into());
+                } else if write_text_to_clipboard(trimmed).is_ok() {
+                    toast::show_pill_success("已复制识别文字".into());
+                    info!(len = trimmed.len(), "copied OCR text to clipboard");
+                } else {
+                    toast::show_pill_error("写入剪贴板失败".into());
+                }
+            }
+            Err(err) => {
+                warn!("copy OCR text failed: {err}");
+                toast::show_pill_error("识别文字失败".into());
+            }
+        },
+    }
+}
+
+/// 统一处理来自热键、托盘菜单与跨平台事件源的 [`AppEvent`]。
+fn dispatch_app_event(event: AppEvent) {
+    match event {
+        AppEvent::StartCapture => {
+            with_controller_mut(AppController::start_capture);
+        }
+        AppEvent::QuickCopyCapture => {
+            with_controller_mut(AppController::trigger_quick_copy_capture);
+        }
+        AppEvent::DelayedCapture(seconds) => {
+            with_controller_mut(|c| c.schedule_delayed_capture(seconds));
+        }
+        AppEvent::PinClipboard => {
+            if let Err(err) = crate::pin::pin_from_clipboard() {
+                error!("failed to pin clipboard: {err}");
+            }
+        }
+        AppEvent::TogglePinsVisibility => {
+            let _ = crate::pin::toggle_all_pins_visibility();
+        }
+        AppEvent::RestoreLastPin => {
+            if let Err(err) = crate::pin::restore_last_pin() {
+                error!("failed to restore closed pin: {err}");
+            }
+        }
+        AppEvent::DisableAllClickThrough => crate::pin::disable_all_click_through(),
+        AppEvent::CopyRecentColor(idx) => {
+            let color = with_controller(|c| c.config.recent_colors.get(idx).cloned()).flatten();
+            if let Some(color) = color {
+                if let Err(err) = write_text_to_clipboard(&color) {
+                    error!("failed to copy recent color: {err}");
+                }
+            }
+        }
+        AppEvent::OpenHistory => {
+            if let Err(err) = history_ui::open_history_window() {
+                error!("failed to open history window: {err}");
+            }
+        }
+        AppEvent::OpenSettings => {
+            let Some((current, active)) =
+                with_controller(|c| (c.config.clone(), c.active_hotkeys()))
+            else {
+                return;
+            };
+            if let Err(err) = settings_ui::open_settings_window(&current, active, move |next| {
+                with_controller_mut(|c| c.apply_config(next)).unwrap_or_default()
+            }) {
+                error!("failed to open settings window: {err}");
+            }
+        }
+        AppEvent::OpenUpdateSettings => {
+            let Some((current, active)) =
+                with_controller(|c| (c.config.clone(), c.active_hotkeys()))
+            else {
+                return;
+            };
+            if let Err(err) =
+                settings_ui::open_settings_about(&current, active, false, move |next| {
+                    with_controller_mut(|c| c.apply_config(next)).unwrap_or_default()
+                })
+            {
+                error!("failed to open settings for update: {err}");
+            }
+        }
+        AppEvent::IgnoreUpdate => {
+            if let Some(info) = updater::cached_available_update() {
+                let external = with_controller_mut(|c| {
+                    c.config.ignored_update_version = info.latest;
+                    c.config.skipped_version = c.config.ignored_update_version.clone();
+                    if let Err(err) = c.config.save() {
+                        warn!("failed to persist ignored update version: {err}");
+                    }
+                    updater::set_cached_available_update(None);
+                    toast::close_toast();
+                    c.refresh_tray_tooltip();
                     (
                         c.config.auto_check_update,
                         c.config.ignored_update_version.clone(),
                     )
-                };
-                if !enabled {
-                    return LRESULT(0);
-                }
-                if let updater::UpdateCheckResult::UpdateAvailable {
-                    ref latest, source, ..
-                } = res
-                {
-                    if *latest == ignored {
-                        return LRESULT(0);
-                    }
-                    updater::sync_cached_from_check_result(&res);
-                    controller.borrow().refresh_tray_tooltip();
-                    settings_ui::refresh_update_badge();
-                    info!(latest = %latest, source = source.label(), "background update available");
-                    toast::show_action_toast(
-                        format!("RustPin 有新版本 {latest}"),
-                        format!("来自 {} · 点击前往设置，右键托盘可关闭提醒", source.label()),
-                        hwnd,
-                        WM_OPEN_UPDATE_SETTINGS,
-                    );
-                } else {
-                    updater::sync_cached_from_check_result(&res);
-                    controller.borrow().refresh_tray_tooltip();
-                    settings_ui::refresh_update_badge();
+                });
+                if let Some((auto_check, ignored)) = external {
+                    settings_ui::sync_external_update_prefs(auto_check, &ignored);
                 }
             }
-            LRESULT(0)
         }
-        settings_ui::WM_UPDATE_STATE_CHANGED => {
-            controller.borrow().refresh_tray_tooltip();
-            LRESULT(0)
-        }
-        WM_OPEN_UPDATE_SETTINGS => {
-            let (current, active) = {
-                let c = controller.borrow();
-                (c.config.clone(), c.active_hotkeys())
-            };
-            let ctrl_addr = ptr as usize;
-            if let Err(err) =
-                settings_ui::open_settings_about(&current, active, false, move |next| {
-                    let c = &*(ctrl_addr as *const RefCell<AppController>);
-                    c.borrow_mut().apply_config(next)
-                })
-            {
-                error!("failed to open settings about tab: {err}");
+        AppEvent::DisableUpdateNotify => {
+            let ignored = with_controller_mut(|c| {
+                c.config.auto_check_update = false;
+                c.config.update_check_interval = "manual".into();
+                if let Err(err) = c.config.save() {
+                    warn!("failed to persist auto_check_update=false: {err}");
+                }
+                c.bg_update_timer.stop();
+                updater::set_cached_available_update(None);
+                toast::close_toast();
+                c.refresh_tray_tooltip();
+                c.config.ignored_update_version.clone()
+            });
+            if let Some(ignored) = ignored {
+                settings_ui::sync_external_update_prefs(false, &ignored);
             }
-            LRESULT(0)
         }
-        WM_TRAY_ICON => {
-            match lparam.0 as u32 {
-                WM_LBUTTONDBLCLK => controller.borrow_mut().start_capture(),
-                WM_RBUTTONUP => {
-                    let (capture_summary, active, colors, available_tag) = {
-                        let c = controller.borrow();
-                        (
-                            c.capture_summary_label(),
-                            c.active_hotkeys(),
-                            c.config.recent_colors.clone(),
-                            c.visible_available_update(),
-                        )
-                    };
-                    TrayIcon::show_context_menu(
-                        hwnd,
-                        &capture_summary,
-                        active.pin.as_deref(),
-                        active.toggle_pins.as_deref(),
-                        crate::pin::are_pins_hidden(),
-                        &colors,
-                        available_tag.as_deref(),
-                    );
-                }
-                _ => {}
-            }
-            LRESULT(0)
-        }
-        WM_COMMAND => {
-            let cmd = wparam.0 & 0xFFFF;
-            match cmd {
-                CMD_CAPTURE => controller.borrow_mut().start_capture(),
-                CMD_PIN_CLIPBOARD => {
-                    if let Err(err) = crate::pin::pin_from_clipboard() {
-                        error!("failed to pin clipboard: {err}");
-                    }
-                }
-                CMD_TOGGLE_PINS => {
-                    let _ = crate::pin::toggle_all_pins_visibility();
-                }
-                CMD_RESTORE_PIN => {
-                    if let Err(err) = crate::pin::restore_last_pin() {
-                        error!("failed to restore closed pin: {err}");
-                    }
-                }
-                CMD_UNTHRU_PINS => crate::pin::disable_all_click_through(),
-                c if (CMD_RECENT_COLOR_BASE..CMD_RECENT_COLOR_BASE + 10).contains(&c) => {
-                    let idx = c - CMD_RECENT_COLOR_BASE;
-                    if let Some(color) = controller.borrow().config.recent_colors.get(idx).cloned()
-                    {
-                        if let Err(err) = write_text_to_clipboard(&color) {
-                            error!("failed to copy recent color: {err}");
-                        }
-                    }
-                }
-                CMD_HISTORY => {
-                    if let Err(err) = history_ui::open_history_window() {
-                        error!("failed to open history window: {err}");
-                    }
-                }
-                CMD_SETTINGS => {
-                    let (current, active) = {
-                        let c = controller.borrow();
-                        (c.config.clone(), c.active_hotkeys())
-                    };
-                    let ctrl_addr = ptr as usize;
-                    if let Err(err) =
-                        settings_ui::open_settings_window(&current, active, move |next| {
-                            let c = &*(ctrl_addr as *const RefCell<AppController>);
-                            c.borrow_mut().apply_config(next)
-                        })
-                    {
-                        error!("failed to open settings window: {err}");
-                    }
-                }
-                CMD_UPDATE => {
-                    let (current, active) = {
-                        let c = controller.borrow();
-                        (c.config.clone(), c.active_hotkeys())
-                    };
-                    let ctrl_addr = ptr as usize;
-                    if let Err(err) =
-                        settings_ui::open_settings_about(&current, active, false, move |next| {
-                            let c = &*(ctrl_addr as *const RefCell<AppController>);
-                            c.borrow_mut().apply_config(next)
-                        })
-                    {
-                        error!("failed to open settings for update: {err}");
-                    }
-                }
-                CMD_IGNORE_UPDATE => {
-                    if let Some(info) = updater::cached_available_update() {
-                        let mut c = controller.borrow_mut();
-                        c.config.ignored_update_version = info.latest;
-                        if let Err(err) = c.config.save() {
-                            warn!("failed to persist ignored update version: {err}");
-                        }
-                        updater::set_cached_available_update(None);
-                        toast::close_toast();
-                        c.refresh_tray_tooltip();
-                        settings_ui::sync_external_update_prefs(
-                            c.config.auto_check_update,
-                            &c.config.ignored_update_version,
-                        );
-                    }
-                }
-                CMD_DISABLE_UPDATE_NOTIFY => {
-                    let mut c = controller.borrow_mut();
-                    c.config.auto_check_update = false;
-                    if let Err(err) = c.config.save() {
-                        warn!("failed to persist auto_check_update=false: {err}");
-                    }
-                    let _ = KillTimer(hwnd, TIMER_BG_UPDATE_CHECK);
-                    updater::set_cached_available_update(None);
-                    toast::close_toast();
-                    c.refresh_tray_tooltip();
-                    settings_ui::sync_external_update_prefs(
-                        false,
-                        &c.config.ignored_update_version,
-                    );
-                }
-                CMD_EXIT => PostQuitMessage(0),
-                _ => {}
-            }
-            LRESULT(0)
-        }
-        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+        AppEvent::Exit => settings_ui::quit_event_loop(),
     }
 }
 

@@ -6,6 +6,9 @@ use rustpin_core::{CapturedFrame, PhysicalPoint};
 
 use crate::config::AppConfig;
 
+/// 本地截图历史固定保留条数上限。
+pub const DEFAULT_HISTORY_LIMIT: usize = 20;
+
 /// 单条截图历史记录元数据。
 #[derive(Debug, Clone)]
 pub struct HistoryEntry {

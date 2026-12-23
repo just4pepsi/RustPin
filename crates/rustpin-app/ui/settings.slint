@@ -1,0 +1,557 @@
+import { Palette, TooltipHost } from "theme.slint";
+import { ActionButton, NavItem, Tag } from "components/common.slint";
+import { SystemPage } from "pages/system_page.slint";
+import { SavePage } from "pages/save_page.slint";
+import { OcrPage } from "pages/ocr_page.slint";
+import { TranslatePage } from "pages/translate_page.slint";
+import { ShortcutsPage } from "pages/shortcuts_page.slint";
+import { AboutPage } from "pages/about_page.slint";
+import { TopBanner } from "components/top_banner.slint";
+import { CountdownOverlay } from "components/countdown.slint";
+import { ToastCard } from "components/toast_card.slint";
+import { HistoryWindow, HistoryItem } from "history_window.slint";
+import { TranslateWindow, TranslateWordBox, TranslateOverlayBox } from "translate_window.slint";
+import { RecordResultWindow } from "record_result_window.slint";
+import { PinWindow } from "pin_window.slint";
+import { PinMenuWindow } from "pin_menu.slint";
+import { RecordBarWindow, RecordPopupWindow } from "components/record_bar.slint";
+import { StitchBarWindow, StitchPreviewWindow } from "components/stitch_bar.slint";
+import { ImageEditorWindow } from "image_editor_window.slint";
+import { OverlayWindow } from "overlay_window.slint";
+import { HollowEdgeWindow } from "components/hollow_edge.slint";
+import { HudOverlayWindow } from "components/hud_overlay.slint";
+
+export {
+    TopBanner,
+    CountdownOverlay,
+    ToastCard,
+    HistoryWindow,
+    HistoryItem,
+    TranslateWindow,
+    TranslateWordBox,
+    TranslateOverlayBox,
+    RecordResultWindow,
+    PinWindow,
+    PinMenuWindow,
+    RecordBarWindow,
+    RecordPopupWindow,
+    StitchBarWindow,
+    StitchPreviewWindow,
+    ImageEditorWindow,
+    OverlayWindow,
+    HollowEdgeWindow,
+    HudOverlayWindow,
+}
+
+// ---------------------------------------------------------------------------
+// 主窗口外壳（侧边栏 + 顶部标题栏 + 各设置分页）
+// ---------------------------------------------------------------------------
+export component SettingsWindow inherits Window {
+    title: "RustPin 配置";
+    icon: @image-url("../../../assets/icon.png");
+    default-font-family: "Microsoft YaHei UI";
+    default-font-size: 13px;
+    preferred-width: 880px;
+    preferred-height: 600px;
+    min-width: 760px;
+    min-height: 520px;
+    background: Palette.bg-window;
+
+    // 外部状态属性
+    in-out property <bool> dark-mode: false;
+    changed dark-mode => { Palette.dark = self.dark-mode; }
+
+    in-out property <int> active-tab: 0; // 0系统 1保存 2OCR 3翻译 4快捷键 5关于
+    changed active-tab => { TooltipHost.visible = false; }
+    in-out property <string> app-version: "v0.4.1";
+    in-out property <string> env-badge-text: "";
+    in-out property <bool> has-update-badge: false;
+    in-out property <string> notice-text: "";
+    in-out property <bool> notice-is-error: false;
+    in-out property <bool> reset-confirming: false;
+
+    // 系统
+    in-out property <int> theme-mode-index: 0;
+    in-out property <bool> auto-start: false;
+    in-out property <bool> notify-on-startup: true;
+    in-out property <bool> show-shortcut-guide: true;
+    in-out property <string> data-dir-display: "";
+
+    // 保存
+    in-out property <bool> auto-save: false;
+    in-out property <string> save-dir: "";
+    in-out property <string> file-prefix: "RustPin";
+    in-out property <int> save-name-format-index: 0;
+
+    // OCR
+    in-out property <bool> is-windows: true;
+    in-out property <int> ocr-engine-index: 0;
+    in-out property <bool> ocr-fallback-windows: true;
+    in-out property <string> local-ocr-exe: "";
+    in-out property <string> local-ocr-dir: "";
+    in-out property <bool> local-ocr-detecting: false;
+    in-out property <int> pp-ocr-model-size-index: 0;
+    in-out property <string> pp-ocr-models-dir: "";
+    in-out property <string> pp-ocr-status: "未下载；需包含 det.onnx、rec.onnx 和字典文件";
+    in-out property <bool> pp-ocr-ready: false;
+    in-out property <bool> pp-ocr-downloading: false;
+    in-out property <int> ai-protocol-index: 0;
+    in-out property <string> ai-endpoint: "";
+    in-out property <string> ai-model: "";
+    in-out property <string> ai-api-key: "";
+    in-out property <bool> ai-key-visible: false;
+    in-out property <string> ai-test-status: "";
+    in-out property <bool> ai-test-busy: false;
+
+    // 翻译
+    in-out property <int> trans-provider-index: 0;
+    in-out property <int> trans-target-lang-index: 0;
+    in-out property <string> trans-endpoint: "";
+    in-out property <string> trans-model: "";
+    in-out property <string> trans-api-key: "";
+    in-out property <string> trans-app-id: "";
+    in-out property <string> trans-region: "";
+    in-out property <bool> trans-key-visible: false;
+    in-out property <string> trans-test-status: "";
+    in-out property <bool> trans-test-ok: false;
+    in-out property <bool> trans-test-busy: false;
+
+    // 快捷键
+    in-out property <string> hotkey-capture: "F1";
+    in-out property <string> hotkey-quick-copy: "";
+    in-out property <string> hotkey-delayed: "";
+    in-out property <string> hotkey-pin: "F3";
+    in-out property <string> hotkey-toggle-pins: "";
+    in-out property <string> recording-target: "";
+    in-out property <string> hotkey-status-hint: "点击「录制」后直接按下组合键（Esc 取消），修改后即时生效。";
+
+    // 关于 / 更新
+    in-out property <string> update-status-text: "尚未检查更新";
+    in-out property <color> update-status-color: #64748b;
+    in-out property <bool> update-busy: false;
+    in-out property <bool> update-downloading: false;
+    in-out property <bool> update-ready-to-install: false;
+    in-out property <float> update-progress: 0.0;
+    in-out property <string> update-progress-text: "";
+    in-out property <string> update-button-label: "检查更新";
+    in-out property <int> update-interval-index: 0;
+    in-out property <int> update-source-index: 0;
+
+    // 回调
+    callback tab-changed(int);
+    callback config-bool-changed(string, bool);
+    callback config-index-changed(string, int);
+    callback config-string-changed(string, string);
+    callback browse-data-dir();
+    callback export-config();
+    callback import-config();
+    callback open-logs-dir();
+    callback copy-env-info();
+    callback open-save-dir();
+    callback browse-save-dir();
+    callback detect-local-ocr();
+    callback browse-ocr-path(string);
+    callback open-ocr-dir();
+    callback download-pp-ocr();
+    callback open-pp-ocr-models-dir();
+    callback test-ai-ocr();
+    callback test-translation();
+    callback reset-defaults-clicked();
+    callback check-update-clicked();
+    callback open-external-link(string);
+    callback start-hotkey-record(string);
+    callback cancel-hotkey-record();
+    callback clear-hotkey(string);
+    callback hotkey-key-captured(string, bool, bool, bool);
+    callback hotkey-preset-clicked(string);
+
+    // ===================================================================
+    // 左侧边栏（固定 196px，扁平无突出 Logo + 居中菜单 Tag + 底部居中版本 Tag）
+    // ===================================================================
+    Rectangle {
+        x: 0px;
+        y: 0px;
+        width: 196px;
+        height: root.height;
+        background: Palette.bg-sidebar;
+
+        VerticalLayout {
+            width: parent.width;
+            height: parent.height;
+            padding-left: 14px;
+            padding-right: 14px;
+            padding-top: 18px;
+            padding-bottom: 14px;
+            spacing: 4px;
+
+            // 扁平左上角 Brand 标识
+            HorizontalLayout {
+                padding-left: 6px;
+                padding-bottom: 14px;
+                spacing: 10px;
+                alignment: start;
+
+                Image {
+                    width: 30px;
+                    height: 30px;
+                    source: @image-url("../../../assets/icon.png");
+                    image-fit: contain;
+                }
+
+                VerticalLayout {
+                    alignment: center;
+                    spacing: 1px;
+
+                    Text {
+                        text: "RustPin";
+                        font-size: 15px;
+                        font-weight: 700;
+                        color: Palette.text-primary;
+                    }
+
+                    Text {
+                        text: "配置中心";
+                        font-size: 12px;
+                        color: Palette.text-muted;
+                    }
+                }
+            }
+
+            // 导航菜单 Tag（居中显示，统一使用 assets/icons/ 下 Lucide 官方 SVG 图标）
+            NavItem {
+                label: "系统";
+                icon-src: @image-url("../../../assets/icons/sliders-horizontal.svg");
+                active: active-tab == 0;
+                clicked => { active-tab = 0; tab-changed(0); }
+            }
+
+            NavItem {
+                label: "保存";
+                icon-src: @image-url("../../../assets/icons/download.svg");
+                active: active-tab == 1;
+                clicked => { active-tab = 1; tab-changed(1); }
+            }
+
+            NavItem {
+                label: "文字识别";
+                icon-src: @image-url("../../../assets/icons/scan-text.svg");
+                active: active-tab == 2;
+                clicked => { active-tab = 2; tab-changed(2); }
+            }
+
+            NavItem {
+                label: "翻译";
+                icon-src: @image-url("../../../assets/icons/languages.svg");
+                active: active-tab == 3;
+                clicked => { active-tab = 3; tab-changed(3); }
+            }
+
+            NavItem {
+                label: "快捷键";
+                icon-src: @image-url("../../../assets/icons/keyboard.svg");
+                active: active-tab == 4;
+                clicked => { active-tab = 4; tab-changed(4); }
+            }
+
+            NavItem {
+                label: "关于";
+                icon-src: @image-url("../../../assets/icons/info.svg");
+                active: active-tab == 5;
+                show-badge: has-update-badge;
+                clicked => { active-tab = 5; tab-changed(5); }
+            }
+
+            Rectangle {
+                vertical-stretch: 1;
+            }
+
+            // 恢复默认按钮
+            ActionButton {
+                text: reset-confirming ? "再次点击确认重置" : "恢复所有默认设置";
+                has-icon: !reset-confirming;
+                icon-src: @image-url("../../../assets/icons/rotate-ccw.svg");
+                danger: reset-confirming;
+                min-w: 168px;
+                btn-h: 32px;
+                clicked => { reset-defaults-clicked(); }
+            }
+
+            Rectangle {
+                height: 6px;
+            }
+
+            // 底部居中版本 Tag
+            HorizontalLayout {
+                alignment: center;
+
+                Tag {
+                    text: root.app-version;
+                    bg: Palette.bg-tag;
+                    fg: Palette.text-muted;
+                    font-px: 11px;
+                    pad-x: 12px;
+                }
+            }
+        }
+
+        // 右侧分隔细线
+        Rectangle {
+            x: parent.width - 1px;
+            y: 0px;
+            width: 1px;
+            height: parent.height;
+            background: Palette.border;
+        }
+    }
+
+    // ===================================================================
+    // 右侧内容卡片区（显式宽度/高度，杜绝 Slint Flex/ScrollView 坍缩）
+    // ===================================================================
+    Rectangle {
+        x: 196px + 16px;
+        y: 16px;
+        width: root.width - 196px - 32px;
+        height: root.height - 32px;
+        background: Palette.bg-card;
+        border-radius: 16px;
+        border-width: 1px;
+        border-color: Palette.border;
+
+        // 关于页右上角装饰底纹：无圆角 clip、无 cache-rendering-hint、无渐变遮罩，
+        // 四边羽化已预烘焙至图片中，确保 femtovg 仅绘制单个纹理矩形（缩放零离屏 FBO 开销）。
+        if active-tab == 5 && !Palette.dark: Image {
+            x: parent.width - self.width - 10px;
+            y: 10px;
+            width: 320px;
+            height: 262px;
+            source: @image-url("../../../assets/about-hero-bg.jpg");
+            image-fit: fill;
+        }
+        // 深色模式使用无裁剪轻量半透明光晕（避免亮色 JPG 底框与离屏 FBO）
+        if active-tab == 5 && Palette.dark: Rectangle {
+            x: parent.width - 220px;
+            y: 18px;
+            width: 190px;
+            height: 190px;
+            border-radius: 95px;
+            background: Palette.accent.with-alpha(0.08);
+        }
+
+        // 顶部页面标题 + 蓝色短指示条
+        Rectangle {
+            x: 24px;
+            y: 20px;
+            width: parent.width - 48px;
+            height: 38px;
+
+            Text {
+                x: 0px;
+                y: 0px;
+                text: active-tab == 0 ? "系统"
+                    : active-tab == 1 ? "保存"
+                    : active-tab == 2 ? "文字识别"
+                    : active-tab == 3 ? "翻译"
+                    : active-tab == 4 ? "快捷键"
+                    : "关于";
+                font-size: 20px;
+                font-weight: 700;
+                color: Palette.text-primary;
+            }
+
+            if notice-text != "": Tag {
+                x: parent.width - self.width;
+                y: 4px;
+                text: root.notice-text;
+                bg: notice-is-error ? Palette.danger.with-alpha(0.14) : Palette.bg-tag-blue;
+                fg: notice-is-error ? Palette.danger : Palette.text-accent;
+                font-px: 12px;
+            }
+
+            Rectangle {
+                x: 0px;
+                y: 33px;
+                width: 28px;
+                height: 3px;
+                border-radius: 2px;
+                background: Palette.accent.with-alpha(0.65);
+            }
+        }
+
+        // 内容区（绝对边界保证宽屏铺满）
+        Rectangle {
+            x: 24px;
+            y: 72px;
+            width: parent.width - 48px;
+            height: parent.height - 90px;
+
+            if active-tab == 0: SystemPage {
+                width: parent.width;
+                height: parent.height;
+                theme-mode-index <=> root.theme-mode-index;
+                auto-start <=> root.auto-start;
+                notify-on-startup <=> root.notify-on-startup;
+                show-shortcut-guide <=> root.show-shortcut-guide;
+                config-bool-changed(k, v) => { root.config-bool-changed(k, v); }
+                config-index-changed(k, idx) => { root.config-index-changed(k, idx); }
+            }
+
+            if active-tab == 1: SavePage {
+                width: parent.width;
+                height: parent.height;
+                auto-save <=> root.auto-save;
+                save-dir <=> root.save-dir;
+                file-prefix <=> root.file-prefix;
+                save-name-format-index <=> root.save-name-format-index;
+                config-bool-changed(k, v) => { root.config-bool-changed(k, v); }
+                config-index-changed(k, idx) => { root.config-index-changed(k, idx); }
+                config-string-changed(k, s) => { root.config-string-changed(k, s); }
+                browse-save-dir => { root.browse-save-dir(); }
+                open-save-dir => { root.open-save-dir(); }
+            }
+
+            if active-tab == 2: OcrPage {
+                width: parent.width;
+                height: parent.height;
+                is-windows: root.is-windows;
+                ocr-engine-index <=> root.ocr-engine-index;
+                ocr-fallback-windows <=> root.ocr-fallback-windows;
+                local-ocr-exe <=> root.local-ocr-exe;
+                local-ocr-dir <=> root.local-ocr-dir;
+                local-ocr-detecting <=> root.local-ocr-detecting;
+                pp-ocr-model-size-index <=> root.pp-ocr-model-size-index;
+                pp-ocr-models-dir <=> root.pp-ocr-models-dir;
+                pp-ocr-status <=> root.pp-ocr-status;
+                pp-ocr-ready <=> root.pp-ocr-ready;
+                pp-ocr-downloading <=> root.pp-ocr-downloading;
+                ai-protocol-index <=> root.ai-protocol-index;
+                ai-endpoint <=> root.ai-endpoint;
+                ai-model <=> root.ai-model;
+                ai-api-key <=> root.ai-api-key;
+                ai-key-visible <=> root.ai-key-visible;
+                ai-test-status <=> root.ai-test-status;
+                ai-test-busy <=> root.ai-test-busy;
+                config-bool-changed(k, v) => { root.config-bool-changed(k, v); }
+                config-index-changed(k, idx) => { root.config-index-changed(k, idx); }
+                config-string-changed(k, s) => { root.config-string-changed(k, s); }
+                detect-local-ocr => { root.detect-local-ocr(); }
+                browse-ocr-path(kind) => { root.browse-ocr-path(kind); }
+                open-ocr-dir => { root.open-ocr-dir(); }
+                download-pp-ocr => { root.download-pp-ocr(); }
+                open-pp-ocr-models-dir => { root.open-pp-ocr-models-dir(); }
+                test-ai-ocr => { root.test-ai-ocr(); }
+            }
+
+            if active-tab == 3: TranslatePage {
+                width: parent.width;
+                height: parent.height;
+                trans-provider-index <=> root.trans-provider-index;
+                trans-target-lang-index <=> root.trans-target-lang-index;
+                trans-endpoint <=> root.trans-endpoint;
+                trans-model <=> root.trans-model;
+                trans-api-key <=> root.trans-api-key;
+                trans-app-id <=> root.trans-app-id;
+                trans-region <=> root.trans-region;
+                trans-key-visible <=> root.trans-key-visible;
+                trans-test-status <=> root.trans-test-status;
+                trans-test-ok <=> root.trans-test-ok;
+                trans-test-busy <=> root.trans-test-busy;
+                config-index-changed(k, idx) => { root.config-index-changed(k, idx); }
+                config-string-changed(k, s) => { root.config-string-changed(k, s); }
+                test-translation => { root.test-translation(); }
+            }
+
+            if active-tab == 4: ShortcutsPage {
+                width: parent.width;
+                height: parent.height;
+                hotkey-capture <=> root.hotkey-capture;
+                hotkey-quick-copy <=> root.hotkey-quick-copy;
+                hotkey-delayed <=> root.hotkey-delayed;
+                hotkey-pin <=> root.hotkey-pin;
+                hotkey-toggle-pins <=> root.hotkey-toggle-pins;
+                recording-target <=> root.recording-target;
+                hotkey-status-hint <=> root.hotkey-status-hint;
+                start-hotkey-record(t) => { root.start-hotkey-record(t); }
+                cancel-hotkey-record => { root.cancel-hotkey-record(); }
+                clear-hotkey(t) => { root.clear-hotkey(t); }
+                hotkey-key-captured(k, c, a, s) => { root.hotkey-key-captured(k, c, a, s); }
+                hotkey-preset-clicked(p) => { root.hotkey-preset-clicked(p); }
+            }
+
+            if active-tab == 5: AboutPage {
+                width: parent.width;
+                height: parent.height;
+                app-version <=> root.app-version;
+                env-badge-text <=> root.env-badge-text;
+                data-dir-display <=> root.data-dir-display;
+                update-status-text <=> root.update-status-text;
+                update-status-color <=> root.update-status-color;
+                update-busy <=> root.update-busy;
+                update-downloading <=> root.update-downloading;
+                update-progress <=> root.update-progress;
+                update-progress-text <=> root.update-progress-text;
+                update-button-label <=> root.update-button-label;
+                update-interval-index <=> root.update-interval-index;
+                update-source-index <=> root.update-source-index;
+                config-index-changed(k, idx) => { root.config-index-changed(k, idx); }
+                copy-env-info => { root.copy-env-info(); }
+                check-update-clicked => { root.check-update-clicked(); }
+                open-external-link(kind) => { root.open-external-link(kind); }
+                import-config => { root.import-config(); }
+                export-config => { root.export-config(); }
+                browse-data-dir => { root.browse-data-dir(); }
+                open-logs-dir => { root.open-logs-dir(); }
+            }
+        }
+    }
+
+    // 顶层无交互悬浮提示浮层（不抢占鼠标悬停焦点，绝不闪烁、不被任何控件遮挡）
+    if TooltipHost.visible && TooltipHost.text != "": Rectangle {
+        property <length> box-w: tip-lbl.preferred-width + 18px;
+        property <length> box-h: tip-lbl.preferred-height + 12px;
+        property <bool> below:
+            TooltipHost.anchor-y - self.box-h - 6px < 12px;
+        property <length> tip-x:
+            max(12px, min(root.width - self.box-w - 12px, TooltipHost.anchor-x - 8px));
+        property <length> tip-y:
+            self.below
+            ? TooltipHost.anchor-y + 22px
+            : TooltipHost.anchor-y - self.box-h - 6px;
+        property <length> arrow-x:
+            max(10px, min(self.box-w - 10px,
+                TooltipHost.anchor-x - self.tip-x)) - 5px;
+        x: self.tip-x;
+        y: self.tip-y;
+        width: self.box-w;
+        height: self.box-h;
+        border-radius: 6px;
+        background: Palette.bg-tooltip;
+
+        tip-lbl := Text {
+            x: 9px;
+            y: 6px;
+            max-width: 280px;
+            text: TooltipHost.text;
+            font-size: 12px;
+            color: #ffffff;
+            wrap: word-wrap;
+        }
+
+        if !self.below: Path {
+            x: parent.arrow-x;
+            y: parent.box-h - 1px;
+            width: 10px;
+            height: 6px;
+            commands: "M 0 0 L 10 0 L 5 6 Z";
+            fill: Palette.bg-tooltip;
+        }
+
+        if self.below: Path {
+            x: parent.arrow-x;
+            y: -5px;
+            width: 10px;
+            height: 6px;
+            commands: "M 0 6 L 10 6 L 5 0 Z";
+            fill: Palette.bg-tooltip;
+        }
+    }
+}

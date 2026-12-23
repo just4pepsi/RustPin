@@ -1,0 +1,84 @@
+import { ScrollView } from "std-widgets.slint";
+import {
+    SectionCard,
+    SettingRow,
+    ToggleSwitch,
+} from "../components/common.slint";
+import {
+    FlatComboBox,
+    FlatLineEdit,
+    PathPickerField,
+    PathSettingRow,
+} from "../components/inputs.slint";
+
+// Tab 1: 保存
+export component SavePage inherits ScrollView {
+    in-out property <bool> auto-save: false;
+    in-out property <string> save-dir: "";
+    in-out property <string> file-prefix: "RustPin";
+    in-out property <int> save-name-format-index: 0;
+
+    callback config-bool-changed(string, bool);
+    callback config-index-changed(string, int);
+    callback config-string-changed(string, string);
+    callback browse-save-dir();
+    callback open-save-dir();
+
+    VerticalLayout {
+        width: root.width - 14px;
+        alignment: start;
+        spacing: 12px;
+        padding-bottom: 12px;
+
+        SectionCard {
+            title: "文件保存";
+
+            SettingRow {
+                title: "截图完成自动保存";
+                title-tooltip: "确认截图时同时写入本地保存目录";
+
+                ToggleSwitch {
+                    checked <=> root.auto-save;
+                    toggled(v) => { root.config-bool-changed("auto_save", v); }
+                }
+            }
+
+            PathSettingRow {
+                title: "默认保存目录";
+
+                PathPickerField {
+                    text <=> root.save-dir;
+                    placeholder-text: "选择截图默认保存目录";
+                    is-folder: true;
+                    show-open-btn: true;
+                    browse-tooltip: "选择默认保存目录";
+                    edited(s) => { root.config-string-changed("save_dir", s); }
+                    browse-clicked => { root.browse-save-dir(); }
+                    open-clicked => { root.open-save-dir(); }
+                }
+            }
+
+            SettingRow {
+                title: "文件名前缀";
+
+                FlatLineEdit {
+                    width: 240px;
+                    text <=> root.file-prefix;
+                    edited(s) => { root.config-string-changed("file_prefix", s); }
+                }
+            }
+
+            SettingRow {
+                title: "文件名时间戳格式";
+                divider: false;
+
+                FlatComboBox {
+                    width: 240px;
+                    model: ["日期时间（2026-12-12_01-32-00）", "Unix 时间戳（1733900000）"];
+                    current-index <=> root.save-name-format-index;
+                    selected => { root.config-index-changed("save_name_format", root.save-name-format-index); }
+                }
+            }
+        }
+    }
+}

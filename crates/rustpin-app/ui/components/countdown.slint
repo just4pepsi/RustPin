@@ -1,0 +1,37 @@
+import { Palette } from "../theme.slint";
+
+// ---------------------------------------------------------------------------
+// 录屏开始前屏幕中央倒计时浮窗（点击穿透、置顶、无边框）
+// ---------------------------------------------------------------------------
+export component CountdownOverlay inherits Window {
+    title: "RustPin.Countdown";
+    default-font-family: "Microsoft YaHei UI";
+    no-frame: true;
+    always-on-top: true;
+    background: transparent;
+    width: 112px;
+    height: 112px;
+
+    in-out property <bool> dark-mode: false;
+    changed dark-mode => { Palette.dark = self.dark-mode; }
+
+    in-out property <string> label: "3";
+
+    Rectangle {
+        width: parent.width;
+        height: parent.height;
+        border-radius: 18px;
+        background: Palette.dark ? #181a20e8 : #181a20e8;
+        border-width: 1px;
+        border-color: #ffffff26;
+
+        Text {
+            text: root.label;
+            font-size: 54px;
+            font-weight: 700;
+            color: Palette.accent;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+}

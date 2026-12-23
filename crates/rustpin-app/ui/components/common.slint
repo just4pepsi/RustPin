@@ -1,0 +1,410 @@
+import { Palette, TooltipHost } from "../theme.slint";
+
+// ---------------------------------------------------------------------------
+// 通用原子组件：Tag / ActionButton / PlainTextButton / ToggleSwitch / SectionCard / SettingRow / NavItem
+// ---------------------------------------------------------------------------
+export component Tag inherits Rectangle {
+    in property <string> text;
+    in property <color> bg: Palette.bg-tag;
+    in property <color> fg: Palette.text-secondary;
+    in property <length> font-px: 11px;
+    in property <length> pad-x: 10px;
+    in property <length> pad-y: 3px;
+    in property <bool> interactive: false;
+    in property <string> tooltip-text: "";
+    callback clicked();
+
+    background: bg;
+    border-radius: self.height / 2;
+    border-width: interactive && ta.has-hover ? 1px : 0px;
+    border-color: Palette.accent.with-alpha(0.4);
+    height: 22px;
+    width: round((label.preferred-width + pad-x * 2) / 1px) * 1px;
+
+    label := Text {
+        text: root.text;
+        color: root.fg;
+        font-size: root.font-px;
+        font-weight: 400;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+
+    ta := TouchArea {
+        enabled: root.interactive;
+        mouse-cursor: root.interactive ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+
+    if root.interactive && ta.has-hover && root.tooltip-text != "": Rectangle {
+        x: root.width + 8px;
+        y: (root.height - self.height) / 2;
+        width: tip-lbl.preferred-width + 16px;
+        height: 24px;
+        border-radius: 5px;
+        background: Palette.bg-tooltip;
+        z: 50;
+
+        tip-lbl := Text {
+            text: root.tooltip-text;
+            font-size: 12px;
+            color: #ffffff;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+}
+
+export component ActionButton inherits Rectangle {
+    in property <string> text;
+    in property <image> icon-src;
+    in property <bool> has-icon: false;
+    in property <bool> loading: false;
+    in property <bool> primary: false;
+    in property <bool> danger: false;
+    in property <bool> enabled-btn: true;
+    in property <length> min-w: 76px;
+    in property <length> btn-h: 32px;
+    callback clicked();
+
+    property <bool> is-enabled: root.enabled-btn && !root.loading;
+    property <bool> show-icon: root.has-icon || root.loading;
+
+    height: btn-h;
+    width: max(min-w, round((lbl.preferred-width + (root.show-icon ? 46px : 28px)) / 1px) * 1px);
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+    border-radius: 7px;
+    border-width: primary ? 0px : 1px;
+    border-color: danger
+        ? (ta.has-hover && root.is-enabled ? Palette.danger : Palette.danger.with-alpha(0.45))
+        : (ta.has-hover && root.is-enabled ? Palette.accent.with-alpha(0.55) : Palette.border-control);
+    background: !root.is-enabled
+        ? (primary ? Palette.accent.with-alpha(0.7) : Palette.bg-tag)
+        : primary
+        ? (ta.has-hover ? Palette.accent-hover : Palette.accent)
+        : danger
+        ? (ta.has-hover ? Palette.danger.with-alpha(0.14) : Palette.bg-btn)
+        : (ta.has-hover ? Palette.bg-btn-hover : Palette.bg-btn);
+
+    HorizontalLayout {
+        alignment: center;
+        spacing: 6px;
+
+        if root.show-icon: Image {
+            width: 14px;
+            height: 14px;
+            y: (parent.height - self.height) / 2;
+            source: root.loading
+                ? @image-url("../../../../assets/icons/refresh-cw.svg")
+                : root.icon-src;
+            transform-rotation: root.loading ? mod(animation-tick(), 1s) / 1s * 360deg : 0deg;
+            colorize: !root.is-enabled
+                ? (primary ? #ffffff : Palette.text-muted)
+                : primary
+                ? #ffffff
+                : danger
+                ? Palette.danger
+                : Palette.text-primary;
+            image-fit: contain;
+        }
+
+        lbl := Text {
+            text: root.text;
+            font-size: 13px;
+            font-weight: 400;
+            color: !root.is-enabled
+                ? (primary ? #ffffff : Palette.text-muted)
+                : primary
+                ? #ffffff
+                : danger
+                ? Palette.danger
+                : Palette.text-primary;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+
+    ta := TouchArea {
+        enabled: root.is-enabled;
+        mouse-cursor: root.is-enabled ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+}
+
+// Element Plus el-button text plain 风格：默认无框无底，悬浮浅蓝胶囊底
+export component PlainTextButton inherits Rectangle {
+    in property <string> text;
+    in property <image> icon-src;
+    in property <bool> has-icon: false;
+    in property <string> tooltip-text: "";
+    in property <color> text-color: Palette.text-secondary;
+    in property <color> hover-color: Palette.text-accent;
+    callback clicked();
+
+    height: 24px;
+    width: round((lbl.preferred-width + (has-icon ? 30px : 14px)) / 1px) * 1px;
+    border-radius: 5px;
+    background: ta.has-hover ? Palette.bg-plain-hover : transparent;
+
+    HorizontalLayout {
+        alignment: center;
+        spacing: 4px;
+
+        lbl := Text {
+            text: root.text;
+            font-size: 12px;
+            color: ta.has-hover ? root.hover-color : root.text-color;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+
+        if has-icon: Image {
+            width: 13px;
+            height: 13px;
+            y: (parent.height - self.height) / 2;
+            source: root.icon-src;
+            colorize: ta.has-hover ? root.hover-color : root.text-color;
+            image-fit: contain;
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    // 即时悬浮提示气泡
+    if ta.has-hover && root.tooltip-text != "": Rectangle {
+        x: (root.width - tip-lbl.preferred-width - 16px) / 2;
+        y: -30px;
+        width: tip-lbl.preferred-width + 16px;
+        height: 24px;
+        border-radius: 5px;
+        background: Palette.bg-tooltip;
+        z: 50;
+
+        tip-lbl := Text {
+            text: root.tooltip-text;
+            font-size: 12px;
+            color: #ffffff;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+}
+
+export component ToggleSwitch inherits Rectangle {
+    in-out property <bool> checked: false;
+    callback toggled(bool);
+
+    width: 40px;
+    height: 22px;
+    border-radius: 11px;
+    background: checked ? Palette.accent : (Palette.dark ? #3a4454 : #cbd5e1);
+
+    Rectangle {
+        x: checked ? parent.width - self.width - 3px : 3px;
+        y: 3px;
+        width: 16px;
+        height: 16px;
+        border-radius: 8px;
+        background: #ffffff;
+    }
+
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.checked = !root.checked;
+            root.toggled(root.checked);
+        }
+    }
+}
+
+export component SectionCard inherits Rectangle {
+    in property <string> title: "";
+    background: Palette.bg-card;
+    border-radius: 12px;
+    border-width: 1px;
+    border-color: Palette.border;
+
+    VerticalLayout {
+        padding-left: 18px;
+        padding-right: 18px;
+        padding-top: title != "" ? 14px : 6px;
+        padding-bottom: 10px;
+        spacing: 2px;
+
+        if title != "": Text {
+            text: root.title;
+            font-size: 14px;
+            font-weight: 700;
+            color: Palette.text-primary;
+        }
+        if title != "": Rectangle {
+            height: 4px;
+        }
+
+        @children
+    }
+}
+
+export component SettingRow inherits VerticalLayout {
+    in property <string> title;
+    in property <string> title-tooltip: "";
+    in property <string> description: "";
+    in property <color> description-color: Palette.text-muted;
+    in property <bool> description-dot: false;
+    in property <color> description-dot-color: Palette.success;
+    in property <bool> divider: true;
+
+    spacing: 0px;
+    padding: 0px;
+
+    HorizontalLayout {
+        min-height: description != "" ? 54px : 44px;
+        padding-top: 8px;
+        padding-bottom: 8px;
+        spacing: 12px;
+
+        VerticalLayout {
+            alignment: center;
+            spacing: 2px;
+            horizontal-stretch: 1;
+
+            HorizontalLayout {
+                alignment: start;
+                spacing: 5px;
+
+                Text {
+                    text: root.title;
+                    font-size: 13px;
+                    font-weight: 400;
+                    color: Palette.text-primary;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+
+                if root.title-tooltip != "": Rectangle {
+                    width: 16px;
+                    height: 16px;
+                    y: (parent.height - self.height) / 2;
+
+                    Image {
+                        x: 1px;
+                        y: 1px;
+                        width: 14px;
+                        height: 14px;
+                        source: @image-url("../../../../assets/icons/info.svg");
+                        colorize: info-ta.has-hover ? Palette.text-accent : Palette.text-muted;
+                        image-fit: contain;
+                    }
+
+                    info-ta := TouchArea {
+                        mouse-cursor: default;
+                        changed has-hover => {
+                            if self.has-hover {
+                                TooltipHost.text = root.title-tooltip;
+                                TooltipHost.anchor-x =
+                                    parent.absolute-position.x + parent.width / 2;
+                                TooltipHost.anchor-y = parent.absolute-position.y;
+                                TooltipHost.visible = true;
+                            } else if TooltipHost.text == root.title-tooltip {
+                                TooltipHost.visible = false;
+                            }
+                        }
+                    }
+                }
+            }
+
+            if description != "": HorizontalLayout {
+                alignment: start;
+                spacing: 6px;
+
+                if root.description-dot: Rectangle {
+                    width: 7px;
+                    height: 7px;
+                    y: (parent.height - self.height) / 2;
+                    border-radius: 4px;
+                    background: root.description-dot-color;
+                }
+
+                Text {
+                    text: root.description;
+                    font-size: 12px;
+                    color: root.description-color;
+                    wrap: word-wrap;
+                }
+            }
+        }
+
+        HorizontalLayout {
+            alignment: end;
+            spacing: 8px;
+            @children
+        }
+    }
+
+    if divider: Rectangle {
+        height: 1px;
+        background: Palette.border.with-alpha(0.65);
+    }
+}
+
+export component NavItem inherits Rectangle {
+    in property <string> label;
+    in property <image> icon-src;
+    in property <bool> active: false;
+    in property <bool> show-badge: false;
+    callback clicked();
+
+    height: 36px;
+    border-radius: 10px;
+    background: active
+        ? Palette.bg-nav-active
+        : (ta.has-hover ? Palette.bg-nav-hover : transparent);
+    border-width: active ? 1px : 0px;
+    border-color: active ? Palette.accent.with-alpha(0.28) : transparent;
+
+    HorizontalLayout {
+        alignment: start;
+        padding-left: 16px;
+        padding-right: 12px;
+        spacing: 10px;
+
+        Image {
+            width: 16px;
+            height: 16px;
+            y: (parent.height - self.height) / 2;
+            source: root.icon-src;
+            colorize: active ? Palette.text-accent : Palette.text-secondary;
+            image-fit: contain;
+        }
+
+        Text {
+            text: root.label;
+            font-size: 13px;
+            font-weight: active ? 700 : 400;
+            color: active ? Palette.text-accent : Palette.text-primary;
+            horizontal-alignment: left;
+            vertical-alignment: center;
+        }
+
+        Rectangle {
+            horizontal-stretch: 1;
+        }
+
+        if show-badge: Rectangle {
+            width: 7px;
+            height: 7px;
+            y: (parent.height - self.height) / 2;
+            border-radius: 4px;
+            background: Palette.danger;
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}

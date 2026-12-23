@@ -1,0 +1,118 @@
+// ---------------------------------------------------------------------------
+// 桌面悬浮贴图窗口（无边框、逐像素透明外发光、置顶、缩放、透明度、右键菜单）
+// ---------------------------------------------------------------------------
+export component PinWindow inherits Window {
+    title: root.win-title;
+    no-frame: true;
+    always-on-top: root.topmost;
+    background: transparent;
+
+    in-out property <string> win-title: "RustPin.Pin";
+    in-out property <bool> topmost: true;
+    in-out property <image> card-image;
+    in-out property <float> card-opacity: 1.0;
+    in-out property <length> card-x: 12px;
+    in-out property <length> card-y: 12px;
+    in-out property <length> card-w: 64px;
+    in-out property <length> card-h: 64px;
+
+    callback hover-changed(bool);
+    callback drag-started();
+    callback drag-moved(float, float);
+    callback double-clicked();
+    callback right-clicked(float, float);
+    callback wheel-zoom(float);
+    callback shortcut-pressed(string, bool, bool);
+    callback modifier-ctrl-changed(bool);
+
+    property <bool> dragging: false;
+    property <length> press-x: 0px;
+    property <length> press-y: 0px;
+
+    focus-scope := FocusScope {
+        width: root.width;
+        height: root.height;
+        key-pressed(event) => {
+            if event.text == Key.Control {
+                root.modifier-ctrl-changed(true);
+            }
+            if event.text == Key.Escape {
+                root.shortcut-pressed("Escape", false, false);
+                return accept;
+            }
+            root.shortcut-pressed(
+                event.text,
+                event.modifiers.control || event.modifiers.meta,
+                event.modifiers.shift
+            );
+            accept
+        }
+        key-released(event) => {
+            if event.text == Key.Control {
+                root.modifier-ctrl-changed(false);
+            }
+            accept
+        }
+
+        Image {
+            x: 0px;
+            y: 0px;
+            width: root.width;
+            height: root.height;
+            source: root.card-image;
+            opacity: root.card-opacity;
+            image-fit: fill;
+        }
+
+        // 仅在贴图卡片本体内响应悬停、拖拽、滚轮缩放与右键菜单（跳过外围投影区）
+        TouchArea {
+            x: root.card-x;
+            y: root.card-y;
+            width: max(8px, root.card-w);
+            height: max(8px, root.card-h);
+            mouse-cursor: move;
+
+            changed has-hover => {
+                root.hover-changed(self.has-hover);
+            }
+
+            pointer-event(event) => {
+                if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                    focus-scope.focus();
+                    root.dragging = true;
+                    root.press-x = self.mouse-x;
+                    root.press-y = self.mouse-y;
+                    root.drag-started();
+                } else if event.kind == PointerEventKind.up && event.button == PointerEventButton.left {
+                    root.dragging = false;
+                } else if event.kind == PointerEventKind.cancel {
+                    root.dragging = false;
+                } else if event.kind == PointerEventKind.up && event.button == PointerEventButton.right {
+                    focus-scope.focus();
+                    root.right-clicked(
+                        (root.card-x + self.mouse-x) / 1px,
+                        (root.card-y + self.mouse-y) / 1px
+                    );
+                }
+            }
+
+            moved => {
+                if root.dragging {
+                    root.drag-moved(
+                        (self.mouse-x - root.press-x) / 1px,
+                        (self.mouse-y - root.press-y) / 1px
+                    );
+                }
+            }
+
+            double-clicked => {
+                root.double-clicked();
+            }
+
+            scroll-event(event) => {
+                root.wheel-zoom(event.delta-y / 1px);
+                accept
+            }
+        }
+    }
+}

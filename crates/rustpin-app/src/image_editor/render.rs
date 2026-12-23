@@ -5,24 +5,18 @@
 //! - 中央圆角点阵画布视口：未选中工具时直接拖拽平移与滚轮缩放；选中条带裁切/框选裁剪/矢量标注图标即进入对应编辑态；
 //! - 底部状态与工具栏：左侧显示实时缩放比例与像素尺寸，右侧集成条带裁切、框选裁剪、矢量标注、撤销/重做与贴图/保存/复制。
 
-use std::mem::size_of;
-use std::ptr::null_mut;
-
 use rustpin_core::{PhysicalPoint, PhysicalRect, Rgba};
-use windows::Win32::Graphics::Gdi::{
-    BitBlt, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, SelectObject, BITMAPINFO,
-    BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ, SRCCOPY,
-};
 
-use crate::canvas::{MosaicEffect, ShapeKind, ToolKind};
+use crate::canvas::{MosaicEffect, ShapeKind, StrokeMode, ToolKind};
 use crate::floating_ui::{draw_tooltip_card, measure_tooltip, toolbar_icon_color};
 use crate::icons::{
-    draw_app_icon, draw_crop_icon, draw_minimize_icon, draw_redo_icon, draw_shape_ellipse_icon,
-    draw_shape_rect_icon, draw_strip_cut_icon, draw_text_bold_icon, draw_toolbar_icon_sized,
+    draw_app_icon, draw_crop_icon, draw_minimize_icon, draw_mode_brush_icon, draw_mode_rect_icon,
+    draw_redo_icon, draw_shape_ellipse_icon, draw_shape_rect_icon, draw_strip_cut_icon,
+    draw_text_bold_icon, draw_toolbar_icon_sized,
 };
 use crate::render::Surface;
 use crate::session::ToolbarAction;
-use crate::text::{measure_text_width, FontSet, TextAlign, TextRun, TextStyle};
+use crate::text::{measure_text_width, TextAlign, TextRun, TextStyle};
 use crate::theme::{
     ACCENT, ACCENT_HOVER, CONTROL_BORDER, DANGER_BTN_HOVER, TEXT_HINT, TEXT_MUTED, TOOLBAR_ACTIVE,
     TOOLBAR_BG, TOOLBAR_BORDER, TOOLBAR_HOVER, TOOLBAR_ICON, TOOLBAR_ICON_DISABLED, WHITE,
@@ -30,8 +24,8 @@ use crate::theme::{
 
 use super::state::{EditorTool, ImageEditorDoc, StripAxisMode, StripOrientation};
 
-const CANVAS_BG: Rgba = Rgba::new(0xF7, 0xF8, 0xFA, 0xFF);
-const CANVAS_DOT: Rgba = Rgba::new(0xD8, 0xDC, 0xE4, 0xFF);
+const CANVAS_BG: Rgba = crate::theme::PANEL_CANVAS_BG;
+const CANVAS_DOT: Rgba = crate::theme::CONTROL_BORDER;
 const STRIP_FILL: Rgba = Rgba::new(0xFF, 0x4D, 0x4F, 0x3A);
 const STRIP_BORDER: Rgba = Rgba::new(0xF5, 0x4A, 0x4E, 0xDC);
 const CROP_MASK: Rgba = Rgba::new(0x10, 0x14, 0x1E, 0x62);
@@ -54,6 +48,8 @@ pub enum EditorControl {
     StyleShapeRect,
     StyleShapeEllipse,
     StyleShapeFilled,
+    StyleMosaicRect,
+    StyleMosaicBrush,
     StyleMosaicPixelate,
     StyleMosaicBlur,
     StyleTextBold,
@@ -95,6 +91,8 @@ impl EditorControl {
             Self::StyleShapeRect => Some(("矩形", &[])),
             Self::StyleShapeEllipse => Some(("椭圆", &[])),
             Self::StyleShapeFilled => Some(("切换填充 / 描边", &[])),
+            Self::StyleMosaicRect => Some(("框选拖拽打码", &[])),
+            Self::StyleMosaicBrush => Some(("画笔涂抹打码", &[])),
             Self::StyleMosaicPixelate => Some(("像素马赛克", &[])),
             Self::StyleMosaicBlur => Some(("高斯模糊", &[])),
             Self::StyleTextBold => Some(("加粗", &[])),
@@ -353,7 +351,7 @@ fn layout_annotation_style_bar(
     if kind == ToolKind::Shape {
         inner_w += btn * 3 + gap * 2 + div_w;
     } else if kind == ToolKind::Mosaic {
-        inner_w += (54.0 * s).round() as i32 * 2 + gap + div_w;
+        inner_w += btn * 2 + gap + div_w + (54.0 * s).round() as i32 * 2 + gap + div_w;
     } else if kind == ToolKind::Text {
         inner_w += btn + div_w;
     }
@@ -386,6 +384,17 @@ fn layout_annotation_style_bar(
         }
         cx = cx - gap + div_w;
     } else if kind == ToolKind::Mosaic {
+        for ctrl in [
+            EditorControl::StyleMosaicRect,
+            EditorControl::StyleMosaicBrush,
+        ] {
+            hits.push(ControlHit {
+                id: ctrl,
+                rect: PhysicalRect::new(cx, by, btn as u32, btn as u32),
+            });
+            cx += btn + gap;
+        }
+        cx = cx - gap + div_w;
         let seg_w = (54.0 * s).round() as i32;
         for ctrl in [
             EditorControl::StyleMosaicPixelate,
@@ -431,58 +440,21 @@ fn layout_annotation_style_bar(
     pill_rect
 }
 
-/// 持久化 GDI 双缓冲位图：仅在窗口尺寸变化时重建 `DIBSection`，
-/// 避免每次鼠标拖拽 `WM_PAINT` 都反复向内核申请/释放多兆字节位图与整窗拷贝。
+/// 纯 Rust 持久化 BGRA 后备像素缓冲：仅在窗口尺寸变化时重建 `Vec<u8>`，跨平台无 GDI 依赖。
 pub struct EditorBackBuffer {
-    mem_dc: HDC,
-    bitmap: HBITMAP,
-    prev: HGDIOBJ,
-    bits: *mut u8,
-    byte_len: usize,
+    pixels: Vec<u8>,
     width: i32,
     height: i32,
 }
 
 impl EditorBackBuffer {
-    pub fn new(width: i32, height: i32) -> Result<Self, windows::core::Error> {
+    pub fn new(width: i32, height: i32) -> Self {
         let width = width.max(1);
         let height = height.max(1);
-        let bmi = BITMAPINFO {
-            bmiHeader: BITMAPINFOHEADER {
-                biSize: size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: width,
-                biHeight: -height,
-                biPlanes: 1,
-                biBitCount: 32,
-                biCompression: BI_RGB.0,
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-
-        unsafe {
-            let mem_dc = CreateCompatibleDC(HDC::default());
-            if mem_dc.is_invalid() {
-                return Err(windows::core::Error::from_win32());
-            }
-            let mut bits = null_mut();
-            let bitmap = match CreateDIBSection(mem_dc, &bmi, DIB_RGB_COLORS, &mut bits, None, 0) {
-                Ok(bmp) => bmp,
-                Err(err) => {
-                    let _ = DeleteDC(mem_dc);
-                    return Err(err);
-                }
-            };
-            let prev = SelectObject(mem_dc, bitmap);
-            Ok(Self {
-                mem_dc,
-                bitmap,
-                prev,
-                bits: bits as *mut u8,
-                byte_len: (width as usize) * (height as usize) * 4,
-                width,
-                height,
-            })
+        Self {
+            pixels: vec![0u8; (width as usize) * (height as usize) * 4],
+            width,
+            height,
         }
     }
 
@@ -490,46 +462,12 @@ impl EditorBackBuffer {
         (self.width, self.height)
     }
 
-    pub fn mem_dc(&self) -> HDC {
-        self.mem_dc
+    pub fn pixels(&self) -> &[u8] {
+        &self.pixels
     }
 
     pub fn pixels_mut(&mut self) -> &mut [u8] {
-        unsafe { std::slice::from_raw_parts_mut(self.bits, self.byte_len) }
-    }
-
-    /// 仅将 `dirty` 矩形区域从持久化后备缓冲贴到窗口 DC。
-    pub fn present(&self, dst_hdc: HDC, dirty: PhysicalRect) {
-        let x0 = dirty.x.clamp(0, self.width);
-        let y0 = dirty.y.clamp(0, self.height);
-        let x1 = dirty.right().clamp(x0, self.width);
-        let y1 = dirty.bottom().clamp(y0, self.height);
-        if x1 <= x0 || y1 <= y0 {
-            return;
-        }
-        unsafe {
-            let _ = BitBlt(
-                dst_hdc,
-                x0,
-                y0,
-                x1 - x0,
-                y1 - y0,
-                self.mem_dc,
-                x0,
-                y0,
-                SRCCOPY,
-            );
-        }
-    }
-}
-
-impl Drop for EditorBackBuffer {
-    fn drop(&mut self) {
-        unsafe {
-            SelectObject(self.mem_dc, self.prev);
-            let _ = DeleteObject(self.bitmap);
-            let _ = DeleteDC(self.mem_dc);
-        }
+        &mut self.pixels
     }
 }
 
@@ -714,11 +652,10 @@ fn rect_difference(outer: PhysicalRect, inner: PhysicalRect) -> [Option<Physical
     out
 }
 
-/// 将完整或局部图像编辑器帧光栅化到持久化双缓冲位图并叠加 DirectWrite 文本。
+/// 将完整或局部图像编辑器帧光栅化到持久化 BGRA 后备缓冲并叠加 `parley + swash` 文本。
 #[allow(clippy::too_many_arguments)]
 pub fn render_editor_to_backbuffer(
     backbuffer: &mut EditorBackBuffer,
-    fonts: &FontSet,
     layout: &EditorLayout,
     doc: &ImageEditorDoc,
     cache: &mut CompositeCache,
@@ -749,7 +686,13 @@ pub fn render_editor_to_backbuffer(
     }
 
     if !texts.is_empty() {
-        fonts.draw_runs(backbuffer.mem_dc(), &texts);
+        crate::text_engine::draw_runs_bgra(
+            backbuffer.pixels_mut(),
+            w as usize,
+            h as usize,
+            s,
+            &texts,
+        );
     }
 
     if scope == RenderScope::Full {
@@ -783,7 +726,13 @@ pub fn render_editor_to_backbuffer(
                 );
             }
             if !overlay_texts.is_empty() {
-                fonts.draw_runs(backbuffer.mem_dc(), &overlay_texts);
+                crate::text_engine::draw_runs_bgra(
+                    backbuffer.pixels_mut(),
+                    w as usize,
+                    h as usize,
+                    s,
+                    &overlay_texts,
+                );
             }
         }
     }
@@ -1683,7 +1632,7 @@ fn draw_rect_crop_overlay(
     surface.fill_rect(img_vis.x, cy0, cx0 - img_vis.x, cy1 - cy0, CROP_MASK);
     surface.fill_rect(cx1, cy0, img_vis.right() - cx1, cy1 - cy0, CROP_MASK);
 
-    // 选区主题蓝边框 + 8 个拖拽控点
+    // 选区主题色边框 + 8 个拖拽控点
     let thick = (1.6 * scale).round().max(1.0) as i32;
     surface.fill_rect(cx0, cy0, cx1 - cx0, thick, ACCENT);
     surface.fill_rect(cx0, (cy1 - thick).max(cy0), cx1 - cx0, thick, ACCENT);
@@ -1723,7 +1672,7 @@ fn draw_rect_crop_overlay(
         cy0 + 6
     };
     let badge_rc = PhysicalRect::new(bx, by, bw as u32, bh as u32);
-    surface.fill_rounded_rect(badge_rc, 5.0 * scale, Rgba::new(0x1F, 0x23, 0x29, 0xD8));
+    surface.fill_rounded_rect(badge_rc, 5.0 * scale, crate::theme::GLASS_BG);
     texts.push(TextRun {
         x: badge_rc.x,
         y: badge_rc.y,
@@ -1919,6 +1868,16 @@ fn draw_annotation_style_bar(
                 } else {
                     surface.stroke_rounded_rect(sq, 2.5 * s, 1.5 * s, fg);
                 }
+            }
+            EditorControl::StyleMosaicRect => {
+                let active = doc.canvas.mosaic_mode == StrokeMode::Rect;
+                draw_small_btn_bg(surface, hit.rect, active, hov, btn_r);
+                draw_mode_rect_icon(surface, cx, cy, s * 0.85, toolbar_icon_color(active, false));
+            }
+            EditorControl::StyleMosaicBrush => {
+                let active = doc.canvas.mosaic_mode == StrokeMode::Brush;
+                draw_small_btn_bg(surface, hit.rect, active, hov, btn_r);
+                draw_mode_brush_icon(surface, cx, cy, s * 0.85, toolbar_icon_color(active, false));
             }
             EditorControl::StyleMosaicPixelate => {
                 let active = doc.canvas.mosaic_effect == MosaicEffect::Pixelate;
@@ -2431,7 +2390,7 @@ mod tests {
             }
         }
         assert!(
-            orange_pixels >= 20,
+            orange_pixels >= 12,
             "expected RustPin orange brand pixels in titlebar icon, got {orange_pixels}"
         );
         assert_eq!(

@@ -2,20 +2,56 @@
 
 use rustpin_core::{PhysicalPoint, PhysicalRect, Rgba};
 
+use crate::icons::draw_checkmark_icon;
 use crate::session::{CaptureSession, ResizeHandle};
+use crate::size_editor::{SizeEditorHit, SizeEditorState};
 use crate::text::{measure_text_width, TextAlign, TextRun, TextStyle};
 use crate::theme::{
     ACCENT, ACCENT_SOFT, CONTRAST_OUTLINE, GLASS_BG, GLASS_BORDER, GLASS_DIVIDER, TEXT_HINT,
-    TEXT_PRIMARY, TEXT_SECONDARY, TOOLBAR_ICON, WHITE,
+    TEXT_PRIMARY, TEXT_SECONDARY, TOOLBAR_BG, TOOLBAR_BORDER, TOOLBAR_ICON, WHITE,
 };
 
 use super::surface::Surface;
 use super::{push_clamped, shadow_bounds};
+
+/// 计算选区左上角「宽 × 高」胶囊在单块显示器局部坐标系下的精确位置，供渲染与点击命中检测共享。
+pub(crate) fn compute_region_pill_local_rect(
+    sel: PhysicalRect,
+    mb: PhysicalRect,
+    scale: f32,
+    label: &str,
+) -> Option<PhysicalRect> {
+    let lx = sel.x - mb.x;
+    let ly = sel.y - mb.y;
+    let lw = sel.width as i32;
+    let lh = sel.height as i32;
+    if lx + lw <= 0 || lx >= mb.width as i32 || ly + lh <= 0 || ly >= mb.height as i32 {
+        return None;
+    }
+    let pill_w = measure_text_width(label, TextStyle::UiSemibold, scale).ceil() as i32
+        + (20.0 * scale).round() as i32;
+    let pill_h = (26.0 * scale).round() as i32;
+    let gap = (10.0 * scale).round() as i32;
+    let pill_x = lx.clamp(8, (mb.width as i32 - pill_w - 8).max(8));
+    let pill_y = if ly - pill_h - gap >= 8 {
+        ly - pill_h - gap
+    } else {
+        ly + gap
+    };
+    Some(PhysicalRect::new(
+        pill_x,
+        pill_y,
+        pill_w as u32,
+        pill_h as u32,
+    ))
+}
+#[allow(clippy::too_many_arguments)]
 pub(super) fn collect_region_frame_bounds(
     sel: PhysicalRect,
     mb: PhysicalRect,
     scale: f32,
     with_handles: bool,
+    show_pill: bool,
     label: &str,
     mon_local: PhysicalRect,
     out: &mut Vec<PhysicalRect>,
@@ -72,23 +108,14 @@ pub(super) fn collect_region_frame_bounds(
         }
     }
 
-    if lx + lw > 0 && lx < mb.width as i32 && ly + lh > 0 && ly < mb.height as i32 {
-        let pill_w = measure_text_width(label, TextStyle::UiSemibold, scale).ceil() as i32
-            + (20.0 * scale).round() as i32;
-        let pill_h = (26.0 * scale).round() as i32;
-        let gap = (10.0 * scale).round() as i32;
-        let pill_x = lx.clamp(8, (mb.width as i32 - pill_w - 8).max(8));
-        let pill_y = if ly - pill_h - gap >= 8 {
-            ly - pill_h - gap
-        } else {
-            ly + gap
-        };
-        let pill_rect = PhysicalRect::new(pill_x, pill_y, pill_w as u32, pill_h as u32);
-        push_clamped(
-            out,
-            shadow_bounds(pill_rect, (2.0 * scale).round() as i32),
-            mon_local,
-        );
+    if show_pill {
+        if let Some(pill_rect) = compute_region_pill_local_rect(sel, mb, scale, label) {
+            push_clamped(
+                out,
+                shadow_bounds(pill_rect, (2.0 * scale).round() as i32),
+                mon_local,
+            );
+        }
     }
 }
 
@@ -163,12 +190,15 @@ pub(super) fn collect_ruler_bounds(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn draw_region_frame(
     surface: &mut Surface<'_>,
     sel: PhysicalRect,
     mb: PhysicalRect,
     scale: f32,
     with_handles: bool,
+    badge_highlighted: bool,
+    show_pill: bool,
     label: &str,
     texts: &mut Vec<TextRun>,
 ) {
@@ -211,35 +241,33 @@ pub(super) fn draw_region_frame(
         }
     }
 
-    if lx + lw > 0 && lx < mb.width as i32 && ly + lh > 0 && ly < mb.height as i32 {
-        let pill_w = measure_text_width(label, TextStyle::UiSemibold, scale).ceil() as i32
-            + (20.0 * scale).round() as i32;
-        let pill_h = (26.0 * scale).round() as i32;
-        let gap = (10.0 * scale).round() as i32;
-        let radius = 6.0 * scale;
+    if show_pill {
+        if let Some(pill_rect) = compute_region_pill_local_rect(sel, mb, scale, label) {
+            let radius = 6.0 * scale;
+            surface.draw_soft_shadow(pill_rect, radius, (2.0 * scale).round() as i32);
+            surface.fill_rounded_rect(pill_rect, radius, GLASS_BG);
+            surface.stroke_rounded_rect(
+                pill_rect,
+                radius,
+                if badge_highlighted { 1.5 } else { 1.0 },
+                if badge_highlighted {
+                    ACCENT
+                } else {
+                    GLASS_BORDER
+                },
+            );
 
-        let pill_x = lx.clamp(8, (mb.width as i32 - pill_w - 8).max(8));
-        let pill_y = if ly - pill_h - gap >= 8 {
-            ly - pill_h - gap
-        } else {
-            ly + gap
-        };
-
-        let pill_rect = PhysicalRect::new(pill_x, pill_y, pill_w as u32, pill_h as u32);
-        surface.draw_soft_shadow(pill_rect, radius, (2.0 * scale).round() as i32);
-        surface.fill_rounded_rect(pill_rect, radius, GLASS_BG);
-        surface.stroke_rounded_rect(pill_rect, radius, 1.0, GLASS_BORDER);
-
-        texts.push(TextRun {
-            x: pill_x,
-            y: pill_y,
-            width: pill_w,
-            height: pill_h,
-            text: label.to_owned(),
-            style: TextStyle::UiSemibold,
-            align: TextAlign::Center,
-            color: TEXT_PRIMARY,
-        });
+            texts.push(TextRun {
+                x: pill_rect.x,
+                y: pill_rect.y,
+                width: pill_rect.width as i32,
+                height: pill_rect.height as i32,
+                text: label.to_owned(),
+                style: TextStyle::UiSemibold,
+                align: TextAlign::Center,
+                color: TEXT_PRIMARY,
+            });
+        }
     }
 }
 
@@ -433,8 +461,8 @@ pub(super) fn draw_shortcut_guide_with_layout(
 ) {
     let panel_rect = gl.panel_rect;
     let radius = 12.0 * scale;
-    let card_bg = Rgba::new(0x0E, 0x10, 0x14, 0xE6);
-    let keycap_bg = Rgba::new(0xF6, 0xF7, 0xF9, 0xFF);
+    let card_bg = crate::theme::GLASS_BG;
+    let keycap_bg = crate::theme::PANEL_CANVAS_BG;
 
     surface.draw_soft_shadow(panel_rect, radius, (4.0 * scale).round() as i32);
     surface.fill_rounded_rect(panel_rect, radius, card_bg);
@@ -651,10 +679,13 @@ pub(super) fn draw_pixel_ruler(
     let mw = mb.width as i32;
     let mh = mb.height as i32;
     let strip = (20.0 * scale).round() as i32;
-    let bg = Rgba::new(15, 23, 42, 215);
+    let bg = crate::theme::GLASS_BG;
     let tick_minor = Rgba::new(203, 213, 225, 165);
     let tick_major = Rgba::new(248, 250, 252, 240);
-    let guide_line = Rgba::new(56, 189, 248, 175);
+    let guide_line = Rgba {
+        a: 175,
+        ..crate::theme::ACCENT_ON_DARK
+    };
 
     if let Some(sel) = session.selection.and_then(|s| s.intersect(&mb)) {
         let sx = sel.x - mb.x;
@@ -808,6 +839,234 @@ pub(super) fn draw_pixel_ruler(
         surface.fill_rect(cx - 1, 0, 3, strip, ACCENT);
         surface.fill_rect(0, cy - 1, strip, 3, ACCENT);
     }
+}
+
+pub(super) fn collect_size_editor_bounds(
+    editor: &SizeEditorState,
+    mb: PhysicalRect,
+    mon_local: PhysicalRect,
+    out: &mut Vec<PhysicalRect>,
+) {
+    let pr = editor.layout().panel_rect;
+    let local = PhysicalRect::new(pr.x - mb.x, pr.y - mb.y, pr.width, pr.height);
+    push_clamped(
+        out,
+        shadow_bounds(local, (4.0 * editor.scale).round() as i32),
+        mon_local,
+    );
+}
+
+pub(super) fn draw_size_editor(
+    surface: &mut Surface<'_>,
+    editor: &SizeEditorState,
+    mb: PhysicalRect,
+    texts: &mut Vec<TextRun>,
+) {
+    let layout = editor.layout();
+    if layout.panel_rect.intersect(&mb).is_none() {
+        return;
+    }
+    let s = editor.scale;
+    let to_local = |r: PhysicalRect| PhysicalRect::new(r.x - mb.x, r.y - mb.y, r.width, r.height);
+    let panel = to_local(layout.panel_rect);
+    let radius = 9.0 * s;
+
+    surface.draw_soft_shadow(panel, radius, (4.0 * s).round() as i32);
+    surface.fill_rounded_rect(panel, radius, TOOLBAR_BG);
+    surface.stroke_rounded_rect(panel, radius, 1.0, TOOLBAR_BORDER);
+
+    // W × H 中间的乘号
+    let times_l = to_local(layout.times_rect);
+    texts.push(TextRun {
+        x: times_l.x,
+        y: times_l.y,
+        width: times_l.width as i32,
+        height: times_l.height as i32,
+        text: "×".into(),
+        style: TextStyle::UiRegular,
+        align: TextAlign::Center,
+        color: Rgba::new(0x94, 0xA3, 0xB8, 0xFF),
+    });
+
+    // 宽高组与坐标组之间的细竖分割线
+    let div_pad_y = (8.0 * s).round() as i32;
+    surface.fill_rect(
+        layout.divider_x - mb.x,
+        panel.y + div_pad_y,
+        1,
+        (panel.height as i32 - div_pad_y * 2).max(4),
+        TOOLBAR_BORDER,
+    );
+
+    let input_r = 5.5 * s;
+    let sel_pad_y = (4.0 * s).round() as i32;
+    let caret_pad_y = (5.0 * s).round() as i32;
+    let caret_w = (1.5 * s).round().max(1.0) as i32;
+
+    for fl in layout.fields {
+        let field = fl.field;
+        let box_l = to_local(fl.box_rect);
+        let pref_l = to_local(fl.prefix_rect);
+        let text_l = to_local(fl.text_rect);
+        let focused = editor.focus == field;
+        let hovered = editor.hovered == Some(SizeEditorHit::Field(field));
+
+        if focused {
+            surface.stroke_rounded_rect(
+                expand_rect(box_l, 1),
+                input_r + 1.0,
+                2.0,
+                Rgba {
+                    a: 0x36,
+                    ..crate::theme::ACCENT
+                },
+            );
+            surface.fill_rounded_rect(box_l, input_r, WHITE);
+            surface.stroke_rounded_rect(box_l, input_r, 1.5, ACCENT);
+        } else {
+            let bg = if hovered {
+                Rgba::new(0xE8, 0xEE, 0xF5, 0xFF)
+            } else {
+                Rgba::new(0xF1, 0xF5, 0xF9, 0xFF)
+            };
+            let border = if hovered {
+                Rgba::new(0xCB, 0xD5, 0xE1, 0xFF)
+            } else {
+                Rgba::new(0xE2, 0xE8, 0xF0, 0xFF)
+            };
+            surface.fill_rounded_rect(box_l, input_r, bg);
+            surface.stroke_rounded_rect(box_l, input_r, 1.0, border);
+        }
+
+        // 左侧内嵌字母标签（W / H / X / Y）
+        texts.push(TextRun {
+            x: pref_l.x,
+            y: pref_l.y,
+            width: pref_l.width as i32,
+            height: pref_l.height as i32,
+            text: field.prefix().into(),
+            style: TextStyle::UiCaption,
+            align: TextAlign::Center,
+            color: if focused {
+                ACCENT
+            } else {
+                Rgba::new(0x64, 0x74, 0x8B, 0xFF)
+            },
+        });
+
+        let raw = editor.field_text(field);
+        let tx = text_l.x;
+        let ty = text_l.y;
+        let tw = text_l.width as i32;
+        let th = text_l.height as i32;
+
+        if focused {
+            let (sel_start, sel_end) = editor.selection_range();
+            if sel_start < sel_end {
+                let x0 = tx
+                    + measure_text_width(&raw[..sel_start], TextStyle::MonoRegular, s).round()
+                        as i32;
+                let x1 = tx
+                    + measure_text_width(&raw[..sel_end], TextStyle::MonoRegular, s).round() as i32;
+                let hl_x0 = (x0 - 1).max(tx - 1);
+                let hl_x1 = (x1 + 1).min(text_l.right() + 1);
+                let hl_rect = PhysicalRect::new(
+                    hl_x0,
+                    box_l.y + sel_pad_y,
+                    (hl_x1 - hl_x0).max(2) as u32,
+                    (box_l.height as i32 - sel_pad_y * 2).max(4) as u32,
+                );
+                surface.fill_rounded_rect(hl_rect, 3.0 * s, ACCENT);
+
+                if sel_start > 0 {
+                    texts.push(TextRun {
+                        x: tx,
+                        y: ty,
+                        width: (x0 - tx + 4).max(4),
+                        height: th,
+                        text: raw[..sel_start].to_owned(),
+                        style: TextStyle::MonoRegular,
+                        align: TextAlign::Left,
+                        color: TOOLBAR_ICON,
+                    });
+                }
+                texts.push(TextRun {
+                    x: x0,
+                    y: ty,
+                    width: (text_l.right() - x0 + 4).max(4),
+                    height: th,
+                    text: raw[sel_start..sel_end].to_owned(),
+                    style: TextStyle::MonoRegular,
+                    align: TextAlign::Left,
+                    color: WHITE,
+                });
+                if sel_end < raw.len() {
+                    texts.push(TextRun {
+                        x: x1,
+                        y: ty,
+                        width: (text_l.right() - x1 + 4).max(4),
+                        height: th,
+                        text: raw[sel_end..].to_owned(),
+                        style: TextStyle::MonoRegular,
+                        align: TextAlign::Left,
+                        color: TOOLBAR_ICON,
+                    });
+                }
+            } else {
+                if !raw.is_empty() {
+                    texts.push(TextRun {
+                        x: tx,
+                        y: ty,
+                        width: tw,
+                        height: th,
+                        text: raw.to_owned(),
+                        style: TextStyle::MonoRegular,
+                        align: TextAlign::Left,
+                        color: TOOLBAR_ICON,
+                    });
+                }
+                let caret_x = (tx
+                    + measure_text_width(&raw[..sel_start], TextStyle::MonoRegular, s).round()
+                        as i32)
+                    .min(text_l.right());
+                surface.fill_rect(
+                    caret_x,
+                    box_l.y + caret_pad_y,
+                    caret_w,
+                    (box_l.height as i32 - caret_pad_y * 2).max(6),
+                    ACCENT,
+                );
+            }
+        } else if !raw.is_empty() {
+            texts.push(TextRun {
+                x: tx,
+                y: ty,
+                width: tw,
+                height: th,
+                text: raw.to_owned(),
+                style: TextStyle::MonoRegular,
+                align: TextAlign::Left,
+                color: TOOLBAR_ICON,
+            });
+        }
+    }
+
+    // 右侧紧凑确认 ✓ 按钮
+    let confirm_l = to_local(layout.confirm_rect);
+    let confirm_hov = editor.hovered == Some(SizeEditorHit::ConfirmBtn);
+    let (confirm_bg, confirm_fg) = if confirm_hov {
+        (ACCENT, WHITE)
+    } else {
+        (ACCENT_SOFT, ACCENT)
+    };
+    surface.fill_rounded_rect(confirm_l, input_r, confirm_bg);
+    draw_checkmark_icon(
+        surface,
+        confirm_l.x as f32 + confirm_l.width as f32 * 0.5,
+        confirm_l.y as f32 + confirm_l.height as f32 * 0.5,
+        14.0 * s,
+        confirm_fg,
+    );
 }
 
 #[cfg(test)]

@@ -5,7 +5,9 @@ pub mod geometry;
 
 pub use color::Rgba;
 pub use error::CoreError;
-pub use frame::CapturedFrame;
+pub use frame::{
+    copy_bgra_to_rgba_opaque, copy_bgra_to_rgba_opaque_rect, darken_bgra_region, CapturedFrame,
+};
 pub use geometry::{virtual_bounds, MonitorInfo, PhysicalPoint, PhysicalRect};
 
 #[cfg(test)]
@@ -72,5 +74,36 @@ mod tests {
 
         let png_bytes = cropped.encode_png().unwrap();
         assert_eq!(&png_bytes[0..8], b"\x89PNG\r\n\x1a\n");
+    }
+
+    #[test]
+    fn darken_and_bgra_to_rgba_helpers_match_expected_pixels() {
+        let frame = CapturedFrame::new(
+            PhysicalRect::new(0, 0, 2, 2),
+            vec![
+                200, 100, 50, 0, 255, 255, 255, 0, // row 0
+                10, 20, 30, 0, 0, 128, 255, 0, // row 1
+            ],
+        )
+        .unwrap();
+        let mut dark = vec![0u8; 2 * 2 * 4];
+        darken_bgra_region(&frame, 0, 0, 2, 2, &mut dark);
+        assert_eq!(dark[0..4], [107, 53, 26, 255]);
+        assert_eq!(dark[4..8], [137, 137, 137, 255]);
+
+        let mut rgba = vec![0u8; 2 * 2 * 4];
+        copy_bgra_to_rgba_opaque(&frame.bgra, &mut rgba);
+        assert_eq!(rgba[0..4], [50, 100, 200, 255]);
+
+        let mut partial = vec![0u8; 2 * 2 * 4];
+        copy_bgra_to_rgba_opaque_rect(
+            &frame.bgra,
+            &mut partial,
+            2,
+            2,
+            PhysicalRect::new(1, 1, 1, 1),
+        );
+        assert_eq!(partial[0..4], [0, 0, 0, 0]);
+        assert_eq!(partial[12..16], [255, 128, 0, 255]);
     }
 }

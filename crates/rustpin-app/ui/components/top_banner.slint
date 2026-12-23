@@ -1,0 +1,183 @@
+import { Palette } from "../theme.slint";
+
+// ---------------------------------------------------------------------------
+// 统一顶部居中悬浮提示胶囊（识别文字状态、复制成功、延迟截屏倒计时）
+// ---------------------------------------------------------------------------
+export component TopBanner inherits Window {
+    title: "RustPin.TopBanner";
+    default-font-family: "Microsoft YaHei UI";
+    default-font-size: 13px;
+    no-frame: true;
+    always-on-top: true;
+    background: transparent;
+    width: root.banner-width;
+    height: root.banner-height;
+
+    in-out property <bool> dark-mode: false;
+    changed dark-mode => { Palette.dark = self.dark-mode; }
+
+    // 0: 文本/状态提示  1: 复制成功  2: 延迟截屏倒计时
+    in-out property <int> mode: 0;
+    in-out property <string> text: "";
+    in-out property <bool> loading: false;
+    in-out property <bool> is-success: false;
+    in-out property <bool> is-error: false;
+    in-out property <string> countdown-text: "3s";
+    in-out property <float> progress: 1.0;
+
+    in-out property <length> banner-width: 240px;
+    in-out property <length> banner-height: 44px;
+
+    Rectangle {
+        x: 2px;
+        y: 2px;
+        width: parent.width - 4px;
+        height: parent.height - 4px;
+        border-radius: 20px;
+        background: Palette.dark ? #1e2430ee : #fffffff2;
+        border-width: 1px;
+        border-color: root.is-error ? #ef444466
+            : (root.is-success || root.mode == 1) ? #22c55e66
+            : Palette.border;
+        drop-shadow-blur: 10px;
+        drop-shadow-offset-y: 3px;
+        drop-shadow-color: Palette.dark ? #00000066 : #0f172a1f;
+
+        if root.mode == 0: HorizontalLayout {
+            padding-left: 16px;
+            padding-right: 16px;
+            spacing: 8px;
+            alignment: center;
+
+            if root.loading: Image {
+                width: 15px;
+                height: 15px;
+                source: @image-url("../../../../assets/icons/refresh-cw.svg");
+                colorize: Palette.accent;
+                vertical-alignment: center;
+                transform-rotation: root.loading ? mod(animation-tick(), 1s) / 1s * 360deg : 0deg;
+            }
+
+            if !root.loading && root.is-success: Rectangle {
+                width: 18px;
+                height: 18px;
+                border-radius: 9px;
+                background: #22c55e22;
+
+                Image {
+                    width: 12px;
+                    height: 12px;
+                    source: @image-url("../../../../assets/icons/check.svg");
+                    colorize: #16a34a;
+                }
+            }
+
+            if !root.loading && root.is-error: Rectangle {
+                width: 18px;
+                height: 18px;
+                border-radius: 9px;
+                background: #ef444422;
+
+                Image {
+                    width: 12px;
+                    height: 12px;
+                    source: @image-url("../../../../assets/icons/x.svg");
+                    colorize: #dc2626;
+                }
+            }
+
+            Text {
+                text: root.text;
+                font-size: 13px;
+                font-weight: 700;
+                color: root.is-error ? (Palette.dark ? #f87171 : #dc2626)
+                    : root.is-success ? (Palette.dark ? #4ade80 : #15803d)
+                    : Palette.text-primary;
+                vertical-alignment: center;
+                horizontal-alignment: center;
+            }
+        }
+
+        if root.mode == 1: HorizontalLayout {
+            padding-left: 16px;
+            padding-right: 18px;
+            spacing: 8px;
+            alignment: center;
+
+            Rectangle {
+                width: 20px;
+                height: 20px;
+                border-radius: 10px;
+                background: #22c55e;
+
+                Image {
+                    width: 13px;
+                    height: 13px;
+                    source: @image-url("../../../../assets/icons/check.svg");
+                    colorize: #ffffff;
+                }
+            }
+
+            Text {
+                text: root.text != "" ? root.text : "已复制到剪贴板";
+                font-size: 13px;
+                font-weight: 700;
+                color: Palette.text-primary;
+                vertical-alignment: center;
+            }
+        }
+
+        if root.mode == 2: VerticalLayout {
+            padding-left: 16px;
+            padding-right: 16px;
+            padding-top: 8px;
+            padding-bottom: 8px;
+            spacing: 5px;
+            alignment: center;
+
+            HorizontalLayout {
+                spacing: 10px;
+                alignment: center;
+
+                Text {
+                    text: root.text != "" ? root.text : "延迟截图";
+                    font-size: 13px;
+                    font-weight: 700;
+                    color: Palette.text-primary;
+                    vertical-alignment: center;
+                }
+
+                Rectangle {
+                    width: 34px;
+                    height: 20px;
+                    border-radius: 10px;
+                    background: Palette.bg-tag-blue;
+
+                    Text {
+                        text: root.countdown-text;
+                        font-size: 12px;
+                        font-weight: 700;
+                        color: Palette.accent;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+
+            Rectangle {
+                height: 3px;
+                border-radius: 2px;
+                background: Palette.dark ? #334155 : #e2e8f0;
+
+                Rectangle {
+                    x: 0px;
+                    y: 0px;
+                    width: parent.width * clamp(root.progress, 0.0, 1.0);
+                    height: parent.height;
+                    border-radius: 2px;
+                    background: Palette.accent;
+                }
+            }
+        }
+    }
+}

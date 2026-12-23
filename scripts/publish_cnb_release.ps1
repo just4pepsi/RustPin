@@ -4,6 +4,8 @@ param(
     [Parameter(Mandatory = $true)]
     [string]$Tag,
     [string]$AssetPath = "dist/rustpin.exe",
+    [string]$BodyPath = "",
+    [switch]$Prerelease,
     [string]$CnbRepo = "rustpin.cnb/RustPin",
     [string]$GitHubRepo = "just4pepsi/RustPin"
 )
@@ -63,12 +65,18 @@ try {
 
 if (-not $releaseId) {
     Write-Host "创建新的 CNB Release ($Tag)..." -ForegroundColor Cyan
+    $isPre = $Prerelease.IsPresent -or $Tag.Contains("-") -or ($Tag -eq "dev")
+    $releaseBody = if (-not [string]::IsNullOrWhiteSpace($BodyPath) -and (Test-Path -LiteralPath $BodyPath)) {
+        Get-Content -LiteralPath $BodyPath -Raw -Encoding utf8
+    } else {
+        "RustPin $Tag Windows 便携版自动构建产物。`n`nGitHub Release: https://github.com/$GitHubRepo/releases/tag/$Tag"
+    }
     $createPayload = @{
         tag_name   = $Tag
-        name       = "RustPin $Tag"
-        body       = "RustPin $Tag Windows 便携版自动构建产物。`n`nGitHub Release: https://github.com/$GitHubRepo/releases/tag/$Tag"
+        name       = if ($Tag -eq "dev") { "RustPin dev (最新预览构建)" } else { "RustPin $Tag" }
+        body       = $releaseBody
         draft      = $false
-        prerelease = $Tag.Contains("-")
+        prerelease = $isPre
     } | ConvertTo-Json -Depth 4
     $createBytes = [System.Text.Encoding]::UTF8.GetBytes($createPayload)
 

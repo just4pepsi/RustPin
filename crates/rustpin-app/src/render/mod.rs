@@ -9,13 +9,13 @@
 //! - [`overlays`]：选区边框/手柄/尺寸胶囊、自动避让快捷键提示卡、像素放大镜与屏幕像素标尺。
 
 mod color_picker;
+mod ocr_overlay;
 mod overlays;
 mod surface;
 mod toolbar;
 
-pub(crate) use crate::icons::draw_toolbar_icon;
+pub(crate) use overlays::compute_region_pill_local_rect;
 pub(crate) use surface::Surface;
-pub(crate) use toolbar::{draw_chevron, draw_toolbar_grip};
 
 use rustpin_core::{CapturedFrame, MonitorInfo, PhysicalPoint, PhysicalRect, Rgba};
 
@@ -24,21 +24,24 @@ use crate::canvas::{
 };
 use crate::color_picker::{PickerColorFormat, PickerFocus, PickerHit};
 use crate::session::{
-    CaptureSession, ColorFormat, DragMode, PopupLayout, ShapeHit, StylePopover, StyleWidget,
-    ToolbarAction, ToolbarMenu,
+    ArrowHit, CaptureSession, ColorFormat, DragMode, PolylineHit, PopupLayout, ShapeHit,
+    StylePopover, StyleWidget, ToolbarAction, ToolbarMenu,
 };
+use crate::size_editor::{SizeEditorHit, SizeField};
 use crate::text::TextRun;
 
 use self::color_picker::{collect_color_picker_bounds, draw_color_picker};
+use self::ocr_overlay::{collect_ocr_overlay_bounds, draw_ocr_overlay};
 
 use self::overlays::{
-    collect_region_frame_bounds, collect_ruler_bounds, compute_shortcut_guide_layout,
-    draw_magnifier, draw_pixel_ruler, draw_region_frame, draw_shortcut_guide,
-    draw_shortcut_guide_with_layout, magnifier_panel_rect,
+    collect_region_frame_bounds, collect_ruler_bounds, collect_size_editor_bounds,
+    compute_shortcut_guide_layout, draw_magnifier, draw_pixel_ruler, draw_region_frame,
+    draw_shortcut_guide, draw_shortcut_guide_with_layout, draw_size_editor, magnifier_panel_rect,
 };
 use self::toolbar::{
-    collect_active_shape_bounds, collect_polyline_handle_bounds, collect_style_bar_bounds,
-    collect_toolbar_bounds, draw_active_shape_handles, draw_style_bar, draw_toolbar,
+    collect_active_shape_bounds, collect_arrow_handle_bounds, collect_mosaic_rect_bounds,
+    collect_polyline_handle_bounds, collect_style_bar_bounds, collect_toolbar_bounds,
+    draw_active_shape_handles, draw_style_bar, draw_toolbar,
 };
 /// 预计算单块显示器的压暗底图，原始高亮像素直接从 `session.snapshot` 零拷贝读取，
 /// 兼顾高刷屏拖拽纯 memcpy 流畅度与较低截屏峰值内存（省去一整份全屏原图副本）。
@@ -58,27 +61,7 @@ impl MonitorCache {
         let byte_len = w * h * 4;
 
         let mut veiled_bgra = vec![0u8; byte_len];
-
-        for y in 0..h {
-            let Some(src_row) = snapshot.row_bytes((src_y0 + y) as u32) else {
-                continue;
-            };
-            let src_slice = &src_row[src_x0 * 4..(src_x0 + w) * 4];
-            let dst_range = y * w * 4..(y + 1) * w * 4;
-            for (&[b, g, r, _], d) in src_slice
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .zip(veiled_bgra[dst_range].as_chunks_mut::<4>().0.iter_mut())
-            {
-                *d = [
-                    ((b as u32 * 138) >> 8) as u8,
-                    ((g as u32 * 138) >> 8) as u8,
-                    ((r as u32 * 138) >> 8) as u8,
-                    255,
-                ];
-            }
-        }
+        rustpin_core::darken_bgra_region(snapshot, src_x0, src_y0, w, h, &mut veiled_bgra);
 
         Self {
             veiled_bgra,
@@ -95,16 +78,18 @@ pub struct RenderOutput {
     pub full_redraw: bool,
 }
 
-const LAYER_COUNT: usize = 9;
+const LAYER_COUNT: usize = 11;
 const LAYER_CANVAS: usize = 0;
-const LAYER_REGION: usize = 1;
-const LAYER_SHAPE_HANDLES: usize = 2;
-const LAYER_TOOLBAR: usize = 3;
-const LAYER_STYLE_BAR: usize = 4;
-const LAYER_RULER: usize = 5;
-const LAYER_GUIDE: usize = 6;
-const LAYER_MAGNIFIER: usize = 7;
-const LAYER_COLOR_PICKER: usize = 8;
+const LAYER_OCR_OVERLAY: usize = 1;
+const LAYER_REGION: usize = 2;
+const LAYER_SHAPE_HANDLES: usize = 3;
+const LAYER_TOOLBAR: usize = 4;
+const LAYER_STYLE_BAR: usize = 5;
+const LAYER_RULER: usize = 6;
+const LAYER_GUIDE: usize = 7;
+const LAYER_MAGNIFIER: usize = 8;
+const LAYER_COLOR_PICKER: usize = 9;
+const LAYER_SIZE_EDITOR: usize = 10;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum LayerKey {
@@ -113,9 +98,14 @@ enum LayerKey {
         selection_local: PhysicalRect,
         fingerprint: u64,
     },
+    OcrOverlay {
+        revision: u64,
+    },
     Region {
         rect: PhysicalRect,
         with_handles: bool,
+        badge_highlighted: bool,
+        show_pill: bool,
     },
     ShapeHandles {
         kind: ShapeKind,
@@ -124,9 +114,20 @@ enum LayerKey {
         dragging: bool,
         hovering_corner: bool,
     },
+    MosaicRectHandles {
+        rect: PhysicalRect,
+    },
+    ArrowHandles {
+        start: PhysicalPoint,
+        end: PhysicalPoint,
+        control: Option<PhysicalPoint>,
+        hovering_curve: bool,
+    },
     PolylineHandles {
         points: Vec<PhysicalPoint>,
+        controls: Vec<Option<PhysicalPoint>>,
         is_draft: bool,
+        hovering_curve: Option<usize>,
     },
     Toolbar {
         bar_rect: PhysicalRect,
@@ -136,6 +137,13 @@ enum LayerKey {
         toolbar_menu: ToolbarMenu,
         hovered_action: Option<ToolbarAction>,
         can_undo: bool,
+        has_qr: bool,
+        qr_text: String,
+        qr_is_url: bool,
+        qr_index: usize,
+        qr_total: usize,
+        qr_copied: bool,
+        ocr_active: bool,
     },
     StyleBar {
         bar_rect: PhysicalRect,
@@ -199,6 +207,17 @@ enum LayerKey {
         select_all_pending: bool,
         hovered: Option<PickerHit>,
     },
+    SizeEditor {
+        panel_rect: PhysicalRect,
+        w_text: String,
+        h_text: String,
+        x_text: String,
+        y_text: String,
+        focus: SizeField,
+        sel_anchor: usize,
+        caret: usize,
+        hovered: Option<SizeEditorHit>,
+    },
 }
 
 /// 单块显示器的跨帧增量渲染状态：记录上一帧高光区域与各叠加层的外包矩形和内容指纹，
@@ -246,12 +265,16 @@ pub fn render_monitor(
     let mut texts = Vec::with_capacity(5);
 
     if let Some((rect, with_handles)) = session.region_frame() {
+        let show_pill = session.size_editor.is_none();
+        let badge_highlighted = with_handles && session.hovered_size_badge && show_pill;
         draw_region_frame(
             &mut surface,
             rect,
             mb,
             scale,
             with_handles,
+            badge_highlighted,
+            show_pill,
             &session.region_label(rect),
             &mut texts,
         );
@@ -282,6 +305,13 @@ pub fn render_monitor(
 
     if let Some(picker) = &session.color_picker {
         draw_color_picker(&mut surface, picker, mb, &mut texts);
+    }
+
+    if let Some(editor) = &session.size_editor {
+        draw_size_editor(&mut surface, editor, mb, &mut texts);
+    }
+    if session.ocr_overlay.is_active() {
+        draw_ocr_overlay(&mut surface, &session.ocr_overlay, mb, scale, &mut texts);
     }
 
     texts
@@ -340,12 +370,20 @@ pub fn render_monitor_incremental(
     // 1: 选区/吸附边框、8 点手柄与尺寸胶囊层
     let region_target = session.region_frame();
     if let Some((rect, with_handles)) = region_target {
-        curr_keys[LAYER_REGION] = LayerKey::Region { rect, with_handles };
+        let show_pill = session.size_editor.is_none();
+        let badge_highlighted = with_handles && session.hovered_size_badge && show_pill;
+        curr_keys[LAYER_REGION] = LayerKey::Region {
+            rect,
+            with_handles,
+            badge_highlighted,
+            show_pill,
+        };
         collect_region_frame_bounds(
             rect,
             mb,
             scale,
             with_handles,
+            show_pill,
             &session.region_label(rect),
             mon_local,
             &mut curr_rects[LAYER_REGION],
@@ -379,25 +417,69 @@ pub fn render_monitor_incremental(
                     &mut curr_rects[LAYER_SHAPE_HANDLES],
                 );
             }
-        } else if let Some(pd) = &session.canvas.polyline_draft {
-            curr_keys[LAYER_SHAPE_HANDLES] = LayerKey::PolylineHandles {
-                points: pd.points.clone(),
-                is_draft: true,
+        } else if let Some(mrect) = session.canvas.active_mosaic_rect() {
+            if mrect.intersect(&mb).is_some() {
+                curr_keys[LAYER_SHAPE_HANDLES] = LayerKey::MosaicRectHandles { rect: mrect };
+                collect_mosaic_rect_bounds(
+                    mrect,
+                    mb,
+                    scale,
+                    mon_local,
+                    &mut curr_rects[LAYER_SHAPE_HANDLES],
+                );
+            }
+        } else if let Some((start, end, control)) = session.canvas.active_arrow() {
+            let hovering_curve = session.drag == DragMode::BendingArrow
+                || session.hit_active_arrow(session.cursor) == Some(ArrowHit::CurveControl);
+            curr_keys[LAYER_SHAPE_HANDLES] = LayerKey::ArrowHandles {
+                start,
+                end,
+                control,
+                hovering_curve,
             };
-            collect_polyline_handle_bounds(
-                &pd.points,
+            collect_arrow_handle_bounds(
+                start,
+                end,
+                control,
                 mb,
                 scale,
                 mon_local,
                 &mut curr_rects[LAYER_SHAPE_HANDLES],
             );
-        } else if let Some(pts) = session.canvas.active_polyline() {
+        } else if let Some(pd) = &session.canvas.polyline_draft {
+            curr_keys[LAYER_SHAPE_HANDLES] = LayerKey::PolylineHandles {
+                points: pd.points.clone(),
+                controls: Vec::new(),
+                is_draft: true,
+                hovering_curve: None,
+            };
+            collect_polyline_handle_bounds(
+                &pd.points,
+                &[],
+                true,
+                mb,
+                scale,
+                mon_local,
+                &mut curr_rects[LAYER_SHAPE_HANDLES],
+            );
+        } else if let Some((pts, ctrls)) = session.canvas.active_polyline_with_controls() {
+            let hovering_curve = match session.drag {
+                DragMode::BendingPolylineSegment { seg_index } => Some(seg_index),
+                _ => match session.hit_active_polyline(session.cursor) {
+                    Some(PolylineHit::CurveControl(idx)) => Some(idx),
+                    _ => None,
+                },
+            };
             curr_keys[LAYER_SHAPE_HANDLES] = LayerKey::PolylineHandles {
                 points: pts.to_vec(),
+                controls: ctrls.to_vec(),
                 is_draft: false,
+                hovering_curve,
             };
             collect_polyline_handle_bounds(
                 pts,
+                ctrls,
+                false,
                 mb,
                 scale,
                 mon_local,
@@ -410,6 +492,23 @@ pub fn render_monitor_incremental(
     if session.selection.is_some() {
         if let Some(layout) = session.toolbar_layout() {
             if layout.bar_rect.intersect(&mb).is_some() {
+                let (qr_text, qr_is_url, qr_index, qr_total, qr_copied) =
+                    if session.toolbar_menu == ToolbarMenu::Qr {
+                        session
+                            .current_qr()
+                            .map(|qr| {
+                                (
+                                    qr.text.clone(),
+                                    qr.is_url,
+                                    session.qr_index,
+                                    session.qr_results.len(),
+                                    session.qr_copied,
+                                )
+                            })
+                            .unwrap_or_default()
+                    } else {
+                        Default::default()
+                    };
                 curr_keys[LAYER_TOOLBAR] = LayerKey::Toolbar {
                     bar_rect: layout.bar_rect,
                     active_tool: session.canvas.active_tool,
@@ -418,6 +517,13 @@ pub fn render_monitor_incremental(
                     toolbar_menu: session.toolbar_menu,
                     hovered_action: session.hovered_action,
                     can_undo: session.canvas.can_undo(),
+                    has_qr: layout.qr_button.is_some(),
+                    qr_text,
+                    qr_is_url,
+                    qr_index,
+                    qr_total,
+                    qr_copied,
+                    ocr_active: session.ocr_overlay.is_active(),
                 };
                 collect_toolbar_bounds(
                     session,
@@ -579,6 +685,39 @@ pub fn render_monitor_incremental(
         }
     }
 
+    // 1: 原图 OCR / 翻译叠加层（PixPin 风格扫描动画 + 可选中原文/译文卡片 + 迷你切换条）
+    if session.ocr_overlay.is_active() {
+        curr_keys[LAYER_OCR_OVERLAY] = LayerKey::OcrOverlay {
+            revision: session.ocr_overlay.revision,
+        };
+        collect_ocr_overlay_bounds(
+            &session.ocr_overlay,
+            mb,
+            scale,
+            mon_local,
+            &mut curr_rects[LAYER_OCR_OVERLAY],
+        );
+    }
+
+    // 9: 选区尺寸与坐标内联编辑条
+    if let Some(editor) = &session.size_editor {
+        let panel_rect = editor.layout().panel_rect;
+        if panel_rect.intersect(&mb).is_some() {
+            curr_keys[LAYER_SIZE_EDITOR] = LayerKey::SizeEditor {
+                panel_rect,
+                w_text: editor.w_text.clone(),
+                h_text: editor.h_text.clone(),
+                x_text: editor.x_text.clone(),
+                y_text: editor.y_text.clone(),
+                focus: editor.focus,
+                sel_anchor: editor.sel_anchor,
+                caret: editor.caret,
+                hovered: editor.hovered,
+            };
+            collect_size_editor_bounds(editor, mb, mon_local, &mut curr_rects[LAYER_SIZE_EDITOR]);
+        }
+    }
+
     // 首帧未初始化时执行一次全屏渲染并保存状态。
     if !state.initialized {
         let texts = render_monitor(session, monitor, cache, dst_bgra);
@@ -694,12 +833,16 @@ pub fn render_monitor_incremental(
 
     if redraw[LAYER_REGION] {
         if let Some((rect, with_handles)) = region_target {
+            let show_pill = session.size_editor.is_none();
+            let badge_highlighted = with_handles && session.hovered_size_badge && show_pill;
             draw_region_frame(
                 &mut surface,
                 rect,
                 mb,
                 scale,
                 with_handles,
+                badge_highlighted,
+                show_pill,
                 &session.region_label(rect),
                 &mut texts,
             );
@@ -731,6 +874,14 @@ pub fn render_monitor_incremental(
         if let Some(picker) = &session.color_picker {
             draw_color_picker(&mut surface, picker, mb, &mut texts);
         }
+    }
+    if redraw[LAYER_SIZE_EDITOR] {
+        if let Some(editor) = &session.size_editor {
+            draw_size_editor(&mut surface, editor, mb, &mut texts);
+        }
+    }
+    if redraw[LAYER_OCR_OVERLAY] && session.ocr_overlay.is_active() {
+        draw_ocr_overlay(&mut surface, &session.ocr_overlay, mb, scale, &mut texts);
     }
 
     state.prev_highlight = curr_highlight;
@@ -979,7 +1130,7 @@ mod tests {
             frame,
             vec![monitor.clone()],
             vec![SnapWindow {
-                hwnd: 1,
+                handle: 1,
                 bounds: PhysicalRect::new(120, 80, 900, 620),
                 elements: vec![
                     PhysicalRect::new(140, 100, 320, 400),
@@ -1095,7 +1246,7 @@ mod tests {
             &mut state,
         );
         let toolbar = session.toolbar_layout().expect("toolbar should exist");
-        for btn in [toolbar.buttons[0], toolbar.buttons[11], toolbar.buttons[14]] {
+        for btn in [toolbar.buttons[0], toolbar.buttons[12], toolbar.buttons[15]] {
             session.on_mouse_move(PhysicalPoint::new(
                 btn.rect.x + btn.rect.width as i32 / 2,
                 btn.rect.y + btn.rect.height as i32 / 2,
@@ -1268,6 +1419,152 @@ mod tests {
         session.confirm_color_picker();
         assert_step(
             "color-picker-confirmed-closed",
+            &session,
+            &mut inc_buf,
+            &mut ref_buf,
+            &mut state,
+        );
+
+        // 5.8 工具栏二维码图标出现、点击展开悬浮菜单、切换与复制反馈及收起增量渲染校验
+        session.set_qr_results(vec![
+            rustpin_ocr::QrDetection {
+                text: "https://github.com/just4pepsi/RustPin".into(),
+                is_url: true,
+            },
+            rustpin_ocr::QrDetection {
+                text: "RustPin 二维码纯文本内容".into(),
+                is_url: false,
+            },
+        ]);
+        assert_step(
+            "qr-toolbar-icon-shown",
+            &session,
+            &mut inc_buf,
+            &mut ref_buf,
+            &mut state,
+        );
+        let _ = session.trigger_toolbar(ToolbarAction::QrCode);
+        assert_step(
+            "qr-toolbar-menu-open",
+            &session,
+            &mut inc_buf,
+            &mut ref_buf,
+            &mut state,
+        );
+        session.step_qr(1);
+        session.qr_copied = true;
+        assert_step(
+            "qr-toolbar-menu-next-copied",
+            &session,
+            &mut inc_buf,
+            &mut ref_buf,
+            &mut state,
+        );
+        session.clear_qr();
+        assert_step(
+            "qr-toolbar-icon-cleared",
+            &session,
+            &mut inc_buf,
+            &mut ref_buf,
+            &mut state,
+        );
+
+        // 5.9 马赛克框选拖拽实时虚线框线与二次调整控点增量渲染校验
+        let _ = session.trigger_toolbar(ToolbarAction::Tool(ToolKind::Mosaic));
+        session.canvas.mosaic_mode = StrokeMode::Rect;
+        session.on_left_down(PhysicalPoint::new(380, 260));
+        session.on_mouse_move(PhysicalPoint::new(520, 340));
+        assert_step(
+            "mosaic-rect-draft-outline",
+            &session,
+            &mut inc_buf,
+            &mut ref_buf,
+            &mut state,
+        );
+        session.on_left_up(PhysicalPoint::new(520, 340));
+        assert!(session.canvas.active_mosaic_rect().is_some());
+        assert_step(
+            "mosaic-rect-active-handles",
+            &session,
+            &mut inc_buf,
+            &mut ref_buf,
+            &mut state,
+        );
+
+        // 5.10 箭头绘制、中点拖拽弯曲与句柄增量渲染校验
+        let _ = session.trigger_toolbar(ToolbarAction::SelectArrowGroupTool(ToolKind::Arrow));
+        session.on_left_down(PhysicalPoint::new(380, 420));
+        session.on_mouse_move(PhysicalPoint::new(600, 420));
+        session.on_left_up(PhysicalPoint::new(600, 420));
+        assert!(session.canvas.active_arrow().is_some());
+        assert_step(
+            "arrow-straight-handles",
+            &session,
+            &mut inc_buf,
+            &mut ref_buf,
+            &mut state,
+        );
+        session.on_left_down(PhysicalPoint::new(490, 420));
+        session.on_mouse_move(PhysicalPoint::new(490, 350));
+        assert_step(
+            "arrow-bent-curve-dragging",
+            &session,
+            &mut inc_buf,
+            &mut ref_buf,
+            &mut state,
+        );
+        session.on_left_up(PhysicalPoint::new(490, 350));
+        assert!(session.canvas.active_arrow().unwrap().2.is_some());
+        assert_step(
+            "arrow-bent-curve-committed",
+            &session,
+            &mut inc_buf,
+            &mut ref_buf,
+            &mut state,
+        );
+
+        // 5.11 点击选区左上角尺寸徽标弹出位置与宽高编辑器并确认更新选区
+        let badge_rect = {
+            let sel = session.selection.unwrap();
+            let scale = monitor.scale_factor().clamp(1.0, 3.0);
+            let local = compute_region_pill_local_rect(
+                sel,
+                monitor.bounds,
+                scale,
+                &session.region_label(sel),
+            )
+            .expect("size badge should exist");
+            PhysicalRect::new(
+                monitor.bounds.x + local.x,
+                monitor.bounds.y + local.y,
+                local.width,
+                local.height,
+            )
+        };
+        session.open_size_editor(badge_rect);
+        assert_step(
+            "size-editor-open",
+            &session,
+            &mut inc_buf,
+            &mut ref_buf,
+            &mut state,
+        );
+        if let Some(ed) = session.size_editor.as_mut() {
+            let _ = ed.push_char('3');
+            let _ = ed.push_char('6');
+            let _ = ed.push_char('0');
+            ed.cycle_focus(false);
+        }
+        assert_step(
+            "size-editor-typed",
+            &session,
+            &mut inc_buf,
+            &mut ref_buf,
+            &mut state,
+        );
+        assert!(session.confirm_size_editor());
+        assert_step(
+            "size-editor-confirmed",
             &session,
             &mut inc_buf,
             &mut ref_buf,

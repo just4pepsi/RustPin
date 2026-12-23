@@ -1,0 +1,134 @@
+import { Palette } from "../theme.slint";
+
+// ---------------------------------------------------------------------------
+// 主屏右下角非阻塞桌面通知卡片（支持悬停暂停倒计时、点击触发动作与关闭按钮）
+// ---------------------------------------------------------------------------
+export component ToastCard inherits Window {
+    title: "RustPin.ToastCard";
+    default-font-family: "Microsoft YaHei UI";
+    default-font-size: 13px;
+    no-frame: true;
+    always-on-top: true;
+    background: transparent;
+    width: 344px;
+    height: 78px;
+
+    in-out property <bool> dark-mode: false;
+    changed dark-mode => { Palette.dark = self.dark-mode; }
+
+    in-out property <string> card-title: "";
+    in-out property <string> subtitle: "";
+    in-out property <bool> clickable: false;
+
+    callback card-clicked();
+    callback dismiss-clicked();
+    callback hover-changed(bool);
+
+    card := Rectangle {
+        x: 6px;
+        y: 6px;
+        width: parent.width - 12px;
+        height: parent.height - 12px;
+        border-radius: 12px;
+        background: card-ta.has-hover && root.clickable
+            ? (Palette.dark ? #262e3ef5 : #f8fafcf7)
+            : (Palette.dark ? #1e2430f2 : #fffffff7);
+        border-width: 1px;
+        border-color: card-ta.has-hover && root.clickable
+            ? Palette.accent.with-alpha(0.5)
+            : Palette.border;
+        drop-shadow-blur: 12px;
+        drop-shadow-offset-y: 3px;
+        drop-shadow-color: Palette.dark ? #00000066 : #0f172a24;
+
+        card-ta := TouchArea {
+            width: parent.width;
+            height: parent.height;
+            mouse-cursor: root.clickable ? pointer : default;
+            clicked => {
+                if root.clickable {
+                    root.card-clicked();
+                } else {
+                    root.dismiss-clicked();
+                }
+            }
+            pointer-event(ev) => {
+                if ev.kind == PointerEventKind.down && ev.button == PointerEventButton.right {
+                    root.dismiss-clicked();
+                }
+            }
+            changed has-hover => {
+                root.hover-changed(self.has-hover || close-ta.has-hover);
+            }
+        }
+
+        // 左侧成功圆标
+        Rectangle {
+            x: 14px;
+            y: (parent.height - self.height) / 2;
+            width: 30px;
+            height: 30px;
+            border-radius: 15px;
+            background: #22c55e22;
+
+            Image {
+                width: 16px;
+                height: 16px;
+                source: @image-url("../../../../assets/icons/check.svg");
+                colorize: #16a34a;
+            }
+        }
+
+        // 标题与副标题
+        VerticalLayout {
+            x: 56px;
+            y: 12px;
+            width: parent.width - 56px - 34px;
+            height: parent.height - 24px;
+            spacing: 3px;
+            alignment: center;
+
+            Text {
+                text: root.card-title;
+                font-size: 13px;
+                font-weight: 700;
+                color: Palette.text-primary;
+                overflow: elide;
+            }
+
+            if root.subtitle != "": Text {
+                text: root.subtitle;
+                font-size: 12px;
+                color: Palette.text-muted;
+                overflow: elide;
+            }
+        }
+
+        // 右上角关闭按钮
+        Rectangle {
+            x: parent.width - 30px;
+            y: 8px;
+            width: 22px;
+            height: 22px;
+            border-radius: 6px;
+            background: close-ta.has-hover ? Palette.bg-btn-hover : transparent;
+
+            close-ta := TouchArea {
+                width: parent.width;
+                height: parent.height;
+                mouse-cursor: pointer;
+                clicked => { root.dismiss-clicked(); }
+                changed has-hover => {
+                    root.hover-changed(self.has-hover || card-ta.has-hover);
+                }
+            }
+
+            Image {
+                width: 12px;
+                height: 12px;
+                source: @image-url("../../../../assets/icons/x.svg");
+                colorize: close-ta.has-hover ? Palette.text-primary : Palette.text-muted;
+            }
+        }
+    }
+}

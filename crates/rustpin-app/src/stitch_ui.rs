@@ -1,73 +1,52 @@
 use std::cell::RefCell;
+#[cfg(target_os = "windows")]
 use std::mem::size_of;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use rustpin_capture::gdi::capture_gdi;
-use rustpin_core::{CapturedFrame, PhysicalPoint, PhysicalRect};
-use rustpin_platform::{save_png_with_dialog, write_image_to_clipboard, PlatformError};
+use rustpin_capture::capture_region;
+use rustpin_core::{CapturedFrame, PhysicalRect};
+use rustpin_platform::{
+    save_png_with_dialog, wait_compositor_frame, write_image_to_clipboard, PlatformError,
+    WindowHandle,
+};
 use rustpin_stitch::{ScrollStitcher, StitchDirection, StitchUpdate};
 use tracing::{error, info, warn};
-use windows::core::w;
-use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
-use windows::Win32::Graphics::Dwm::DwmFlush;
-use windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, InvalidateRect, HDC, PAINTSTRUCT};
-use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+#[cfg(target_os = "windows")]
+use windows::Win32::Foundation::{CloseHandle, HANDLE, LPARAM, POINT, WPARAM};
+#[cfg(target_os = "windows")]
 use windows::Win32::System::Threading::{
     CreateWaitableTimerExW, SetWaitableTimer, WaitForSingleObject,
     CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, INFINITE,
 };
+#[cfg(target_os = "windows")]
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     SendInput, INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_WHEEL, MOUSEINPUT,
-    VK_ESCAPE,
 };
+#[cfg(target_os = "windows")]
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GetCursorPos, GetSystemMetrics, GetWindowRect,
-    KillTimer, PostMessageW, RegisterClassW, SetCursorPos, SetTimer, SetWindowPos, ShowWindow,
-    WindowFromPoint, CS_HREDRAW, CS_VREDRAW, HWND_TOPMOST, SM_CXSCREEN, SM_CYSCREEN,
-    SWP_NOACTIVATE, SW_HIDE, SW_SHOWNOACTIVATE, WM_DESTROY, WM_ERASEBKGND, WM_HOTKEY, WM_KEYDOWN,
-    WM_LBUTTONDOWN, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_MOVE, WM_PAINT, WM_SETCURSOR,
-    WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_POPUP, WS_VISIBLE,
+    GetCursorPos, PostMessageW, SetCursorPos, WindowFromPoint, WM_MOUSEHWHEEL, WM_MOUSEWHEEL,
 };
 
+use crate::controller_bus::{self, ControllerMsg};
 use crate::floating_ui::{
-    apply_cursor, apply_rounded_window_region, begin_window_drag, blit_surface_with_texts,
-    compute_floating_bar_pos, compute_popover_placement, draw_toolbar_button_bg,
-    draw_toolbar_divider, draw_toolbar_shell, exclude_window_from_capture, mouse_point,
-    render_popover_menu_layered, toolbar_icon_color, track_mouse_leave, window_scale_factor,
-    CursorKind, FloatingTooltip, GlobalEscGuard, HollowFrameWindow, PopoverMenuSpec,
-    PopoverPlacement, WM_MOUSELEAVE,
-};
-use crate::icons::{
-    draw_autoscroll_icon, draw_chevron_icon, draw_horizontal_resize_icon, draw_image_edit_icon,
-    draw_vertical_resize_icon,
+    compute_floating_bar_pos, monitor_work_area_for_rect, scale_factor_for_rect, GlobalEscGuard,
+    HollowFrameWindow,
 };
 use crate::image_editor;
 use crate::pin;
-use crate::render::{draw_toolbar_icon, Surface};
-use crate::session::ToolbarAction;
-use crate::text::{FontSet, TextAlign, TextRun, TextStyle};
-use crate::theme::{
-    ToolbarTheme, ACCENT, SUCCESS_GREEN, TEXT_MUTED, TOOLBAR_ACTIVE, TOOLBAR_BORDER, TOOLBAR_HOVER,
-    TOOLBAR_ICON,
-};
-
-const STITCH_BAR_CLASS: windows::core::PCWSTR = w!("RustPin.StitchBarWindow");
-const STITCH_PREVIEW_CLASS: windows::core::PCWSTR = w!("RustPin.StitchPreviewWindow");
-const STITCH_POPUP_CLASS: windows::core::PCWSTR = w!("RustPin.StitchPopupWindow");
+use crate::render::Surface;
+use crate::theme::{ACCENT, SUCCESS_GREEN};
 
 const DIRECTION_OPTIONS: [StitchDirection; 2] =
     [StitchDirection::Vertical, StitchDirection::Horizontal];
-const DIRECTION_MENU_ITEMS: [&str; 2] = ["纵向（向下）", "横向（向右）"];
-const DIRECTION_POPUP_WIDTH_BASE: f32 = 136.0;
+pub(crate) const DIRECTION_MENU_ITEMS: [&str; 2] = ["纵向（向下）", "横向（向右）"];
 
-const TIMER_CAPTURE: usize = 1;
-const TIMER_ANIM: usize = 2;
-const HOTKEY_ESC_STITCH: i32 = 0x5101;
-const CAPTURE_TICK_MS: u32 = 80;
-const ANIM_TICK_MS: u32 = 50;
+/// 注册在主控制器窗口上的长截图 Esc 热键 ID。
+pub const HOTKEY_ESC_STITCH: i32 = 0x5101;
+
+const CAPTURE_TICK_MS: u64 = 80;
 const AUTO_SCROLL_TICK_MS: u64 = 16;
 const AUTO_SCROLL_IDLE: Duration = Duration::from_millis(1400);
 const AUTO_SCROLL_INITIAL_IDLE: Duration = Duration::from_millis(2800);
@@ -76,7 +55,54 @@ const COARSE_FULL_DELTA: i16 = 120;
 const COARSE_POST_DELAY: Duration = Duration::from_millis(550);
 const SEND_INPUT_FALLBACK_DELAY: Duration = Duration::from_millis(1050);
 /// `SYNCHRONIZE | TIMER_MODIFY_STATE`，满足高精度等待计时器设置与等待的最小权限。
+#[cfg(target_os = "windows")]
 const WAITABLE_TIMER_ACCESS: u32 = 0x0010_0002;
+
+/// 发送给 Slint 长截图工具栏的轻量视图快照。
+#[derive(Debug, Clone)]
+pub(crate) struct StitchBarSnapshot {
+    pub size_label: String,
+    pub is_horizontal: bool,
+    pub auto_scrolling: bool,
+    pub popup_open: bool,
+    pub selected_direction: i32,
+    pub popup_anchor_x: f32,
+    pub pos: Option<(i32, i32)>,
+}
+
+/// 发送给 Slint 长截图侧边实时缩略图预览窗的帧快照。
+#[derive(Debug, Clone)]
+pub(crate) struct StitchPreviewSnapshot {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+    pub bgra: Vec<u8>,
+}
+
+/// 由 Slint 长截图工具栏发回主线程的事件。
+#[derive(Debug, Clone)]
+pub(crate) enum StitchBarEvent {
+    Button {
+        kind: String,
+        anchor_x: f32,
+    },
+    SelectDirection(usize),
+    DismissPopup,
+    DragStarted,
+    DragEnded,
+    Escape,
+    HwndsChanged {
+        bar: PhysicalRect,
+        bar_hwnd: isize,
+        popup_hwnd: isize,
+        preview_hwnd: isize,
+    },
+}
+
+pub(crate) fn post_bar_event(event: StitchBarEvent) {
+    controller_bus::send(ControllerMsg::StitchBarEvent(event));
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ScrollStepMode {
@@ -180,10 +206,12 @@ impl AutoScrollDriver {
 }
 
 /// Windows 高精度等待计时器（RAII 句柄），避免默认 15.6ms 系统时钟粒度导致 60Hz 滚动节拍抖动。
+#[cfg(target_os = "windows")]
 struct HighResWaitTimer {
     handle: Option<HANDLE>,
 }
 
+#[cfg(target_os = "windows")]
 impl HighResWaitTimer {
     fn new() -> Self {
         let handle = unsafe {
@@ -215,12 +243,30 @@ impl HighResWaitTimer {
     }
 }
 
+#[cfg(target_os = "windows")]
 impl Drop for HighResWaitTimer {
     fn drop(&mut self) {
         if let Some(h) = self.handle.take() {
             unsafe {
                 let _ = CloseHandle(h);
             }
+        }
+    }
+}
+
+/// 非 Windows 平台计时器占位实现，直接委托给 `std::thread::sleep`。
+#[cfg(not(target_os = "windows"))]
+struct HighResWaitTimer;
+
+#[cfg(not(target_os = "windows"))]
+impl HighResWaitTimer {
+    fn new() -> Self {
+        Self
+    }
+
+    fn sleep(&self, dur: Duration) {
+        if !dur.is_zero() {
+            std::thread::sleep(dur);
         }
     }
 }
@@ -344,137 +390,11 @@ impl Drop for AutoScrollController {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum StitchBtn {
-    Direction,
-    AutoScroll,
-    Annotate,
-    Pin,
-    Save,
-    Cancel,
-    Copy,
-}
-
-impl StitchBtn {
-    const fn tooltip_parts(
-        self,
-        direction: StitchDirection,
-        auto_scrolling: bool,
-    ) -> (&'static str, &'static [&'static str]) {
-        match self {
-            Self::Direction => ("切换拼接方向", &[]),
-            Self::AutoScroll => {
-                if auto_scrolling {
-                    ("停止滚动", &[])
-                } else {
-                    match direction {
-                        StitchDirection::Vertical => ("自动向下滚动", &[]),
-                        StitchDirection::Horizontal => ("自动向右滚动", &[]),
-                    }
-                }
-            }
-            Self::Annotate => ("编辑图片", &[]),
-            Self::Pin => ("贴图", &[]),
-            Self::Save => ("保存", &[]),
-            Self::Cancel => ("取消", &["Esc"]),
-            Self::Copy => ("复制", &[]),
-        }
-    }
-}
-
-#[derive(Clone, Copy)]
-struct StitchBtnRect {
-    kind: StitchBtn,
-    rect: PhysicalRect,
-}
-
-struct StitchBarLayout {
-    m: ToolbarTheme,
-    width: i32,
-    grip_rect: PhysicalRect,
-    size_rect: PhysicalRect,
-    arrow_cx: f32,
-    divider_x: i32,
-    dir_pill_rect: PhysicalRect,
-    buttons: [StitchBtnRect; 6],
-}
-
-impl StitchBarLayout {
-    fn compute(scale: f32) -> Self {
-        let m = ToolbarTheme::for_scale(scale);
-        let s = m.scale;
-        let div_w = m.divider_w;
-        let size_w = (114.0 * s).round() as i32;
-        let arrow_w = (22.0 * s).round() as i32;
-        let dir_w = (76.0 * s).round() as i32;
-        let dir_h = (32.0 * s).round() as i32;
-        let by = m.pad_y;
-
-        let mut cx = m.pad_x;
-        let grip_rect = PhysicalRect::new(cx, by, m.grip_w as u32, m.btn_size as u32);
-        cx += m.grip_w + m.gap;
-
-        let size_rect = PhysicalRect::new(cx, by, size_w as u32, m.btn_size as u32);
-        cx += size_w;
-
-        let arrow_cx = cx as f32 + arrow_w as f32 * 0.5;
-        cx += arrow_w;
-
-        let divider_x = cx + div_w / 2;
-        cx += div_w;
-
-        let dir_y = (m.bar_h - dir_h) / 2;
-        let dir_pill_rect = PhysicalRect::new(cx, dir_y, dir_w as u32, dir_h as u32);
-        cx += dir_w + (8.0 * s).round() as i32;
-
-        let kinds = [
-            StitchBtn::AutoScroll,
-            StitchBtn::Annotate,
-            StitchBtn::Pin,
-            StitchBtn::Save,
-            StitchBtn::Cancel,
-            StitchBtn::Copy,
-        ];
-        let mut buttons = [StitchBtnRect {
-            kind: StitchBtn::Copy,
-            rect: PhysicalRect::default(),
-        }; 6];
-        for (i, kind) in kinds.into_iter().enumerate() {
-            buttons[i] = StitchBtnRect {
-                kind,
-                rect: PhysicalRect::new(cx, by, m.btn_size as u32, m.btn_size as u32),
-            };
-            cx += m.btn_size + m.gap;
-        }
-        let width = cx - m.gap + m.pad_x;
-
-        Self {
-            m,
-            width,
-            grip_rect,
-            size_rect,
-            arrow_cx,
-            divider_x,
-            dir_pill_rect,
-            buttons,
-        }
-    }
-
-    fn hit_button(&self, pt: PhysicalPoint) -> Option<StitchBtnRect> {
-        if self.dir_pill_rect.contains(pt) {
-            return Some(StitchBtnRect {
-                kind: StitchBtn::Direction,
-                rect: self.dir_pill_rect,
-            });
-        }
-        self.buttons.iter().copied().find(|b| b.rect.contains(pt))
-    }
-}
-
 struct PreviewMetrics {
     direction: StitchDirection,
     x: i32,
     y: i32,
+    min_y: i32,
     bottom_anchor: i32,
     width: i32,
     height: i32,
@@ -488,10 +408,13 @@ impl PreviewMetrics {
         direction: StitchDirection,
         scale: f32,
         bar_rect: PhysicalRect,
-        screen_w: i32,
-        screen_h: i32,
+        bounds: PhysicalRect,
     ) -> Self {
         let gap = (10.0 * scale).round() as i32;
+        let min_x = bounds.x + 8;
+        let max_x = bounds.right() - 8;
+        let min_y = bounds.y + 8;
+        let max_y = bounds.bottom() - 8;
         match direction {
             StitchDirection::Vertical => {
                 let width = (rect.width as f32 * 0.22)
@@ -499,30 +422,31 @@ impl PreviewMetrics {
                     .clamp(150.0 * scale, 220.0 * scale) as i32;
 
                 // 优先停靠在选区左侧底齐，左侧空间不足时自动切到右侧
-                let x = if rect.x - gap - width >= 8 {
+                let x = if rect.x - gap - width >= min_x {
                     rect.x - gap - width
-                } else if rect.right() + gap + width + 8 <= screen_w {
+                } else if rect.right() + gap + width <= max_x {
                     rect.right() + gap
-                } else if rect.x > screen_w - rect.right() {
-                    8
+                } else if rect.x - bounds.x > bounds.right() - rect.right() {
+                    min_x
                 } else {
-                    (screen_w - width - 8).max(8)
+                    (max_x - width).max(min_x)
                 };
 
-                let bottom_anchor = rect.bottom().min(screen_h - 8);
+                let bottom_anchor = rect.bottom().min(max_y);
                 let max_height = (rect.height as i32)
-                    .min((bottom_anchor - 8).max(120))
+                    .min((bottom_anchor - min_y).max(120))
                     .max(120);
 
                 let init_h =
                     ((rect.height as u64 * width as u64) / rect.width.max(1) as u64) as i32;
                 let height = init_h.clamp((64.0 * scale).round() as i32, max_height);
-                let y = (bottom_anchor - height).max(8);
+                let y = (bottom_anchor - height).max(min_y);
 
                 Self {
                     direction,
                     x,
                     y,
+                    min_y,
                     bottom_anchor,
                     width,
                     height,
@@ -538,25 +462,23 @@ impl PreviewMetrics {
 
                 // 避开悬浮工具栏：默认停靠在选区正上方，空间不足或工具栏在上方时自动避让至下方
                 let y = if !bar_above {
-                    if rect.y - gap - height >= 8 {
+                    if rect.y - gap - height >= min_y {
                         rect.y - gap - height
-                    } else if bar_rect.bottom() + gap + height + 8 <= screen_h {
+                    } else if bar_rect.bottom() + gap + height <= max_y {
                         bar_rect.bottom() + gap
                     } else {
-                        8
+                        min_y
                     }
-                } else if rect.bottom() + gap + height + 8 <= screen_h {
+                } else if rect.bottom() + gap + height <= max_y {
                     rect.bottom() + gap
-                } else if bar_rect.y - gap - height >= 8 {
+                } else if bar_rect.y - gap - height >= min_y {
                     bar_rect.y - gap - height
                 } else {
-                    (screen_h - height - 8).max(8)
+                    (max_y - height).max(min_y)
                 };
 
-                let x = rect.x.clamp(8, (screen_w - 120 - 8).max(8));
-                let max_width = (rect.width as i32)
-                    .min((screen_w - x - 8).max(120))
-                    .max(120);
+                let x = rect.x.clamp(min_x, (max_x - 120).max(min_x));
+                let max_width = (rect.width as i32).min((max_x - x).max(120)).max(120);
                 let init_w =
                     ((rect.width as u64 * height as u64) / rect.height.max(1) as u64) as i32;
                 let width = init_w.clamp((80.0 * scale).round() as i32, max_width);
@@ -565,6 +487,7 @@ impl PreviewMetrics {
                     direction,
                     x,
                     y,
+                    min_y,
                     bottom_anchor: y + height,
                     width,
                     height,
@@ -581,7 +504,7 @@ impl PreviewMetrics {
                 let scaled_h =
                     ((total_h as u64 * self.width as u64) / total_w.max(1) as u64) as i32;
                 let height = scaled_h.clamp((64.0 * scale).round() as i32, self.max_height);
-                let top_y = (self.bottom_anchor - height).max(8);
+                let top_y = (self.bottom_anchor - height).max(self.min_y);
                 (self.x, top_y, self.width, height)
             }
             StitchDirection::Horizontal => {
@@ -600,30 +523,45 @@ impl PreviewMetrics {
 
 struct StitchSessionState {
     rect: PhysicalRect,
-    frame: HollowFrameWindow,
-    bar_hwnd: HWND,
-    preview_hwnd: HWND,
-    popup_hwnd: HWND,
-    tooltip: FloatingTooltip,
+    scale: f32,
+    _frame: HollowFrameWindow,
+    preview_hwnd_raw: isize,
+    bar_hwnd_raw: isize,
+    popup_hwnd_raw: isize,
+    bar_rect: PhysicalRect,
     esc_guard: GlobalEscGuard,
-    layout: StitchBarLayout,
     preview: PreviewMetrics,
-    fonts: FontSet,
-    bgra: Vec<u8>,
     preview_bgra: Vec<u8>,
     direction: StitchDirection,
     stitcher: ScrollStitcher,
     auto_scroll: AutoScrollController,
     capture_err_logged: bool,
-    scroll_anim_phase: f32,
-    hovered: Option<StitchBtn>,
-    hovering_grip: bool,
     dragging_bar: bool,
-    tracking_mouse: bool,
     popup_open: bool,
-    popup_placement: Option<PopoverPlacement>,
-    popup_hovered: Option<usize>,
-    tracking_popup: bool,
+    popup_anchor_x: f32,
+    capture_timer: slint::Timer,
+}
+
+impl StitchSessionState {
+    fn bar_snapshot(&self, pos: Option<(i32, i32)>) -> StitchBarSnapshot {
+        StitchBarSnapshot {
+            size_label: format!(
+                "{}×{}",
+                self.stitcher.total_width(),
+                self.stitcher.total_height()
+            ),
+            is_horizontal: self.direction == StitchDirection::Horizontal,
+            auto_scrolling: self.auto_scroll.is_active(),
+            popup_open: self.popup_open,
+            selected_direction: direction_index(self.direction) as i32,
+            popup_anchor_x: self.popup_anchor_x,
+            pos,
+        }
+    }
+}
+
+fn sync_stitch_bar(state: &StitchSessionState) {
+    crate::settings_ui::show_stitch_bar(state.bar_snapshot(None));
 }
 
 thread_local! {
@@ -635,161 +573,63 @@ pub fn is_active() -> bool {
     ACTIVE_STITCH.with(|slot| slot.borrow().is_some())
 }
 
-/// 启动长截图悬浮框、侧边实时缩略图预览窗与自绘白底圆角工具栏
-pub fn spawn_stitch_session(rect: PhysicalRect) -> Result<(), PlatformError> {
+/// 启动长截图悬浮框、侧边实时缩略图预览窗与 Slint 控制工具栏。
+pub fn spawn_stitch_session(owner: WindowHandle, rect: PhysicalRect) -> Result<(), PlatformError> {
     close_active_stitch();
 
-    // 等待 DWM 完成上一帧合成，确保刚关闭的全屏截图蒙层已从桌面表面移除，避免首帧误抓暗色蒙层残影。
-    unsafe {
-        let _ = DwmFlush();
-        let _ = DwmFlush();
-    }
+    // 等待桌面合成器完成帧提交，确保刚关闭的全屏截图蒙层已从桌面表面移除，避免首帧误抓暗色蒙层残影。
+    wait_compositor_frame();
+    wait_compositor_frame();
 
-    let first_frame = capture_gdi(rect).map_err(|_| windows::core::Error::from_win32())?;
+    let first_frame = capture_region(rect)
+        .map_err(|err| PlatformError::Native(format!("initial capture failed: {err}")))?;
     let direction = StitchDirection::Vertical;
     let stitcher = ScrollStitcher::with_direction(&first_frame, direction);
 
-    let frame = HollowFrameWindow::new(rect, ACCENT)?;
-    let scale = window_scale_factor(frame.hwnd());
-    let layout = StitchBarLayout::compute(scale);
-    let (bar_x, bar_y) = compute_floating_bar_pos(rect, layout.width, layout.m.bar_h, scale);
-    let bar_rect = PhysicalRect::new(bar_x, bar_y, layout.width as u32, layout.m.bar_h as u32);
+    let frame = HollowFrameWindow::new(rect, ACCENT);
+    let scale = scale_factor_for_rect(rect);
+    let bar_w = (378.0 * scale).round() as i32;
+    let bar_h = (54.0 * scale).round() as i32;
+    let (bar_x, bar_y) = compute_floating_bar_pos(rect, bar_w, bar_h, scale);
+    let bar_rect = PhysicalRect::new(bar_x, bar_y, bar_w as u32, bar_h as u32);
 
-    let screen_w = unsafe { GetSystemMetrics(SM_CXSCREEN) };
-    let screen_h = unsafe { GetSystemMetrics(SM_CYSCREEN) };
-    let preview = PreviewMetrics::compute(rect, direction, scale, bar_rect, screen_w, screen_h);
+    let bounds = monitor_work_area_for_rect(rect);
+    let preview = PreviewMetrics::compute(rect, direction, scale, bar_rect, bounds);
 
-    let hinstance = unsafe { GetModuleHandleW(None)? };
-    let bar_wc = WNDCLASSW {
-        style: CS_HREDRAW | CS_VREDRAW,
-        lpfnWndProc: Some(bar_wnd_proc),
-        hInstance: hinstance.into(),
-        lpszClassName: STITCH_BAR_CLASS,
-        ..Default::default()
-    };
-    let preview_wc = WNDCLASSW {
-        style: CS_HREDRAW | CS_VREDRAW,
-        lpfnWndProc: Some(preview_wnd_proc),
-        hInstance: hinstance.into(),
-        lpszClassName: STITCH_PREVIEW_CLASS,
-        ..Default::default()
-    };
-    let popup_wc = WNDCLASSW {
-        style: CS_HREDRAW | CS_VREDRAW,
-        lpfnWndProc: Some(popup_wnd_proc),
-        hInstance: hinstance.into(),
-        lpszClassName: STITCH_POPUP_CLASS,
-        ..Default::default()
-    };
-    unsafe {
-        RegisterClassW(&bar_wc);
-        RegisterClassW(&preview_wc);
-        RegisterClassW(&popup_wc);
-    }
-
-    let bar_hwnd = unsafe {
-        CreateWindowExW(
-            WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
-            STITCH_BAR_CLASS,
-            w!("RustPin 长截图"),
-            WS_POPUP | WS_VISIBLE,
-            bar_x,
-            bar_y,
-            layout.width,
-            layout.m.bar_h,
-            None,
-            None,
-            hinstance,
-            None,
-        )?
-    };
-    apply_rounded_window_region(
-        bar_hwnd,
-        layout.width,
-        layout.m.bar_h,
-        layout.m.bar_radius.round() as i32,
+    let esc_guard = GlobalEscGuard::register(owner, HOTKEY_ESC_STITCH);
+    let preview_bgra = vec![0u8; preview.max_buffer_bytes()];
+    let capture_timer = slint::Timer::default();
+    capture_timer.start(
+        slint::TimerMode::Repeated,
+        Duration::from_millis(CAPTURE_TICK_MS),
+        on_capture_timer,
     );
 
-    let preview_hwnd = unsafe {
-        CreateWindowExW(
-            WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
-            STITCH_PREVIEW_CLASS,
-            w!(""),
-            WS_POPUP | WS_VISIBLE,
-            preview.x,
-            preview.y,
-            preview.width,
-            preview.height,
-            None,
-            None,
-            hinstance,
-            None,
-        )?
+    let mut state = StitchSessionState {
+        rect,
+        scale,
+        _frame: frame,
+        preview_hwnd_raw: 0,
+        bar_hwnd_raw: 0,
+        popup_hwnd_raw: 0,
+        bar_rect,
+        esc_guard,
+        preview,
+        preview_bgra,
+        direction,
+        stitcher,
+        auto_scroll: AutoScrollController::new(Instant::now()),
+        capture_err_logged: false,
+        dragging_bar: false,
+        popup_open: false,
+        popup_anchor_x: 0.0,
+        capture_timer,
     };
-
-    let popup_hwnd = unsafe {
-        CreateWindowExW(
-            WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED,
-            STITCH_POPUP_CLASS,
-            w!(""),
-            WS_POPUP,
-            bar_x,
-            bar_y,
-            1,
-            1,
-            None,
-            None,
-            hinstance,
-            None,
-        )?
-    };
-
-    let esc_guard = GlobalEscGuard::register(bar_hwnd, HOTKEY_ESC_STITCH);
-    let tooltip = FloatingTooltip::new(scale)?;
-    // 仅排除悬浮控制窗（HollowFrameWindow 已通过镂空 HRGN 严格位于选区外，避免 Win10 抓屏异常）；
-    // exclude_window_from_capture 内部会检测 Win10 2004+，旧版系统自动跳过以防黑块。
-    for aux_hwnd in [bar_hwnd, preview_hwnd, popup_hwnd, tooltip.hwnd()] {
-        exclude_window_from_capture(aux_hwnd);
-    }
-    let bgra = vec![0u8; (layout.width as usize) * (layout.m.bar_h as usize) * 4];
-    let preview_bgra = vec![0u8; preview.max_buffer_bytes()];
-    let fonts = FontSet::new(scale);
-
-    ACTIVE_STITCH.with(|slot| {
-        *slot.borrow_mut() = Some(StitchSessionState {
-            rect,
-            frame,
-            bar_hwnd,
-            preview_hwnd,
-            popup_hwnd,
-            tooltip,
-            esc_guard,
-            layout,
-            preview,
-            fonts,
-            bgra,
-            preview_bgra,
-            direction,
-            stitcher,
-            auto_scroll: AutoScrollController::new(Instant::now()),
-            capture_err_logged: false,
-            scroll_anim_phase: 0.0,
-            hovered: None,
-            hovering_grip: false,
-            dragging_bar: false,
-            tracking_mouse: false,
-            popup_open: false,
-            popup_placement: None,
-            popup_hovered: None,
-            tracking_popup: false,
-        });
-    });
-
-    unsafe {
-        SetTimer(bar_hwnd, TIMER_CAPTURE, CAPTURE_TICK_MS, None);
-        let _ = InvalidateRect(bar_hwnd, None, false);
-        let _ = InvalidateRect(preview_hwnd, None, false);
-    }
+    let init_snap = state.bar_snapshot(Some((bar_x, bar_y)));
+    let preview_snap = build_preview_snapshot(&mut state);
+    ACTIVE_STITCH.with(|slot| *slot.borrow_mut() = Some(state));
+    crate::settings_ui::show_stitch_bar(init_snap);
+    crate::settings_ui::show_stitch_preview(preview_snap);
 
     info!(
         width = rect.width,
@@ -800,16 +640,12 @@ pub fn spawn_stitch_session(rect: PhysicalRect) -> Result<(), PlatformError> {
 }
 
 fn close_active_stitch() {
+    crate::settings_ui::hide_stitch_bar();
     let old = ACTIVE_STITCH.with(|slot| slot.borrow_mut().take());
     if let Some(mut state) = old {
+        state.capture_timer.stop();
         state.auto_scroll.stop();
-        unsafe {
-            let _ = KillTimer(state.bar_hwnd, TIMER_CAPTURE);
-            let _ = KillTimer(state.bar_hwnd, TIMER_ANIM);
-            let _ = DestroyWindow(state.popup_hwnd);
-            let _ = DestroyWindow(state.preview_hwnd);
-            let _ = DestroyWindow(state.bar_hwnd);
-        }
+        drop(state);
         crate::memory::reclaim_after_transient_close();
     }
 }
@@ -821,132 +657,31 @@ fn direction_index(direction: StitchDirection) -> usize {
     }
 }
 
-fn render_direction_popup(state: &StitchSessionState) {
-    let Some(placement) = state.popup_placement.as_ref() else {
-        return;
-    };
-    let spec = PopoverMenuSpec {
-        title: "拼接方向",
-        items: &DIRECTION_MENU_ITEMS,
-        selected: direction_index(state.direction),
-        hovered: state.popup_hovered,
-    };
-    render_popover_menu_layered(
-        state.popup_hwnd,
-        placement,
-        &spec,
-        &state.fonts,
-        state.layout.m.scale,
-    );
-}
-
-fn update_direction_popup_placement(state: &mut StitchSessionState) -> bool {
-    if !state.popup_open {
-        state.popup_placement = None;
-        return false;
-    }
-    let scale = state.layout.m.scale;
-    let card_w = (DIRECTION_POPUP_WIDTH_BASE * scale).round() as i32;
-    state.popup_placement = compute_popover_placement(
-        state.bar_hwnd,
-        state.layout.dir_pill_rect,
-        card_w,
-        DIRECTION_MENU_ITEMS.len(),
-        scale,
-    );
-    state.popup_placement.is_some()
-}
-
-fn set_popup_open(state: &mut StitchSessionState, open: bool) {
-    if state.popup_open == open {
-        return;
-    }
-    state.popup_open = open;
-    state.popup_hovered = None;
-    if open {
-        state.tooltip.hide();
-        if update_direction_popup_placement(state) {
-            render_direction_popup(state);
-            unsafe {
-                let _ = ShowWindow(state.popup_hwnd, SW_SHOWNOACTIVATE);
-            }
-        }
-    } else {
-        state.popup_placement = None;
-        unsafe {
-            let _ = ShowWindow(state.popup_hwnd, SW_HIDE);
-        }
-    }
-    unsafe {
-        let _ = InvalidateRect(state.bar_hwnd, None, false);
-    }
-}
-
 fn switch_stitch_direction(state: &mut StitchSessionState, new_dir: StitchDirection) {
-    set_popup_open(state, false);
+    state.popup_open = false;
     if new_dir == state.direction {
+        sync_stitch_bar(state);
         return;
     }
 
     if state.auto_scroll.is_active() {
         state.auto_scroll.stop();
-        unsafe {
-            let _ = KillTimer(state.bar_hwnd, TIMER_ANIM);
-        }
     }
-    state.scroll_anim_phase = 0.0;
     state.direction = new_dir;
 
-    if let Ok(fresh) = capture_gdi(state.rect) {
+    if let Ok(fresh) = capture_region(state.rect) {
         state.stitcher = ScrollStitcher::with_direction(&fresh, new_dir);
     }
 
-    let mut bar_rc = RECT::default();
-    let bar_rect = unsafe {
-        if GetWindowRect(state.bar_hwnd, &mut bar_rc).is_ok() {
-            PhysicalRect::new(
-                bar_rc.left,
-                bar_rc.top,
-                (bar_rc.right - bar_rc.left).max(1) as u32,
-                (bar_rc.bottom - bar_rc.top).max(1) as u32,
-            )
-        } else {
-            PhysicalRect::new(
-                state.rect.x,
-                state.rect.bottom(),
-                state.layout.width as u32,
-                state.layout.m.bar_h as u32,
-            )
-        }
-    };
-    let screen_w = unsafe { GetSystemMetrics(SM_CXSCREEN) };
-    let screen_h = unsafe { GetSystemMetrics(SM_CYSCREEN) };
-    state.preview = PreviewMetrics::compute(
-        state.rect,
-        new_dir,
-        state.layout.m.scale,
-        bar_rect,
-        screen_w,
-        screen_h,
-    );
+    let bounds = monitor_work_area_for_rect(state.rect);
+    state.preview =
+        PreviewMetrics::compute(state.rect, new_dir, state.scale, state.bar_rect, bounds);
     let min_bytes = state.preview.max_buffer_bytes();
     if state.preview_bgra.len() < min_bytes {
         state.preview_bgra.resize(min_bytes, 0);
     }
-
-    unsafe {
-        let _ = SetWindowPos(
-            state.preview_hwnd,
-            HWND_TOPMOST,
-            state.preview.x,
-            state.preview.y,
-            state.preview.width,
-            state.preview.height,
-            SWP_NOACTIVATE,
-        );
-        let _ = InvalidateRect(state.bar_hwnd, None, false);
-        let _ = InvalidateRect(state.preview_hwnd, None, false);
-    }
+    sync_preview_window(state);
+    sync_stitch_bar(state);
     info!(
         direction = new_dir.label(),
         "switched long screenshot direction"
@@ -959,6 +694,7 @@ fn export_snapshot() -> Option<CapturedFrame> {
 
 /// 直接向选区中心下的目标窗口投递平滑滚轮消息（纵向 `WM_MOUSEWHEEL` / 横向 `WM_MOUSEHWHEEL`），
 /// 全程不移动系统鼠标指针，彻底消除光标闪烁；返回是否成功投递至非本应用的目标窗口。
+#[cfg(target_os = "windows")]
 fn post_smooth_wheel_scroll(
     rect: PhysicalRect,
     direction: StitchDirection,
@@ -984,10 +720,22 @@ fn post_smooth_wheel_scroll(
     }
 }
 
+/// 非 Windows 平台暂未接入自动滚动消息投递，返回 `false` 退化为手动滚动。
+#[cfg(not(target_os = "windows"))]
+fn post_smooth_wheel_scroll(
+    _rect: PhysicalRect,
+    _direction: StitchDirection,
+    _step_magnitude: i16,
+    _excluded_hwnds: [isize; 5],
+) -> bool {
+    false
+}
+
 /// 硬件级 `SendInput` 滚轮兜底：用于 Win10 UWP、资源管理器、微信/Qt、Firefox 等忽略 `PostMessageW` 的窗口。
 ///
 /// 若当前光标位于选区之外（例如停在“停止滚动”按钮上），仅在发送滚轮的 15ms 内短暂移至选区中心再自动归位，
 /// 既保证 `win32k` 将真实滚轮事件路由到选区下窗口，又不影响用户随时点击停止。
+#[cfg(target_os = "windows")]
 fn send_input_wheel_scroll(
     rect: PhysicalRect,
     direction: StitchDirection,
@@ -1044,42 +792,33 @@ fn send_input_wheel_scroll(
     }
 }
 
+/// 非 Windows 平台硬件级滚轮注入占位（待接入 macOS `CGEvent` 滚轮事件），优雅降级为手动滚动。
+#[cfg(not(target_os = "windows"))]
+fn send_input_wheel_scroll(
+    _rect: PhysicalRect,
+    _direction: StitchDirection,
+    _step_magnitude: i16,
+    _timer: &HighResWaitTimer,
+) {
+}
+
 fn sync_preview_window(state: &mut StitchSessionState) {
     let (nx, ny, nw, nh) = state.preview.desired_rect(
         state.stitcher.total_width(),
         state.stitcher.total_height(),
-        state.layout.m.scale,
+        state.scale,
     );
-    if nx != state.preview.x
-        || ny != state.preview.y
-        || nw != state.preview.width
-        || nh != state.preview.height
-    {
-        state.preview.x = nx;
-        state.preview.y = ny;
-        state.preview.width = nw;
-        state.preview.height = nh;
-        unsafe {
-            let _ = SetWindowPos(
-                state.preview_hwnd,
-                HWND_TOPMOST,
-                nx,
-                ny,
-                nw,
-                nh,
-                SWP_NOACTIVATE,
-            );
-        }
-    }
-    unsafe {
-        let _ = InvalidateRect(state.preview_hwnd, None, false);
-    }
+    state.preview.x = nx;
+    state.preview.y = ny;
+    state.preview.width = nw;
+    state.preview.height = nh;
+    crate::settings_ui::show_stitch_preview(build_preview_snapshot(state));
 }
 
-fn render_preview_window(state: &mut StitchSessionState, hdc: HDC) {
-    let w = state.preview.width;
-    let h = state.preview.height;
-    let border = (2.0 * state.layout.m.scale).round().max(2.0) as i32;
+fn build_preview_snapshot(state: &mut StitchSessionState) -> StitchPreviewSnapshot {
+    let w = state.preview.width.max(1);
+    let h = state.preview.height.max(1);
+    let border = (2.0 * state.scale).round().max(2.0) as i32;
 
     let total_w = state.stitcher.total_width().max(1) as usize;
     let total_h = state.stitcher.total_height().max(1) as usize;
@@ -1111,7 +850,6 @@ fn render_preview_window(state: &mut StitchSessionState, hdc: HDC) {
     }
     let slice = &mut state.preview_bgra[..byte_len];
 
-    // 铺满纯画面缩略图（无标题栏、无白边）
     state.stitcher.render_preview_into(
         slice,
         w as usize,
@@ -1125,13 +863,11 @@ fn render_preview_window(state: &mut StitchSessionState, hdc: HDC) {
 
     {
         let mut surface = Surface::new(w as usize, h as usize, slice);
-        // 外围蓝色边框（已拼接区域）
         surface.fill_rect(0, 0, w, border, ACCENT);
         surface.fill_rect(0, h - border, w, border, ACCENT);
         surface.fill_rect(0, 0, border, h, ACCENT);
         surface.fill_rect(w - border, 0, border, h, ACCENT);
 
-        // 当前可视采集区绿色高亮框（纵向位于底部，横向位于右侧）
         match state.direction {
             StitchDirection::Vertical => {
                 let cur_h = ((frame_h as u64 * h as u64) / src_axis_len.max(1) as u64)
@@ -1154,514 +890,196 @@ fn render_preview_window(state: &mut StitchSessionState, hdc: HDC) {
         }
     }
 
-    blit_surface_with_texts(hdc, w, h, slice, &state.fonts, &[]);
-}
-
-fn render_stitch_bar(state: &mut StitchSessionState, hdc: HDC) {
-    let m = state.layout.m;
-    let w = state.layout.width;
-    let h = m.bar_h;
-    let s = m.scale;
-    let horizontal = state.direction == StitchDirection::Horizontal;
-
-    let mut texts = Vec::with_capacity(4);
-    {
-        let mut surface = Surface::new(w as usize, h as usize, &mut state.bgra);
-        draw_toolbar_shell(&mut surface, w, h, state.layout.grip_rect, m);
-
-        let cy = h as f32 * 0.5;
-        let size_text = format!(
-            "{} x {}",
-            state.stitcher.total_width(),
-            state.stitcher.total_height()
-        );
-        texts.push(TextRun {
-            x: state.layout.size_rect.x,
-            y: state.layout.size_rect.y,
-            width: state.layout.size_rect.width as i32,
-            height: state.layout.size_rect.height as i32,
-            text: size_text,
-            style: TextStyle::UiValue,
-            align: TextAlign::Center,
-            color: TEXT_MUTED,
-        });
-
-        let ax = state.layout.arrow_cx;
-        if horizontal {
-            draw_horizontal_resize_icon(&mut surface, ax, cy, s, TOOLBAR_ICON);
-        } else {
-            draw_vertical_resize_icon(&mut surface, ax, cy, s, TOOLBAR_ICON);
-        }
-
-        draw_toolbar_divider(&mut surface, state.layout.divider_x, h, s);
-
-        let pill = state.layout.dir_pill_rect;
-        let pill_r = pill.height as f32 * 0.5;
-        let dir_active = state.popup_open;
-        let dir_hovered = state.hovered == Some(StitchBtn::Direction);
-        if dir_active {
-            surface.fill_rounded_rect(pill, pill_r, TOOLBAR_ACTIVE);
-            surface.stroke_rounded_rect(pill, pill_r, 1.0, ACCENT);
-        } else {
-            surface.fill_rounded_rect(pill, pill_r, TOOLBAR_HOVER);
-            if dir_hovered {
-                surface.stroke_rounded_rect(pill, pill_r, 1.0, TOOLBAR_BORDER);
-            }
-        }
-        let dir_fg = toolbar_icon_color(dir_active, false);
-        texts.push(TextRun {
-            x: pill.x + (6.0 * s).round() as i32,
-            y: pill.y,
-            width: (pill.width as i32 - (22.0 * s).round() as i32).max(24),
-            height: pill.height as i32,
-            text: state.direction.label().into(),
-            style: TextStyle::UiSemibold,
-            align: TextAlign::Center,
-            color: dir_fg,
-        });
-        draw_chevron_icon(
-            &mut surface,
-            pill.right() as f32 - 12.0 * s,
-            cy,
-            s,
-            dir_active,
-            dir_fg,
-        );
-
-        for btn in state.layout.buttons {
-            let active = btn.kind == StitchBtn::AutoScroll && state.auto_scroll.is_active();
-            let hovered = state.hovered == Some(btn.kind);
-            draw_toolbar_button_bg(&mut surface, btn.rect, active, hovered, false, m);
-            let icon_color = toolbar_icon_color(active, false);
-            let is = m.icon_scale;
-            let bcx = btn.rect.x as f32 + btn.rect.width as f32 * 0.5;
-            let bcy = btn.rect.y as f32 + btn.rect.height as f32 * 0.5;
-            match btn.kind {
-                StitchBtn::AutoScroll => {
-                    draw_autoscroll_icon(
-                        &mut surface,
-                        bcx,
-                        bcy,
-                        is,
-                        horizontal,
-                        active.then_some(state.scroll_anim_phase),
-                        icon_color,
-                    );
-                }
-                StitchBtn::Annotate => draw_image_edit_icon(&mut surface, bcx, bcy, is, icon_color),
-                StitchBtn::Pin => {
-                    draw_toolbar_icon(&mut surface, ToolbarAction::Pin, bcx, bcy, is, icon_color)
-                }
-                StitchBtn::Save => {
-                    draw_toolbar_icon(&mut surface, ToolbarAction::Save, bcx, bcy, is, icon_color)
-                }
-                StitchBtn::Cancel => draw_toolbar_icon(
-                    &mut surface,
-                    ToolbarAction::Cancel,
-                    bcx,
-                    bcy,
-                    is,
-                    icon_color,
-                ),
-                StitchBtn::Copy => {
-                    draw_toolbar_icon(&mut surface, ToolbarAction::Copy, bcx, bcy, is, icon_color)
-                }
-                StitchBtn::Direction => {}
-            }
-        }
-    }
-
-    blit_surface_with_texts(hdc, w, h, &state.bgra, &state.fonts, &texts);
-}
-
-unsafe extern "system" fn popup_wnd_proc(
-    hwnd: HWND,
-    msg: u32,
-    wparam: WPARAM,
-    lparam: LPARAM,
-) -> LRESULT {
-    match msg {
-        WM_ERASEBKGND => LRESULT(1),
-        WM_KEYDOWN if wparam.0 == VK_ESCAPE.0 as usize => {
-            close_active_stitch();
-            LRESULT(0)
-        }
-        WM_MOUSEMOVE => {
-            let pt = mouse_point(lparam);
-            ACTIVE_STITCH.with(|slot| {
-                if let Some(state) = slot.borrow_mut().as_mut() {
-                    if !state.tracking_popup {
-                        track_mouse_leave(hwnd);
-                        state.tracking_popup = true;
-                    }
-                    let next = state.popup_placement.as_ref().and_then(|p| p.hit_item(pt));
-                    if next != state.popup_hovered {
-                        state.popup_hovered = next;
-                        render_direction_popup(state);
-                    }
-                }
-            });
-            LRESULT(0)
-        }
-        WM_MOUSELEAVE => {
-            ACTIVE_STITCH.with(|slot| {
-                if let Some(state) = slot.borrow_mut().as_mut() {
-                    state.tracking_popup = false;
-                    if state.popup_hovered.take().is_some() {
-                        render_direction_popup(state);
-                    }
-                }
-            });
-            LRESULT(0)
-        }
-        WM_SETCURSOR => {
-            let over = ACTIVE_STITCH.with(|slot| {
-                slot.borrow()
-                    .as_ref()
-                    .is_some_and(|s| s.popup_hovered.is_some())
-            });
-            if apply_cursor(if over {
-                CursorKind::Hand
-            } else {
-                CursorKind::Arrow
-            }) {
-                return LRESULT(1);
-            }
-            DefWindowProcW(hwnd, msg, wparam, lparam)
-        }
-        WM_LBUTTONDOWN => {
-            let pt = mouse_point(lparam);
-            ACTIVE_STITCH.with(|slot| {
-                if let Some(state) = slot.borrow_mut().as_mut() {
-                    if let Some(idx) = state.popup_placement.as_ref().and_then(|p| p.hit_item(pt)) {
-                        if let Some(&dir) = DIRECTION_OPTIONS.get(idx) {
-                            switch_stitch_direction(state, dir);
-                        }
-                    } else {
-                        set_popup_open(state, false);
-                    }
-                }
-            });
-            LRESULT(0)
-        }
-        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    StitchPreviewSnapshot {
+        x: state.preview.x,
+        y: state.preview.y,
+        width: w as u32,
+        height: h as u32,
+        bgra: slice.to_vec(),
     }
 }
 
-unsafe extern "system" fn preview_wnd_proc(
-    hwnd: HWND,
-    msg: u32,
-    wparam: WPARAM,
-    lparam: LPARAM,
-) -> LRESULT {
-    match msg {
-        WM_ERASEBKGND => LRESULT(1),
-        WM_PAINT => {
-            let mut ps = PAINTSTRUCT::default();
-            let hdc = BeginPaint(hwnd, &mut ps);
-            ACTIVE_STITCH.with(|slot| {
-                if let Some(state) = slot.borrow_mut().as_mut() {
-                    render_preview_window(state, hdc);
-                }
-            });
-            let _ = EndPaint(hwnd, &ps);
-            LRESULT(0)
-        }
-        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+/// 由主线程 `WM_HOTKEY` 转发，处理长截图会话内的全局 Esc 取消。
+pub fn handle_esc_hotkey() {
+    if is_active() {
+        close_active_stitch();
     }
 }
 
-unsafe extern "system" fn bar_wnd_proc(
-    hwnd: HWND,
-    msg: u32,
-    wparam: WPARAM,
-    lparam: LPARAM,
-) -> LRESULT {
-    match msg {
-        WM_ERASEBKGND => LRESULT(1),
-        WM_PAINT => {
-            let mut ps = PAINTSTRUCT::default();
-            let hdc = BeginPaint(hwnd, &mut ps);
+/// 处理来自 Slint 长截图工具栏的交互事件（由主控制器消息总线转发）。
+pub(crate) fn handle_bar_event(event: StitchBarEvent) {
+    match event {
+        StitchBarEvent::Escape => close_active_stitch(),
+        StitchBarEvent::DragStarted => {
             ACTIVE_STITCH.with(|slot| {
                 if let Some(state) = slot.borrow_mut().as_mut() {
-                    render_stitch_bar(state, hdc);
+                    state.popup_open = false;
+                    state.dragging_bar = true;
+                    sync_stitch_bar(state);
                 }
             });
-            let _ = EndPaint(hwnd, &ps);
-            LRESULT(0)
         }
-        WM_MOVE => {
+        StitchBarEvent::DragEnded => {
             ACTIVE_STITCH.with(|slot| {
                 if let Some(state) = slot.borrow_mut().as_mut() {
-                    state.tooltip.hide();
-                    if state.popup_open && update_direction_popup_placement(state) {
-                        render_direction_popup(state);
+                    state.dragging_bar = false;
+                }
+            });
+        }
+        StitchBarEvent::DismissPopup => {
+            ACTIVE_STITCH.with(|slot| {
+                if let Some(state) = slot.borrow_mut().as_mut() {
+                    if state.popup_open {
+                        state.popup_open = false;
+                        sync_stitch_bar(state);
                     }
                 }
             });
-            LRESULT(0)
         }
-        WM_HOTKEY if wparam.0 == HOTKEY_ESC_STITCH as usize => {
-            close_active_stitch();
-            LRESULT(0)
-        }
-        WM_KEYDOWN if wparam.0 == VK_ESCAPE.0 as usize => {
-            close_active_stitch();
-            LRESULT(0)
-        }
-        WM_MOUSEMOVE => {
-            let pt = mouse_point(lparam);
+        StitchBarEvent::HwndsChanged {
+            bar,
+            bar_hwnd,
+            popup_hwnd,
+            preview_hwnd,
+        } => {
             ACTIVE_STITCH.with(|slot| {
                 if let Some(state) = slot.borrow_mut().as_mut() {
-                    if !state.tracking_mouse {
-                        track_mouse_leave(hwnd);
-                        state.tracking_mouse = true;
+                    state.bar_rect = bar;
+                    state.bar_hwnd_raw = bar_hwnd;
+                    state.popup_hwnd_raw = popup_hwnd;
+                    state.preview_hwnd_raw = preview_hwnd;
+                }
+            });
+        }
+        StitchBarEvent::SelectDirection(idx) => {
+            ACTIVE_STITCH.with(|slot| {
+                if let Some(state) = slot.borrow_mut().as_mut() {
+                    if let Some(&dir) = DIRECTION_OPTIONS.get(idx) {
+                        switch_stitch_direction(state, dir);
                     }
-                    let hit = state.layout.hit_button(pt);
-                    let next = hit.map(|b| b.kind);
-                    state.hovering_grip = state.layout.grip_rect.contains(pt);
-                    if next != state.hovered {
-                        state.hovered = next;
-                        if let Some(btn) = hit {
-                            if state.popup_open && btn.kind == StitchBtn::Direction {
-                                state.tooltip.hide();
-                            } else {
-                                let (label, keys) = btn
-                                    .kind
-                                    .tooltip_parts(state.direction, state.auto_scroll.is_active());
-                                state.tooltip.show_for_button_avoiding(
-                                    hwnd,
-                                    btn.rect,
-                                    Some(state.rect),
-                                    label,
-                                    keys,
-                                );
-                            }
+                }
+            });
+        }
+        StitchBarEvent::Button { kind, anchor_x } => match kind.as_str() {
+            "direction" => {
+                ACTIVE_STITCH.with(|slot| {
+                    if let Some(state) = slot.borrow_mut().as_mut() {
+                        state.popup_open = !state.popup_open;
+                        state.popup_anchor_x = anchor_x;
+                        sync_stitch_bar(state);
+                    }
+                });
+            }
+            "auto_scroll" => {
+                ACTIVE_STITCH.with(|slot| {
+                    if let Some(state) = slot.borrow_mut().as_mut() {
+                        state.popup_open = false;
+                        if !state.auto_scroll.is_active() {
+                            let target = AutoScrollTarget {
+                                rect: state.rect,
+                                direction: state.direction,
+                                excluded: [
+                                    state.bar_hwnd_raw,
+                                    state.preview_hwnd_raw,
+                                    state.popup_hwnd_raw,
+                                    0,
+                                    0,
+                                ],
+                            };
+                            state.auto_scroll.start(target, Instant::now());
                         } else {
-                            state.tooltip.hide();
+                            state.auto_scroll.stop();
                         }
-                        let _ = InvalidateRect(hwnd, None, false);
-                    }
-                }
-            });
-            LRESULT(0)
-        }
-        WM_MOUSELEAVE => {
-            ACTIVE_STITCH.with(|slot| {
-                if let Some(state) = slot.borrow_mut().as_mut() {
-                    state.tracking_mouse = false;
-                    state.hovering_grip = false;
-                    state.tooltip.hide();
-                    if state.hovered.take().is_some() {
-                        let _ = InvalidateRect(hwnd, None, false);
-                    }
-                }
-            });
-            LRESULT(0)
-        }
-        WM_SETCURSOR => {
-            let kind = ACTIVE_STITCH.with(|slot| {
-                slot.borrow().as_ref().map(|s| {
-                    if s.hovered.is_some() {
-                        CursorKind::Hand
-                    } else if s.hovering_grip {
-                        CursorKind::Move
-                    } else {
-                        CursorKind::Arrow
-                    }
-                })
-            });
-            if let Some(k) = kind {
-                if apply_cursor(k) {
-                    return LRESULT(1);
-                }
-            }
-            DefWindowProcW(hwnd, msg, wparam, lparam)
-        }
-        WM_LBUTTONDOWN => {
-            let pt = mouse_point(lparam);
-            let clicked = ACTIVE_STITCH.with(|slot| {
-                let state = slot.borrow();
-                let s = state.as_ref()?;
-                if s.layout.grip_rect.contains(pt) {
-                    return Some(Err(()));
-                }
-                s.layout.hit_button(pt).map(Ok)
-            });
-
-            match clicked {
-                Some(Err(())) => {
-                    ACTIVE_STITCH.with(|slot| {
-                        if let Some(state) = slot.borrow_mut().as_mut() {
-                            state.tooltip.hide();
-                            set_popup_open(state, false);
-                            state.dragging_bar = true;
-                        }
-                    });
-                    begin_window_drag(hwnd);
-                    ACTIVE_STITCH.with(|slot| {
-                        if let Some(state) = slot.borrow_mut().as_mut() {
-                            state.dragging_bar = false;
-                        }
-                    });
-                }
-                Some(Ok(btn)) if btn.kind == StitchBtn::Direction => {
-                    ACTIVE_STITCH.with(|slot| {
-                        if let Some(state) = slot.borrow_mut().as_mut() {
-                            let next_open = !state.popup_open;
-                            set_popup_open(state, next_open);
-                        }
-                    });
-                }
-                Some(Ok(btn)) if btn.kind == StitchBtn::AutoScroll => {
-                    ACTIVE_STITCH.with(|slot| {
-                        if let Some(state) = slot.borrow_mut().as_mut() {
-                            set_popup_open(state, false);
-                            state.scroll_anim_phase = 0.0;
-                            if !state.auto_scroll.is_active() {
-                                let target = AutoScrollTarget {
-                                    rect: state.rect,
-                                    direction: state.direction,
-                                    excluded: [
-                                        state.frame.hwnd().0 as isize,
-                                        state.bar_hwnd.0 as isize,
-                                        state.preview_hwnd.0 as isize,
-                                        state.popup_hwnd.0 as isize,
-                                        state.tooltip.hwnd().0 as isize,
-                                    ],
-                                };
-                                state.auto_scroll.start(target, Instant::now());
-                                SetTimer(state.bar_hwnd, TIMER_ANIM, ANIM_TICK_MS, None);
-                                // 启动自动滚动后立即隐藏按钮气泡，避免“停止滚动”提示遮挡或侵入选区底部。
-                                state.tooltip.hide();
-                            } else {
-                                state.auto_scroll.stop();
-                                let _ = KillTimer(state.bar_hwnd, TIMER_ANIM);
-                                let (label, keys) = btn
-                                    .kind
-                                    .tooltip_parts(state.direction, state.auto_scroll.is_active());
-                                state.tooltip.show_for_button_avoiding(
-                                    hwnd,
-                                    btn.rect,
-                                    Some(state.rect),
-                                    label,
-                                    keys,
-                                );
-                            }
-                            let _ = InvalidateRect(state.bar_hwnd, None, false);
-                        }
-                    });
-                }
-                Some(Ok(btn)) if btn.kind == StitchBtn::Annotate => {
-                    let frame = ACTIVE_STITCH.with(|slot| {
-                        let slot = slot.borrow();
-                        let state = slot.as_ref()?;
-                        let mut frame = state.stitcher.snapshot();
-                        frame.bounds.x = state.rect.x;
-                        frame.bounds.y = state.rect.y;
-                        Some(frame)
-                    });
-                    if let Some(frame) = frame {
-                        close_active_stitch();
-                        if let Err(err) = image_editor::open_image_editor(frame) {
-                            error!("failed to open long screenshot image editor: {err}");
-                        }
-                    }
-                }
-                Some(Ok(btn)) if btn.kind == StitchBtn::Pin => {
-                    if let Some(frame) = export_snapshot() {
-                        close_active_stitch();
-                        if let Err(err) = pin::spawn_pin_window(frame) {
-                            error!("failed to pin stitched image: {err}");
-                        }
-                    }
-                }
-                Some(Ok(btn)) if btn.kind == StitchBtn::Save => {
-                    if let Some(frame) = export_snapshot() {
-                        close_active_stitch();
-                        match save_png_with_dialog(HWND::default(), &frame) {
-                            Ok(Some(path)) => info!(?path, "saved stitched PNG"),
-                            Ok(None) => {}
-                            Err(err) => error!("failed to save stitched PNG: {err}"),
-                        }
-                    }
-                }
-                Some(Ok(btn)) if btn.kind == StitchBtn::Copy => {
-                    if let Some(frame) = export_snapshot() {
-                        close_active_stitch();
-                        if let Err(err) = write_image_to_clipboard(&frame) {
-                            error!("failed to copy stitched image: {err}");
-                        }
-                    }
-                }
-                Some(Ok(btn)) if btn.kind == StitchBtn::Cancel => close_active_stitch(),
-                _ => {
-                    ACTIVE_STITCH.with(|slot| {
-                        if let Some(state) = slot.borrow_mut().as_mut() {
-                            set_popup_open(state, false);
-                        }
-                    });
-                }
-            }
-            LRESULT(0)
-        }
-        WM_TIMER => {
-            let timer_id = wparam.0;
-            if timer_id == TIMER_CAPTURE {
-                let mut should_close = false;
-                ACTIVE_STITCH.with(|slot| {
-                    if let Some(state) = slot.borrow_mut().as_mut() {
-                        if state.esc_guard.poll_fallback_pressed() {
-                            should_close = true;
-                            return;
-                        }
-                        // 拖动工具栏期间暂停同步 GDI 抓屏与拼接，避免 80ms 定时抓屏阻塞拖拽消息循环导致掉帧。
-                        if state.dragging_bar {
-                            return;
-                        }
-                        match capture_gdi(state.rect) {
-                            Ok(frame) => {
-                                let now = Instant::now();
-                                match state.stitcher.add_frame(&frame) {
-                                    StitchUpdate::Appended { .. } => {
-                                        state.auto_scroll.note_appended(now);
-                                        let _ = InvalidateRect(state.bar_hwnd, None, false);
-                                        sync_preview_window(state);
-                                    }
-                                    _ if state.auto_scroll.is_idle_timeout(now) => {
-                                        state.auto_scroll.stop();
-                                        let _ = KillTimer(state.bar_hwnd, TIMER_ANIM);
-                                        let _ = InvalidateRect(state.bar_hwnd, None, false);
-                                    }
-                                    _ => {}
-                                }
-                            }
-                            Err(err) => {
-                                if !state.capture_err_logged {
-                                    state.capture_err_logged = true;
-                                    warn!("long screenshot capture_gdi failed: {err}");
-                                }
-                            }
-                        }
+                        sync_stitch_bar(state);
                     }
                 });
-                if should_close {
+            }
+            "annotate" => {
+                let frame = ACTIVE_STITCH.with(|slot| {
+                    let slot = slot.borrow();
+                    let state = slot.as_ref()?;
+                    let mut frame = state.stitcher.snapshot();
+                    frame.bounds.x = state.rect.x;
+                    frame.bounds.y = state.rect.y;
+                    Some(frame)
+                });
+                if let Some(frame) = frame {
                     close_active_stitch();
-                }
-            } else if timer_id == TIMER_ANIM {
-                ACTIVE_STITCH.with(|slot| {
-                    if let Some(state) = slot.borrow_mut().as_mut() {
-                        if state.auto_scroll.is_active() {
-                            state.scroll_anim_phase = (state.scroll_anim_phase + 0.08) % 1.0;
-                            let _ = InvalidateRect(state.bar_hwnd, None, false);
-                        }
+                    if let Err(err) = image_editor::open_image_editor(frame) {
+                        error!("failed to open long screenshot image editor: {err}");
                     }
-                });
+                }
             }
-            LRESULT(0)
+            "pin" => {
+                if let Some(frame) = export_snapshot() {
+                    close_active_stitch();
+                    if let Err(err) = pin::spawn_pin_window(frame) {
+                        error!("failed to pin stitched image: {err}");
+                    }
+                }
+            }
+            "save" => {
+                if let Some(frame) = export_snapshot() {
+                    close_active_stitch();
+                    match save_png_with_dialog(WindowHandle::NONE, &frame) {
+                        Ok(Some(path)) => info!(?path, "saved stitched PNG"),
+                        Ok(None) => {}
+                        Err(err) => error!("failed to save stitched PNG: {err}"),
+                    }
+                }
+            }
+            "copy" => {
+                if let Some(frame) = export_snapshot() {
+                    close_active_stitch();
+                    if let Err(err) = write_image_to_clipboard(&frame) {
+                        error!("failed to copy stitched image: {err}");
+                    }
+                }
+            }
+            "cancel" => close_active_stitch(),
+            _ => {}
+        },
+    }
+}
+
+fn on_capture_timer() {
+    let mut should_close = false;
+    ACTIVE_STITCH.with(|slot| {
+        if let Some(state) = slot.borrow_mut().as_mut() {
+            if state.esc_guard.poll_fallback_pressed() {
+                should_close = true;
+                return;
+            }
+            if state.dragging_bar {
+                return;
+            }
+            match capture_region(state.rect) {
+                Ok(frame) => {
+                    let now = Instant::now();
+                    match state.stitcher.add_frame(&frame) {
+                        StitchUpdate::Appended { .. } => {
+                            state.auto_scroll.note_appended(now);
+                            sync_stitch_bar(state);
+                            sync_preview_window(state);
+                        }
+                        _ if state.auto_scroll.is_idle_timeout(now) => {
+                            state.auto_scroll.stop();
+                            sync_stitch_bar(state);
+                        }
+                        _ => {}
+                    }
+                }
+                Err(err) => {
+                    if !state.capture_err_logged {
+                        state.capture_err_logged = true;
+                        warn!("long screenshot capture_region failed: {err}");
+                    }
+                }
+            }
         }
-        WM_DESTROY => LRESULT(0),
-        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    });
+    if should_close {
+        close_active_stitch();
     }
 }
 
@@ -1674,7 +1092,8 @@ mod tests {
         let rect = PhysicalRect::new(400, 300, 600, 400);
         let bar = PhysicalRect::new(450, 710, 460, 50);
 
-        let v = PreviewMetrics::compute(rect, StitchDirection::Vertical, 1.0, bar, 1920, 1080);
+        let primary = PhysicalRect::new(0, 0, 1920, 1080);
+        let v = PreviewMetrics::compute(rect, StitchDirection::Vertical, 1.0, bar, primary);
         assert!(v.x + v.width <= rect.x);
         let (_, y1, w1, h1) = v.desired_rect(600, 400, 1.0);
         let (_, y2, w2, h2) = v.desired_rect(600, 1200, 1.0);
@@ -1682,7 +1101,7 @@ mod tests {
         assert!(h2 > h1);
         assert!(y2 < y1);
 
-        let h = PreviewMetrics::compute(rect, StitchDirection::Horizontal, 1.0, bar, 1920, 1080);
+        let h = PreviewMetrics::compute(rect, StitchDirection::Horizontal, 1.0, bar, primary);
         assert!(h.y + h.height <= rect.y);
         let (hx1, hy1, hw1, hh1) = h.desired_rect(600, 400, 1.0);
         let (hx2, hy2, hw2, hh2) = h.desired_rect(1800, 400, 1.0);
@@ -1691,6 +1110,13 @@ mod tests {
         assert_eq!(hh1, hh2);
         assert!(hw2 > hw1);
         assert!(hw2 <= h.max_width);
+
+        // 副屏（右扩展屏 x >= 1920）下的预览窗应停靠在副屏工作区内，不能被拉回主屏。
+        let secondary = PhysicalRect::new(1920, 0, 1920, 1040);
+        let s_rect = PhysicalRect::new(2200, 200, 600, 400);
+        let s_bar = PhysicalRect::new(2250, 610, 460, 50);
+        let sv = PreviewMetrics::compute(s_rect, StitchDirection::Vertical, 1.0, s_bar, secondary);
+        assert!(sv.x >= secondary.x && sv.x + sv.width <= secondary.right());
     }
 
     #[test]

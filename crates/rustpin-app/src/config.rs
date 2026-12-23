@@ -1,34 +1,23 @@
 use std::fs;
-use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::sync::{OnceLock, RwLock};
+use std::sync::{Mutex, OnceLock, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use rustpin_core::{PhysicalRect, Rgba};
 use rustpin_ocr::{
     AiApiProtocol, AiVisionOcrConfig, LocalOcrConfig, OcrConfig, OcrProviderKind, PpOcrConfig,
-    WindowsOcrConfig,
+    TranslationConfig, TranslationProviderKind, WindowsOcrConfig,
 };
 use rustpin_platform::{
-    local_datetime_stamp, parse_hotkey, DEFAULT_CAPTURE_HOTKEY, MAX_EXTRA_CAPTURE_HOTKEYS,
-};
-use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS};
-use windows::Win32::System::Registry::{
-    RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegGetValueW, RegOpenKeyExW, RegSetValueExW,
-    HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE, REG_OPTION_NON_VOLATILE, REG_SZ, RRF_RT_REG_SZ,
+    atomic_write_file, default_app_data_dir, local_datetime_stamp, parse_hotkey, set_auto_start,
+    DEFAULT_CAPTURE_HOTKEY, MAX_EXTRA_CAPTURE_HOTKEYS,
 };
 
 use crate::canvas::{
     ArrowStyle, LineStyle, MosaicEffect, ShapeKind, StepFormat, StrokeMode, COLOR_PALETTE,
 };
 
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-const RUN_REG_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
-const RUN_VALUE_NAME: &str = "RustPin";
-const DATA_DIR_REG_SUBKEY: PCWSTR = w!("Software\\RustPin");
-const DATA_DIR_REG_VALUE: PCWSTR = w!("DataDir");
+const DATA_DIR_POINTER_FILE: &str = ".data_dir";
 
 static ACTIVE_DATA_DIR: OnceLock<RwLock<PathBuf>> = OnceLock::new();
 
@@ -117,27 +106,101 @@ pub struct AppConfig {
     pub local_ocr_dir: String,
     pub pp_ocr_worker: String,
     pub pp_ocr_models: String,
+    pub pp_ocr_model_size: String,
     pub ai_ocr_protocol: String,
     pub ai_ocr_endpoint: String,
     pub ai_ocr_model: String,
     pub ai_ocr_api_key: String,
+    /// 独立翻译引擎：`ai` / `deepl` / `baidu` / `custom`。
+    pub translation_provider: String,
+    /// 翻译目标语言：`auto` / `zh-CN` / `en` / `ja` / `ko`。
+    pub translation_target_lang: String,
+    /// 旧版翻译接口地址（仅用于迁移旧配置）。
+    pub translation_endpoint: String,
+    /// 旧版翻译 API Key（仅用于迁移旧配置）。
+    pub translation_api_key: String,
+    /// 百度翻译 App ID。
+    pub translation_app_id: String,
+    /// AI 翻译模型名称。
+    pub translation_model: String,
+    /// AI 翻译接口地址。
+    pub translation_ai_endpoint: String,
+    /// AI 翻译模型名称。
+    pub translation_ai_model: String,
+    /// AI 翻译 API Key。
+    pub translation_ai_api_key: String,
+    /// DeepL 自定义接口地址。
+    pub translation_deepl_endpoint: String,
+    /// DeepL API Key。
+    pub translation_deepl_api_key: String,
+    /// 百度翻译 App ID。
+    pub translation_baidu_app_id: String,
+    /// 百度翻译密钥。
+    pub translation_baidu_secret_key: String,
+    /// 腾讯机器翻译 Secret ID。
+    pub translation_tencent_secret_id: String,
+    /// 腾讯机器翻译 Secret Key。
+    pub translation_tencent_secret_key: String,
+    /// 腾讯机器翻译地域。
+    pub translation_tencent_region: String,
+    /// 有道翻译应用 ID。
+    pub translation_youdao_app_id: String,
+    /// 有道翻译应用密钥。
+    pub translation_youdao_secret_key: String,
+    /// 火山翻译 Access Key。
+    pub translation_volcano_access_key: String,
+    /// 火山翻译 Secret Key。
+    pub translation_volcano_secret_key: String,
+    /// 微软翻译 API Key。
+    pub translation_microsoft_key: String,
+    /// 微软翻译资源地域。
+    pub translation_microsoft_region: String,
     pub auto_start: bool,
+    /// 是否在启动进入系统托盘后显示提示通知。
+    pub notify_on_startup: bool,
+    /// 界面主题模式：`light` / `dark` / `system`。
+    pub theme_mode: String,
+    /// 设置中心主按钮色，支持 #RRGGBB 或 #RRGGBBAA。
+    pub theme_button_color: String,
+    /// 主按钮悬停色。
+    pub theme_button_hover_color: String,
+    /// 卡片、弹层和下拉菜单边框色。
+    pub theme_border_color: String,
+    /// 输入框、次级按钮和复选框边界色。
+    pub theme_control_border_color: String,
     /// 检查更新源：`cnb` / `github`。
     pub update_source: String,
     /// 启动时自动检查新版本并展示托盘/红点/桌面提醒（关闭后仍可手动检查更新）。
     pub auto_check_update: bool,
     /// 用户选择暂不提醒的版本标签（例如 `v0.4.0`）。
     pub ignored_update_version: String,
+    /// 自动检查频率：`daily` / `weekly` / `manual`。
+    pub update_check_interval: String,
+    /// 最近一次成功检查的 Unix 时间戳（秒）。
+    pub last_check_time: u64,
+    /// 跳过提醒的版本标签。
+    pub skipped_version: String,
+    /// 更新源条件请求缓存标识。
+    pub update_etag: String,
+    /// 下次自动重试时间及连续失败次数。
+    pub update_retry_at: u64,
+    pub update_failures: u8,
     pub show_shortcut_guide: bool,
     pub default_window_snap: bool,
-    pub history_limit: usize,
     pub hotkey_capture: String,
     pub hotkey_capture_extra: Vec<String>,
+    pub hotkey_quick_copy: String,
+    /// 延迟截图的全局快捷键，留空表示未绑定。
+    pub hotkey_delayed_capture: String,
     pub hotkey_pin: String,
     pub hotkey_toggle_pins: String,
     pub recent_colors: Vec<String>,
     pub last_selection: Option<PhysicalRect>,
     pub annotation: AnnotationPrefs,
+    /// 上次录屏选择的容器格式：`mp4` / `gif`。
+    pub record_format: String,
+    /// 上次录屏选择的帧率（15 / 24 / 30 / 60）。
+    pub record_fps: u32,
 }
 
 impl Default for AppConfig {
@@ -150,26 +213,70 @@ impl Default for AppConfig {
             pin_card_style: "elevated".into(),
             pin_double_click: "close".into(),
             pin_default_topmost: true,
+            record_format: "mp4".into(),
+            record_fps: 30,
             ocr_engine: "local".into(),
             ocr_fallback_windows: true,
             local_ocr_bridge: String::new(),
             local_ocr_exe: String::new(),
             local_ocr_dir: String::new(),
             pp_ocr_worker: String::new(),
-            pp_ocr_models: String::new(),
+            pp_ocr_models: Self::default_app_data_dir()
+                .join("models")
+                .join("ppocr")
+                .join("v6")
+                .join("tiny")
+                .to_string_lossy()
+                .into_owned(),
+            pp_ocr_model_size: "tiny".into(),
             ai_ocr_protocol: "openai".into(),
             ai_ocr_endpoint: String::new(),
             ai_ocr_model: String::new(),
             ai_ocr_api_key: String::new(),
+            translation_provider: "ai".into(),
+            translation_target_lang: "auto".into(),
+            translation_endpoint: String::new(),
+            translation_api_key: String::new(),
+            translation_app_id: String::new(),
+            translation_model: String::new(),
+            translation_ai_endpoint: String::new(),
+            translation_ai_model: String::new(),
+            translation_ai_api_key: String::new(),
+            translation_deepl_endpoint: String::new(),
+            translation_deepl_api_key: String::new(),
+            translation_baidu_app_id: String::new(),
+            translation_baidu_secret_key: String::new(),
+            translation_tencent_secret_id: String::new(),
+            translation_tencent_secret_key: String::new(),
+            translation_tencent_region: "ap-guangzhou".into(),
+            translation_youdao_app_id: String::new(),
+            translation_youdao_secret_key: String::new(),
+            translation_volcano_access_key: String::new(),
+            translation_volcano_secret_key: String::new(),
+            translation_microsoft_key: String::new(),
+            translation_microsoft_region: String::new(),
             auto_start: false,
+            notify_on_startup: true,
+            theme_mode: "system".into(),
+            theme_button_color: "#2589FF".into(),
+            theme_button_hover_color: "#1976EB".into(),
+            theme_border_color: "#E2E6ED".into(),
+            theme_control_border_color: "#D8DEE8".into(),
             update_source: "cnb".into(),
             auto_check_update: true,
             ignored_update_version: String::new(),
+            update_check_interval: "daily".into(),
+            last_check_time: 0,
+            skipped_version: String::new(),
+            update_etag: String::new(),
+            update_retry_at: 0,
+            update_failures: 0,
             show_shortcut_guide: true,
             default_window_snap: false,
-            history_limit: 50,
             hotkey_capture: String::new(),
             hotkey_capture_extra: Vec::new(),
+            hotkey_quick_copy: String::new(),
+            hotkey_delayed_capture: String::new(),
             hotkey_pin: String::new(),
             hotkey_toggle_pins: String::new(),
             recent_colors: Vec::new(),
@@ -180,12 +287,9 @@ impl Default for AppConfig {
 }
 
 impl AppConfig {
-    /// 获取默认配置与数据根目录（`%APPDATA%\RustPin`）。
+    /// 获取默认配置与数据根目录（由当前平台实现决定）。
     pub fn default_app_data_dir() -> PathBuf {
-        if let Ok(appdata) = std::env::var("APPDATA") {
-            return PathBuf::from(appdata).join("RustPin");
-        }
-        PathBuf::from("RustPinData")
+        default_app_data_dir()
     }
 
     /// 获取当前生效的配置与数据根目录（默认 `%APPDATA%\RustPin`，可通过设置迁移至自定义路径）。
@@ -196,18 +300,34 @@ impl AppConfig {
             .unwrap_or_else(|_| Self::default_app_data_dir())
     }
 
-    /// 判断当前是否正在使用自定义配置与数据目录。
-    pub fn is_custom_data_dir() -> bool {
-        normalize_dir_key(&Self::app_data_dir()) != normalize_dir_key(&Self::default_app_data_dir())
-    }
-
     pub fn config_path() -> PathBuf {
         Self::app_data_dir().join("config.toml")
     }
 
+    /// 截图自动保存与录屏成品输出目录（统一派生自 `<DataDir>\pictures`，不可单独更改）。
+    pub fn pictures_dir() -> PathBuf {
+        Self::app_data_dir().join("pictures")
+    }
+
+    /// PP-OCR 模型目录（统一派生自 `<DataDir>\models\ppocr\v6\<size>`）。
+    pub fn pp_ocr_models_dir(size: &str) -> PathBuf {
+        let normalized =
+            if size.eq_ignore_ascii_case("small") || size.eq_ignore_ascii_case("middle") {
+                "small"
+            } else {
+                "tiny"
+            };
+        Self::app_data_dir()
+            .join("models")
+            .join("ppocr")
+            .join("v6")
+            .join(normalized)
+    }
+
     /// 切换配置与数据根目录（传入 `None` 表示恢复默认的 `%APPDATA%\RustPin`）。
     ///
-    /// - 若目标目录尚无 `config.toml`，会自动迁移当前 `config.toml`、`history/` 与 `error.log` 并清理旧目录残留；
+    /// - 采用 `%APPDATA%\RustPin\.data_dir` 纯文本指针记录自定义路径，不再写入注册表；
+    /// - 若目标目录尚无 `config.toml`，会自动迁移 `config.toml`、`error.log`、`logs/`、`history/`、`models/` 与 `pictures/`；
     /// - 若目标目录已存在 `config.toml`，则直接切换并加载目标目录配置，避免覆盖已有备份。
     pub fn change_data_dir(
         current: &Self,
@@ -235,14 +355,17 @@ impl AppConfig {
         let used_existing =
             migrate_data_dir_files(&old_dir, &new_dir).map_err(|e| format!("迁移目录失败：{e}"))?;
 
-        let custom_reg =
+        let custom_ptr =
             if normalize_dir_key(&new_dir) == normalize_dir_key(&Self::default_app_data_dir()) {
                 None
             } else {
                 Some(new_dir.as_path())
             };
-        write_custom_data_dir_to_registry(custom_reg)
-            .map_err(|e| format!("保存数据目录路径失败：{e}"))?;
+        write_data_dir_pointer(
+            &Self::default_app_data_dir().join(DATA_DIR_POINTER_FILE),
+            custom_ptr,
+        )
+        .map_err(|e| format!("保存数据目录指针失败：{e}"))?;
 
         let lock = ACTIVE_DATA_DIR.get_or_init(|| RwLock::new(new_dir.clone()));
         if let Ok(mut guard) = lock.write() {
@@ -283,10 +406,34 @@ impl AppConfig {
     }
 
     pub fn save_to(&self, path: &Path) -> std::io::Result<()> {
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)?;
+        // 所有保存都在主线程合并最新配置；锁和同目录原子替换避免半写入文件。
+        static SAVE_LOCK: Mutex<()> = Mutex::new(());
+        let _guard = SAVE_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        atomic_write_file(path, self.to_toml_string().as_bytes())
+    }
+
+    /// 更新结果只在 UI 线程合并，不让网络线程覆盖其他用户设置。
+    pub fn record_update_check(&mut self, check: &crate::updater::ReleaseCheck, automatic: bool) {
+        if let crate::updater::UpdateCheckResult::Failed(error) = &check.result {
+            if automatic {
+                self.update_failures = self.update_failures.saturating_add(1).min(3);
+                self.update_retry_at = crate::update_schedule::unix_now().saturating_add(
+                    crate::update_schedule::retry_delay(
+                        self.update_failures,
+                        &self.update_check_interval,
+                        self.last_check_time,
+                    ),
+                );
+                tracing::warn!(%error, failures = self.update_failures, "automatic update check failed; retry scheduled");
+            }
+        } else {
+            self.last_check_time = crate::update_schedule::unix_now();
+            self.update_retry_at = 0;
+            self.update_failures = 0;
+            if let Some(etag) = &check.etag {
+                self.update_etag.clone_from(etag);
+            }
         }
-        fs::write(path, self.to_toml_string())
     }
 
     /// 记录最近取色值（去重并置顶，最多保留 10 条）。
@@ -323,8 +470,8 @@ impl AppConfig {
             },
             windows: WindowsOcrConfig::default(),
             pp_ocr: PpOcrConfig {
-                worker_exe: opt_path(&self.pp_ocr_worker),
-                model_dir: opt_path(&self.pp_ocr_models),
+                model_dir: Some(Self::pp_ocr_models_dir(&self.pp_ocr_model_size)),
+                model_size: self.pp_ocr_model_size.clone(),
                 ..PpOcrConfig::default()
             },
             ai_vision: AiVisionOcrConfig {
@@ -334,6 +481,126 @@ impl AppConfig {
                 model: self.ai_ocr_model.trim().to_string(),
                 ..AiVisionOcrConfig::default()
             },
+        }
+    }
+
+    /// 将应用持久化配置转换为独立的 `rustpin-ocr` 翻译运行时配置。
+    pub fn to_translation_config(&self) -> TranslationConfig {
+        let (endpoint, api_key, app_id, model, secret_key, region) =
+            match self.translation_provider.as_str() {
+                "deepl" => (
+                    self.translation_deepl_endpoint.as_str(),
+                    self.translation_deepl_api_key.as_str(),
+                    "",
+                    "",
+                    "",
+                    "",
+                ),
+                "baidu" => (
+                    "",
+                    self.translation_baidu_secret_key.as_str(),
+                    self.translation_baidu_app_id.as_str(),
+                    "",
+                    "",
+                    "",
+                ),
+                "tencent" => (
+                    "",
+                    "",
+                    self.translation_tencent_secret_id.as_str(),
+                    "",
+                    self.translation_tencent_secret_key.as_str(),
+                    self.translation_tencent_region.as_str(),
+                ),
+                "youdao" => (
+                    "",
+                    self.translation_youdao_secret_key.as_str(),
+                    self.translation_youdao_app_id.as_str(),
+                    "",
+                    "",
+                    "",
+                ),
+                "volcano" => (
+                    "",
+                    "",
+                    self.translation_volcano_access_key.as_str(),
+                    "",
+                    self.translation_volcano_secret_key.as_str(),
+                    "",
+                ),
+                "microsoft" => (
+                    "",
+                    self.translation_microsoft_key.as_str(),
+                    "",
+                    "",
+                    "",
+                    self.translation_microsoft_region.as_str(),
+                ),
+                _ => (
+                    self.translation_ai_endpoint.as_str(),
+                    self.translation_ai_api_key.as_str(),
+                    "",
+                    self.translation_ai_model.as_str(),
+                    "",
+                    "",
+                ),
+            };
+        TranslationConfig {
+            provider: TranslationProviderKind::from_key(&self.translation_provider),
+            target_lang: if self.translation_target_lang.trim().is_empty() {
+                "auto".into()
+            } else {
+                self.translation_target_lang.trim().to_string()
+            },
+            endpoint: endpoint.trim().to_string(),
+            api_key: api_key.trim().to_string(),
+            app_id: app_id.trim().to_string(),
+            model: model.trim().to_string(),
+            secret_key: secret_key.trim().to_string(),
+            region: region.trim().to_string(),
+        }
+    }
+
+    fn migrate_legacy_translation_fields(&mut self) {
+        if self.translation_provider == "custom" {
+            self.translation_provider = "ai".into();
+        }
+        match self.translation_provider.as_str() {
+            "ai" => {
+                if self.translation_ai_endpoint.is_empty() {
+                    self.translation_ai_endpoint
+                        .clone_from(&self.translation_endpoint);
+                }
+                if self.translation_ai_model.is_empty() {
+                    self.translation_ai_model
+                        .clone_from(&self.translation_model);
+                }
+                if self.translation_ai_api_key.is_empty() {
+                    self.translation_ai_api_key
+                        .clone_from(&self.translation_api_key);
+                }
+            }
+            "deepl" => {
+                if self.translation_deepl_endpoint.is_empty() {
+                    self.translation_deepl_endpoint
+                        .clone_from(&self.translation_endpoint);
+                }
+                if self.translation_deepl_api_key.is_empty() {
+                    self.translation_deepl_api_key
+                        .clone_from(&self.translation_api_key);
+                }
+            }
+            "baidu" => {
+                if self.translation_baidu_app_id.is_empty() {
+                    self.translation_baidu_app_id
+                        .clone_from(&self.translation_app_id);
+                }
+                if self.translation_baidu_secret_key.is_empty() {
+                    self.translation_baidu_secret_key
+                        .clone_from(&self.translation_api_key);
+                }
+            }
+            _ => {}
         }
     }
 
@@ -353,13 +620,6 @@ impl AppConfig {
         } else {
             format!("{prefix}_{}.png", local_datetime_stamp())
         }
-    }
-
-    /// 导出脱敏配置（清除 AI API Key，适合备份分享）。
-    pub fn to_toml_string_redacted(&self) -> String {
-        let mut copy = self.clone();
-        copy.ai_ocr_api_key.clear();
-        copy.to_toml_string()
     }
 
     pub fn to_toml_string(&self) -> String {
@@ -416,6 +676,10 @@ impl AppConfig {
             escape_toml(&self.pp_ocr_models)
         ));
         out.push_str(&format!(
+            "pp_ocr_model_size = \"{}\"\n",
+            escape_toml(&self.pp_ocr_model_size)
+        ));
+        out.push_str(&format!(
             "ai_ocr_protocol = \"{}\"\n",
             escape_toml(&self.ai_ocr_protocol)
         ));
@@ -432,11 +696,51 @@ impl AppConfig {
             escape_toml(&self.ai_ocr_api_key)
         ));
         out.push_str(&format!("auto_start = {}\n", self.auto_start));
+        out.push_str(&format!("notify_on_startup = {}\n", self.notify_on_startup));
+        out.push_str(&format!(
+            "theme_mode = \"{}\"\n",
+            escape_toml(&self.theme_mode)
+        ));
+        out.push_str(&format!(
+            "theme_button_color = \"{}\"\n",
+            escape_toml(&self.theme_button_color)
+        ));
+        out.push_str(&format!(
+            "theme_button_hover_color = \"{}\"\n",
+            escape_toml(&self.theme_button_hover_color)
+        ));
+        out.push_str(&format!(
+            "theme_border_color = \"{}\"\n",
+            escape_toml(&self.theme_border_color)
+        ));
+        out.push_str(&format!(
+            "theme_control_border_color = \"{}\"\n",
+            escape_toml(&self.theme_control_border_color)
+        ));
         out.push_str(&format!(
             "update_source = \"{}\"\n",
             escape_toml(&self.update_source)
         ));
         out.push_str(&format!("auto_check_update = {}\n", self.auto_check_update));
+        out.push_str(&format!(
+            "update_check_interval = \"{}\"\nlast_check_time = {}\nupdate_retry_at = {}\nupdate_failures = {}\n",
+            self.update_check_interval,
+            self.last_check_time,
+            self.update_retry_at,
+            self.update_failures
+        ));
+        if !self.skipped_version.is_empty() {
+            out.push_str(&format!(
+                "skipped_version = \"{}\"\n",
+                escape_toml(&self.skipped_version)
+            ));
+        }
+        if !self.update_etag.is_empty() {
+            out.push_str(&format!(
+                "update_etag = \"{}\"\n",
+                escape_toml(&self.update_etag)
+            ));
+        }
         if !self.ignored_update_version.trim().is_empty() {
             out.push_str(&format!(
                 "ignored_update_version = \"{}\"\n",
@@ -451,7 +755,11 @@ impl AppConfig {
             "default_window_snap = {}\n",
             self.default_window_snap
         ));
-        out.push_str(&format!("history_limit = {}\n", self.history_limit));
+        out.push_str(&format!(
+            "record_format = \"{}\"\n",
+            escape_toml(&self.record_format)
+        ));
+        out.push_str(&format!("record_fps = {}\n", self.record_fps));
         out.push_str(&format!(
             "hotkey_capture = \"{}\"\n",
             escape_toml(&self.hotkey_capture)
@@ -462,6 +770,14 @@ impl AppConfig {
                 escape_toml(&self.hotkey_capture_extra.join("|"))
             ));
         }
+        out.push_str(&format!(
+            "hotkey_quick_copy = \"{}\"\n",
+            escape_toml(&self.hotkey_quick_copy)
+        ));
+        out.push_str(&format!(
+            "hotkey_delayed_capture = \"{}\"\n",
+            escape_toml(&self.hotkey_delayed_capture)
+        ));
         out.push_str(&format!(
             "hotkey_pin = \"{}\"\n",
             escape_toml(&self.hotkey_pin)
@@ -562,14 +878,63 @@ impl AppConfig {
             "anno_text_group_watermark = {}\n",
             a.text_group_watermark
         ));
+        out.push_str(&format!(
+            "\n[translation]\nprovider = \"{}\"\ntarget_lang = \"{}\"\n",
+            escape_toml(&self.translation_provider),
+            escape_toml(&self.translation_target_lang)
+        ));
+        out.push_str(&format!(
+            "\n[translation.ai]\nendpoint = \"{}\"\nmodel = \"{}\"\napi_key = \"{}\"\n",
+            escape_toml(&self.translation_ai_endpoint),
+            escape_toml(&self.translation_ai_model),
+            escape_toml(&self.translation_ai_api_key)
+        ));
+        out.push_str(&format!(
+            "\n[translation.deepl]\nendpoint = \"{}\"\napi_key = \"{}\"\n",
+            escape_toml(&self.translation_deepl_endpoint),
+            escape_toml(&self.translation_deepl_api_key)
+        ));
+        out.push_str(&format!(
+            "\n[translation.baidu]\napp_id = \"{}\"\nsecret_key = \"{}\"\n",
+            escape_toml(&self.translation_baidu_app_id),
+            escape_toml(&self.translation_baidu_secret_key)
+        ));
+        out.push_str(&format!(
+            "\n[translation.tencent]\nsecret_id = \"{}\"\nsecret_key = \"{}\"\nregion = \"{}\"\n",
+            escape_toml(&self.translation_tencent_secret_id),
+            escape_toml(&self.translation_tencent_secret_key),
+            escape_toml(&self.translation_tencent_region)
+        ));
+        out.push_str(&format!(
+            "\n[translation.youdao]\napp_id = \"{}\"\nsecret_key = \"{}\"\n",
+            escape_toml(&self.translation_youdao_app_id),
+            escape_toml(&self.translation_youdao_secret_key)
+        ));
+        out.push_str(&format!(
+            "\n[translation.volcano]\naccess_key = \"{}\"\nsecret_key = \"{}\"\n",
+            escape_toml(&self.translation_volcano_access_key),
+            escape_toml(&self.translation_volcano_secret_key)
+        ));
+        out.push_str(&format!(
+            "\n[translation.microsoft]\napi_key = \"{}\"\nregion = \"{}\"\n",
+            escape_toml(&self.translation_microsoft_key),
+            escape_toml(&self.translation_microsoft_region)
+        ));
         out
     }
 
     pub fn from_toml_str(src: &str) -> Self {
         let mut cfg = Self::default();
+        let mut has_interval = false;
+        let mut table = String::new();
         for raw in src.lines() {
             let line = raw.trim();
             if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            if line.starts_with('[') && line.ends_with(']') {
+                table.clear();
+                table.push_str(&line[1..line.len() - 1]);
                 continue;
             }
             let Some((k, v)) = line.split_once('=') else {
@@ -577,6 +942,9 @@ impl AppConfig {
             };
             let key = k.trim();
             let val = v.trim();
+            if apply_translation_table_value(&mut cfg, &table, key, val) {
+                continue;
+            }
             match key {
                 "auto_save" => {
                     if let Ok(b) = val.parse::<bool>() {
@@ -586,6 +954,11 @@ impl AppConfig {
                 "auto_start" => {
                     if let Ok(b) = val.parse::<bool>() {
                         cfg.auto_start = b;
+                    }
+                }
+                "notify_on_startup" => {
+                    if let Ok(b) = val.parse::<bool>() {
+                        cfg.notify_on_startup = b;
                     }
                 }
                 "show_shortcut_guide" => {
@@ -598,9 +971,17 @@ impl AppConfig {
                         cfg.default_window_snap = b;
                     }
                 }
-                "history_limit" => {
-                    if let Ok(n) = val.parse::<usize>() {
-                        cfg.history_limit = n.clamp(5, 500);
+                "record_format" => {
+                    let s = unescape_toml(val);
+                    if matches!(s.as_str(), "mp4" | "gif") {
+                        cfg.record_format = s;
+                    }
+                }
+                "record_fps" => {
+                    if let Ok(n) = val.parse::<u32>() {
+                        if matches!(n, 15 | 24 | 30 | 60) {
+                            cfg.record_fps = n;
+                        }
                     }
                 }
                 "save_dir" => cfg.save_dir = unescape_toml(val),
@@ -649,11 +1030,38 @@ impl AppConfig {
                 "local_ocr_dir" => cfg.local_ocr_dir = unescape_toml(val),
                 "pp_ocr_worker" => cfg.pp_ocr_worker = unescape_toml(val),
                 "pp_ocr_models" => cfg.pp_ocr_models = unescape_toml(val),
+                "pp_ocr_model_size" => {
+                    let value = unescape_toml(val);
+                    if value == "tiny" || value == "small" {
+                        cfg.pp_ocr_model_size = value;
+                    } else if value == "medium" || value == "middle" {
+                        // 旧版 medium 体积过大，迁移至平衡档 small
+                        cfg.pp_ocr_model_size = "small".into();
+                    }
+                }
                 "ai_ocr_protocol" => {
                     let s = unescape_toml(val);
                     if matches!(s.as_str(), "openai" | "ollama" | "anthropic") {
                         cfg.ai_ocr_protocol = s;
                     }
+                }
+                "theme_mode" => {
+                    let s = unescape_toml(val);
+                    if matches!(s.as_str(), "light" | "dark" | "system") {
+                        cfg.theme_mode = s;
+                    }
+                }
+                "theme_button_color" => {
+                    cfg.theme_button_color = normalize_theme_color(val, "#2589FF")
+                }
+                "theme_button_hover_color" => {
+                    cfg.theme_button_hover_color = normalize_theme_color(val, "#1976EB")
+                }
+                "theme_border_color" => {
+                    cfg.theme_border_color = normalize_theme_color(val, "#E2E6ED")
+                }
+                "theme_control_border_color" => {
+                    cfg.theme_control_border_color = normalize_theme_color(val, "#D8DEE8")
                 }
                 "update_source" => {
                     let s = unescape_toml(val);
@@ -667,9 +1075,70 @@ impl AppConfig {
                     }
                 }
                 "ignored_update_version" => cfg.ignored_update_version = unescape_toml(val),
+                "update_check_interval" => {
+                    let value = unescape_toml(val);
+                    if matches!(value.as_str(), "daily" | "weekly" | "manual") {
+                        cfg.update_check_interval = value;
+                        has_interval = true;
+                    }
+                }
+                "last_check_time" => cfg.last_check_time = val.parse().unwrap_or(0),
+                "skipped_version" => cfg.skipped_version = unescape_toml(val),
+                "update_etag" => cfg.update_etag = unescape_toml(val),
+                "update_retry_at" => cfg.update_retry_at = val.parse().unwrap_or(0),
+                "update_failures" => cfg.update_failures = val.parse::<u8>().unwrap_or(0).min(3),
                 "ai_ocr_endpoint" => cfg.ai_ocr_endpoint = unescape_toml(val),
                 "ai_ocr_model" => cfg.ai_ocr_model = unescape_toml(val),
                 "ai_ocr_api_key" => cfg.ai_ocr_api_key = unescape_toml(val),
+                "translation_provider" => {
+                    let s = unescape_toml(val);
+                    if matches!(
+                        s.as_str(),
+                        "ai" | "deepl" | "baidu" | "tencent" | "youdao" | "volcano" | "microsoft"
+                    ) {
+                        cfg.translation_provider = s;
+                    }
+                }
+                "translation_target_lang" => {
+                    let s = unescape_toml(val);
+                    if matches!(s.as_str(), "auto" | "zh-CN" | "en" | "ja" | "ko") {
+                        cfg.translation_target_lang = s;
+                    }
+                }
+                "translation_endpoint" => cfg.translation_endpoint = unescape_toml(val),
+                "translation_api_key" => cfg.translation_api_key = unescape_toml(val),
+                "translation_app_id" => cfg.translation_app_id = unescape_toml(val),
+                "translation_model" => cfg.translation_model = unescape_toml(val),
+                "translation_ai_endpoint" => cfg.translation_ai_endpoint = unescape_toml(val),
+                "translation_ai_model" => cfg.translation_ai_model = unescape_toml(val),
+                "translation_ai_api_key" => cfg.translation_ai_api_key = unescape_toml(val),
+                "translation_deepl_endpoint" => cfg.translation_deepl_endpoint = unescape_toml(val),
+                "translation_deepl_api_key" => cfg.translation_deepl_api_key = unescape_toml(val),
+                "translation_baidu_app_id" => cfg.translation_baidu_app_id = unescape_toml(val),
+                "translation_baidu_secret_key" => {
+                    cfg.translation_baidu_secret_key = unescape_toml(val)
+                }
+                "translation_tencent_secret_id" => {
+                    cfg.translation_tencent_secret_id = unescape_toml(val)
+                }
+                "translation_tencent_secret_key" => {
+                    cfg.translation_tencent_secret_key = unescape_toml(val)
+                }
+                "translation_tencent_region" => cfg.translation_tencent_region = unescape_toml(val),
+                "translation_youdao_app_id" => cfg.translation_youdao_app_id = unescape_toml(val),
+                "translation_youdao_secret_key" => {
+                    cfg.translation_youdao_secret_key = unescape_toml(val)
+                }
+                "translation_volcano_access_key" => {
+                    cfg.translation_volcano_access_key = unescape_toml(val)
+                }
+                "translation_volcano_secret_key" => {
+                    cfg.translation_volcano_secret_key = unescape_toml(val)
+                }
+                "translation_microsoft_key" => cfg.translation_microsoft_key = unescape_toml(val),
+                "translation_microsoft_region" => {
+                    cfg.translation_microsoft_region = unescape_toml(val)
+                }
                 "hotkey_capture" => cfg.hotkey_capture = unescape_toml(val),
                 "hotkey_capture_extra" => {
                     let s = unescape_toml(val);
@@ -681,6 +1150,8 @@ impl AppConfig {
                         .map(ToString::to_string)
                         .collect();
                 }
+                "hotkey_quick_copy" => cfg.hotkey_quick_copy = unescape_toml(val),
+                "hotkey_delayed_capture" => cfg.hotkey_delayed_capture = unescape_toml(val),
                 "hotkey_pin" => cfg.hotkey_pin = unescape_toml(val),
                 "hotkey_toggle_pins" => cfg.hotkey_toggle_pins = unescape_toml(val),
                 "recent_colors" => {
@@ -712,13 +1183,13 @@ impl AppConfig {
                 "anno_palette" => {
                     let s = unescape_toml(val);
                     let parsed: Vec<Rgba> =
-                        s.split(',').filter_map(parse_hex_rgb).take(6).collect();
+                        s.split(',').filter_map(parse_theme_color).take(6).collect();
                     if parsed.len() == 6 {
                         cfg.annotation.palette.copy_from_slice(&parsed);
                     }
                 }
                 "anno_color" => {
-                    if let Some(c) = parse_hex_rgb(&unescape_toml(val)) {
+                    if let Some(c) = parse_theme_color(&unescape_toml(val)) {
                         cfg.annotation.color = c;
                     }
                 }
@@ -805,7 +1276,7 @@ impl AppConfig {
                     }
                 }
                 "anno_watermark_color" => {
-                    if let Some(c) = parse_hex_rgb(&unescape_toml(val)) {
+                    if let Some(c) = parse_theme_color(&unescape_toml(val)) {
                         cfg.annotation.watermark_color = c;
                     }
                 }
@@ -844,10 +1315,56 @@ impl AppConfig {
                 _ => {}
             }
         }
+        if !has_interval && !cfg.auto_check_update {
+            cfg.update_check_interval = "manual".into();
+        }
+        if cfg.skipped_version.is_empty() {
+            cfg.skipped_version.clone_from(&cfg.ignored_update_version);
+        }
+        cfg.ignored_update_version.clone_from(&cfg.skipped_version);
+        cfg.auto_check_update = cfg.update_check_interval != "manual";
         cfg.hotkey_capture_extra =
             normalize_extra_capture_hotkeys(&cfg.hotkey_capture, cfg.hotkey_capture_extra);
+        cfg.migrate_legacy_translation_fields();
         cfg
     }
+}
+
+fn apply_translation_table_value(cfg: &mut AppConfig, table: &str, key: &str, val: &str) -> bool {
+    let value = unescape_toml(val);
+    match (table, key) {
+        ("translation", "provider") => {
+            if matches!(
+                value.as_str(),
+                "ai" | "deepl" | "baidu" | "tencent" | "youdao" | "volcano" | "microsoft"
+            ) {
+                cfg.translation_provider = value;
+            }
+        }
+        ("translation", "target_lang") => {
+            if matches!(value.as_str(), "auto" | "zh-CN" | "en" | "ja" | "ko") {
+                cfg.translation_target_lang = value;
+            }
+        }
+        ("translation.ai", "endpoint") => cfg.translation_ai_endpoint = value,
+        ("translation.ai", "model") => cfg.translation_ai_model = value,
+        ("translation.ai", "api_key") => cfg.translation_ai_api_key = value,
+        ("translation.deepl", "endpoint") => cfg.translation_deepl_endpoint = value,
+        ("translation.deepl", "api_key") => cfg.translation_deepl_api_key = value,
+        ("translation.baidu", "app_id") => cfg.translation_baidu_app_id = value,
+        ("translation.baidu", "secret_key") => cfg.translation_baidu_secret_key = value,
+        ("translation.tencent", "secret_id") => cfg.translation_tencent_secret_id = value,
+        ("translation.tencent", "secret_key") => cfg.translation_tencent_secret_key = value,
+        ("translation.tencent", "region") => cfg.translation_tencent_region = value,
+        ("translation.youdao", "app_id") => cfg.translation_youdao_app_id = value,
+        ("translation.youdao", "secret_key") => cfg.translation_youdao_secret_key = value,
+        ("translation.volcano", "access_key") => cfg.translation_volcano_access_key = value,
+        ("translation.volcano", "secret_key") => cfg.translation_volcano_secret_key = value,
+        ("translation.microsoft", "api_key") => cfg.translation_microsoft_key = value,
+        ("translation.microsoft", "region") => cfg.translation_microsoft_region = value,
+        _ => return false,
+    }
+    true
 }
 
 /// 切换配置与数据目录的结果。
@@ -895,125 +1412,65 @@ fn normalize_dir_key(path: &Path) -> String {
 }
 
 fn resolve_initial_data_dir() -> PathBuf {
-    if let Some(custom) = read_custom_data_dir_from_registry() {
-        if !custom.as_os_str().is_empty() {
-            return custom;
+    if let Ok(env_dir) = std::env::var("RUSTPIN_DATA_DIR") {
+        let trimmed = env_dir.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed);
         }
+    }
+    let pointer = AppConfig::default_app_data_dir().join(DATA_DIR_POINTER_FILE);
+    if let Some(custom) = read_data_dir_pointer(&pointer) {
+        return custom;
     }
     AppConfig::default_app_data_dir()
 }
 
-fn read_custom_data_dir_from_registry() -> Option<PathBuf> {
-    unsafe {
-        let mut bytes: u32 = 0;
-        let status = RegGetValueW(
-            HKEY_CURRENT_USER,
-            DATA_DIR_REG_SUBKEY,
-            DATA_DIR_REG_VALUE,
-            RRF_RT_REG_SZ,
-            None,
-            None,
-            Some(&mut bytes),
-        );
-        if status != ERROR_SUCCESS || bytes < 2 {
-            return None;
+fn read_data_dir_pointer(pointer_path: &Path) -> Option<PathBuf> {
+    let raw = fs::read_to_string(pointer_path).ok()?;
+    let trimmed = raw.trim();
+    (!trimmed.is_empty()).then(|| PathBuf::from(trimmed))
+}
+
+fn write_data_dir_pointer(pointer_path: &Path, target: Option<&Path>) -> std::io::Result<()> {
+    match target {
+        Some(dir) => {
+            if let Some(parent) = pointer_path.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            fs::write(pointer_path, dir.to_string_lossy().as_bytes())
         }
-        let mut buf = vec![0u16; (bytes as usize).div_ceil(2) + 1];
-        let mut actual_bytes = (buf.len() * 2) as u32;
-        let status = RegGetValueW(
-            HKEY_CURRENT_USER,
-            DATA_DIR_REG_SUBKEY,
-            DATA_DIR_REG_VALUE,
-            RRF_RT_REG_SZ,
-            None,
-            Some(buf.as_mut_ptr().cast()),
-            Some(&mut actual_bytes),
-        );
-        if status != ERROR_SUCCESS {
-            return None;
+        None => {
+            if pointer_path.exists() {
+                fs::remove_file(pointer_path)?;
+            }
+            Ok(())
         }
-        let nul = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
-        let val = String::from_utf16_lossy(&buf[..nul]).trim().to_string();
-        (!val.is_empty()).then(|| PathBuf::from(val))
     }
 }
 
-fn write_custom_data_dir_to_registry(path: Option<&Path>) -> std::io::Result<()> {
-    unsafe {
-        match path {
-            Some(dir) => {
-                let mut hkey = HKEY::default();
-                let status = RegCreateKeyExW(
-                    HKEY_CURRENT_USER,
-                    DATA_DIR_REG_SUBKEY,
-                    0,
-                    None,
-                    REG_OPTION_NON_VOLATILE,
-                    KEY_SET_VALUE,
-                    None,
-                    &mut hkey,
-                    None,
-                );
-                if status != ERROR_SUCCESS {
-                    return Err(std::io::Error::other(format!(
-                        "RegCreateKeyExW failed: {:?}",
-                        status
-                    )));
-                }
-                let wide: Vec<u16> = dir
-                    .to_string_lossy()
-                    .encode_utf16()
-                    .chain(std::iter::once(0))
-                    .collect();
-                let bytes = std::slice::from_raw_parts(wide.as_ptr().cast::<u8>(), wide.len() * 2);
-                let set_status = RegSetValueExW(hkey, DATA_DIR_REG_VALUE, 0, REG_SZ, Some(bytes));
-                let _ = RegCloseKey(hkey);
-                if set_status != ERROR_SUCCESS {
-                    return Err(std::io::Error::other(format!(
-                        "RegSetValueExW failed: {:?}",
-                        set_status
-                    )));
-                }
-            }
-            None => {
-                let mut hkey = HKEY::default();
-                let open_status = RegOpenKeyExW(
-                    HKEY_CURRENT_USER,
-                    DATA_DIR_REG_SUBKEY,
-                    0,
-                    KEY_SET_VALUE,
-                    &mut hkey,
-                );
-                if open_status == ERROR_FILE_NOT_FOUND || open_status == ERROR_PATH_NOT_FOUND {
-                    return Ok(());
-                }
-                if open_status != ERROR_SUCCESS {
-                    return Err(std::io::Error::other(format!(
-                        "RegOpenKeyExW failed: {:?}",
-                        open_status
-                    )));
-                }
-                let del_status = RegDeleteValueW(hkey, DATA_DIR_REG_VALUE);
-                let _ = RegCloseKey(hkey);
-                if del_status != ERROR_SUCCESS
-                    && del_status != ERROR_FILE_NOT_FOUND
-                    && del_status != ERROR_PATH_NOT_FOUND
-                {
-                    return Err(std::io::Error::other(format!(
-                        "RegDeleteValueW failed: {:?}",
-                        del_status
-                    )));
-                }
-            }
+fn copy_dir_recursive(src: &Path, dst: &Path, skip_dir: &Path) -> std::io::Result<()> {
+    let skip_key = normalize_dir_key(skip_dir);
+    fs::create_dir_all(dst)?;
+    for entry in fs::read_dir(src)? {
+        let entry = entry?;
+        let path = entry.path();
+        if path.is_dir() && normalize_dir_key(&path) == skip_key {
+            continue;
+        }
+        let target = dst.join(entry.file_name());
+        if path.is_dir() {
+            copy_dir_recursive(&path, &target, skip_dir)?;
+        } else if path.is_file() {
+            fs::copy(&path, &target)?;
         }
     }
     Ok(())
 }
 
-/// 将 `old_dir` 下的 `config.toml`、`history/` 与 `error.log` 迁移到 `new_dir`。
+/// 将 `old_dir` 下的 `config.toml`、`error.log`、`logs/`、`history/`、`models/` 与 `pictures/` 一并迁移到 `new_dir`。
 ///
 /// 返回 `Ok(true)` 表示目标目录已存在 `config.toml`（直接切换而不覆盖原有备份）；
-/// 返回 `Ok(false)` 表示已完成迁移并清理旧目录文件。
+/// 返回 `Ok(false)` 表示已完成迁移并清理旧目录数据（保留 `.data_dir` 引导指针文件）。
 fn migrate_data_dir_files(old_dir: &Path, new_dir: &Path) -> std::io::Result<bool> {
     fs::create_dir_all(new_dir)?;
     // 校验目标目录可写权限后再执行迁移，避免切换后无法保存配置与历史截图
@@ -1078,6 +1535,20 @@ fn migrate_data_dir_files(old_dir: &Path, new_dir: &Path) -> std::io::Result<boo
         let _ = fs::remove_dir_all(&old_hist);
     }
 
+    // 一并递归迁移 logs/、models/ 与 pictures/；跳过目标目录本身避免子目录套娃递归。
+    for sub in ["logs", "models", "pictures"] {
+        let old_sub = old_dir.join(sub);
+        let new_sub = new_dir.join(sub);
+        if old_sub.is_dir() && normalize_dir_key(&old_sub) != normalize_dir_key(&new_sub) {
+            copy_dir_recursive(&old_sub, &new_sub, new_dir)?;
+            let new_key = normalize_dir_key(new_dir);
+            let old_key = normalize_dir_key(&old_sub);
+            if !new_key.starts_with(&old_key) {
+                let _ = fs::remove_dir_all(&old_sub);
+            }
+        }
+    }
+
     let _ = fs::remove_file(&old_cfg);
     let _ = fs::remove_file(&old_log);
     let _ = fs::remove_dir(old_dir);
@@ -1085,43 +1556,13 @@ fn migrate_data_dir_files(old_dir: &Path, new_dir: &Path) -> std::io::Result<boo
     Ok(false)
 }
 
-/// 同步 Windows 当前用户开机自启注册表项。
+/// 同步当前平台开机自启设置。
 pub fn apply_auto_start(enabled: bool) -> std::io::Result<()> {
-    if enabled {
-        let exe = std::env::current_exe()?;
-        let exe_str = format!("\"{}\"", exe.display());
-        let status = Command::new("reg")
-            .args([
-                "add",
-                RUN_REG_KEY,
-                "/v",
-                RUN_VALUE_NAME,
-                "/t",
-                "REG_SZ",
-                "/d",
-                &exe_str,
-                "/f",
-            ])
-            .creation_flags(CREATE_NO_WINDOW)
-            .status()?;
-        if !status.success() {
-            return Err(std::io::Error::other("reg add failed"));
-        }
-    } else {
-        let _ = Command::new("reg")
-            .args(["delete", RUN_REG_KEY, "/v", RUN_VALUE_NAME, "/f"])
-            .creation_flags(CREATE_NO_WINDOW)
-            .status();
-    }
-    Ok(())
+    set_auto_start(enabled)
 }
 
 fn default_save_dir() -> PathBuf {
-    if let Ok(profile) = std::env::var("USERPROFILE") {
-        let pics = PathBuf::from(&profile).join("Pictures").join("RustPin");
-        return pics;
-    }
-    PathBuf::from("RustPinCaptures")
+    AppConfig::default_app_data_dir().join("pictures")
 }
 
 fn escape_toml(s: &str) -> String {
@@ -1137,6 +1578,12 @@ fn unescape_toml(raw: &str) -> String {
     inner.replace("\\\"", "\"").replace("\\\\", "\\")
 }
 
+/// 校验配置中的主题色，坏值回退默认蓝或浅灰，避免手改配置后界面丢失颜色。
+pub fn normalize_theme_color(raw: &str, fallback: &str) -> String {
+    parse_theme_color(&unescape_toml(raw))
+        .map(format_hex_rgb)
+        .unwrap_or_else(|| fallback.into())
+}
 fn format_hex_rgb(c: Rgba) -> String {
     if c.a == 255 {
         format!("#{:02X}{:02X}{:02X}", c.r, c.g, c.b)
@@ -1145,7 +1592,7 @@ fn format_hex_rgb(c: Rgba) -> String {
     }
 }
 
-fn parse_hex_rgb(s: &str) -> Option<Rgba> {
+pub fn parse_theme_color(s: &str) -> Option<Rgba> {
     let hex = s.trim().strip_prefix('#')?;
     match hex.len() {
         6 => {
@@ -1285,6 +1732,8 @@ mod tests {
             pin_card_style: "minimal".into(),
             pin_double_click: "reset".into(),
             pin_default_topmost: false,
+            record_format: "gif".into(),
+            record_fps: 15,
             ocr_engine: "ai".into(),
             ocr_fallback_windows: false,
             local_ocr_bridge: r"C:\Tools\ocr_bridge.exe".into(),
@@ -1292,22 +1741,58 @@ mod tests {
             local_ocr_dir: r"C:\Tools\runtime".into(),
             pp_ocr_worker: r"C:\Tools\ppocr.exe".into(),
             pp_ocr_models: r"C:\Tools\models".into(),
+            pp_ocr_model_size: "small".into(),
             ai_ocr_protocol: "ollama".into(),
             ai_ocr_endpoint: "https://api.example.com/v1/chat/completions".into(),
             ai_ocr_model: "gpt-4o-mini".into(),
             ai_ocr_api_key: "sk-test-123".into(),
+            translation_provider: "deepl".into(),
+            translation_target_lang: "ja".into(),
+            translation_endpoint: String::new(),
+            translation_api_key: String::new(),
+            translation_app_id: String::new(),
+            translation_model: String::new(),
+            translation_ai_endpoint: "https://api.example.com/v1".into(),
+            translation_ai_model: "gpt-4o-mini".into(),
+            translation_ai_api_key: "ai-key".into(),
+            translation_deepl_endpoint: "https://proxy.example/v2/translate".into(),
+            translation_deepl_api_key: "dl-key:fx".into(),
+            translation_baidu_app_id: "baidu-id".into(),
+            translation_baidu_secret_key: "baidu-key".into(),
+            translation_tencent_secret_id: "tencent-id".into(),
+            translation_tencent_secret_key: "tencent-key".into(),
+            translation_tencent_region: "ap-shanghai".into(),
+            translation_youdao_app_id: "youdao-id".into(),
+            translation_youdao_secret_key: "youdao-key".into(),
+            translation_volcano_access_key: "volcano-key".into(),
+            translation_volcano_secret_key: "volcano-secret".into(),
+            translation_microsoft_key: "microsoft-key".into(),
+            translation_microsoft_region: "eastasia".into(),
             auto_start: true,
+            notify_on_startup: false,
+            theme_mode: "dark".into(),
             update_source: "github".into(),
             auto_check_update: false,
             ignored_update_version: "v0.4.0".into(),
+            update_check_interval: "manual".into(),
+            last_check_time: 1_700_000_000,
+            skipped_version: "v0.4.0".into(),
+            update_etag: "W/\"release-test\"".into(),
+            update_retry_at: 1_700_003_600,
+            update_failures: 2,
             show_shortcut_guide: false,
             default_window_snap: true,
-            history_limit: 80,
             hotkey_capture: "Ctrl+Alt+A".into(),
             hotkey_capture_extra: vec!["PrintScreen".into(), "Ctrl+Shift+S".into()],
+            hotkey_quick_copy: "Ctrl+~".into(),
+            hotkey_delayed_capture: "Ctrl+Shift+F8".into(),
             hotkey_pin: "Ctrl+Alt+P".into(),
             hotkey_toggle_pins: "Ctrl+Shift+H".into(),
             recent_colors: vec!["#2589FF".into(), "rgb(255, 71, 87)".into()],
+            theme_button_color: "#123456".into(),
+            theme_button_hover_color: "#234567".into(),
+            theme_border_color: "#345678".into(),
+            theme_control_border_color: "#456789".into(),
             last_selection: Some(PhysicalRect::new(100, 200, 640, 480)),
             annotation: AnnotationPrefs {
                 palette: [
@@ -1351,9 +1836,98 @@ mod tests {
         let parsed = AppConfig::from_toml_str(&toml);
         assert_eq!(cfg, parsed);
 
-        let redacted = AppConfig::from_toml_str(&cfg.to_toml_string_redacted());
-        assert!(redacted.ai_ocr_api_key.is_empty());
-        assert_eq!(redacted.ai_ocr_endpoint, cfg.ai_ocr_endpoint);
+        let defaults = AppConfig::from_toml_str("");
+        assert!(defaults.notify_on_startup);
+        assert!(!AppConfig::from_toml_str("notify_on_startup = false\n").notify_on_startup);
+    }
+
+    #[test]
+    fn legacy_translation_credentials_migrate_to_provider_specific_fields() {
+        let cfg = AppConfig::from_toml_str(
+            r#"translation_provider = "deepl"
+translation_endpoint = "https://proxy.example/v2/translate"
+translation_api_key = "legacy-deepl-key"
+"#,
+        );
+        assert_eq!(
+            cfg.translation_deepl_endpoint,
+            "https://proxy.example/v2/translate"
+        );
+        assert_eq!(cfg.translation_deepl_api_key, "legacy-deepl-key");
+
+        let cfg = AppConfig::from_toml_str(
+            r#"translation_provider = "baidu"
+translation_app_id = "legacy-baidu-id"
+translation_api_key = "legacy-baidu-key"
+"#,
+        );
+        assert_eq!(cfg.translation_baidu_app_id, "legacy-baidu-id");
+        assert_eq!(cfg.translation_baidu_secret_key, "legacy-baidu-key");
+    }
+
+    #[test]
+    fn translation_config_uses_nested_provider_tables() {
+        let toml = AppConfig::default().to_toml_string();
+        assert!(toml.contains("\n[translation]\n"));
+        assert!(toml.contains("\n[translation.ai]\n"));
+        assert!(toml.contains("\n[translation.deepl]\n"));
+        assert!(toml.contains("\n[translation.baidu]\n"));
+        assert!(toml.contains("\n[translation.tencent]\n"));
+        assert!(toml.contains("\n[translation.youdao]\n"));
+        assert!(toml.contains("\n[translation.volcano]\n"));
+        assert!(toml.contains("\n[translation.microsoft]\n"));
+        assert!(!toml.contains("translation_provider ="));
+        assert!(!toml.contains("translation_ai_api_key ="));
+    }
+
+    #[test]
+    fn update_settings_migrate_old_configs_and_keep_new_frequency() {
+        let defaults = AppConfig::from_toml_str("");
+        assert!(defaults.auto_check_update);
+        assert_eq!(defaults.update_check_interval, "daily");
+        let old = AppConfig::from_toml_str(
+            "auto_check_update = false\nignored_update_version = \"v1.2.3\"\n",
+        );
+        assert_eq!(old.update_check_interval, "manual");
+        assert_eq!(old.skipped_version, "v1.2.3");
+        let weekly = AppConfig::from_toml_str(
+            "auto_check_update = false\nupdate_check_interval = \"weekly\"\n",
+        );
+        assert!(weekly.auto_check_update);
+        assert_eq!(weekly.update_check_interval, "weekly");
+        assert_eq!(AppConfig::from_toml_str(&weekly.to_toml_string()), weekly);
+    }
+
+    #[test]
+    fn successful_and_failed_checks_update_only_schedule_metadata() {
+        use crate::updater::{ReleaseCheck, UpdateCheckResult};
+        let mut cfg = AppConfig {
+            update_etag: "old".into(),
+            ..AppConfig::default()
+        };
+        let original_theme = cfg.theme_button_color.clone();
+        let failed = ReleaseCheck {
+            result: UpdateCheckResult::Failed("offline".into()),
+            etag: None,
+        };
+        cfg.record_update_check(&failed, true);
+        assert_eq!(cfg.last_check_time, 0);
+        assert_eq!(cfg.update_failures, 1);
+        assert!(cfg.update_retry_at > crate::update_schedule::unix_now());
+        cfg.record_update_check(&failed, false);
+        assert_eq!(cfg.update_failures, 1);
+        cfg.record_update_check(
+            &ReleaseCheck {
+                result: UpdateCheckResult::NotModified,
+                etag: Some("new".into()),
+            },
+            true,
+        );
+        assert!(cfg.last_check_time > 0);
+        assert_eq!(cfg.update_retry_at, 0);
+        assert_eq!(cfg.update_failures, 0);
+        assert_eq!(cfg.update_etag, "new");
+        assert_eq!(cfg.theme_button_color, original_theme);
     }
 
     #[test]
@@ -1400,8 +1974,14 @@ mod tests {
         let old_dir = base.join("old");
         let new_dir = base.join("new");
         fs::create_dir_all(old_dir.join("history")).unwrap();
+        fs::create_dir_all(old_dir.join("logs")).unwrap();
         fs::write(old_dir.join("config.toml"), "auto_save = true\n").unwrap();
         fs::write(old_dir.join("error.log"), "warn\n").unwrap();
+        fs::write(
+            old_dir.join("logs").join("rustpin-2026-12-21.log"),
+            "daily warn\n",
+        )
+        .unwrap();
         let shot_src = old_dir.join("history").join("shot_1.png");
         fs::write(&shot_src, b"pngdata").unwrap();
         fs::write(
@@ -1414,6 +1994,10 @@ mod tests {
         assert!(!used_existing);
         assert!(new_dir.join("config.toml").is_file());
         assert!(new_dir.join("error.log").is_file());
+        assert!(new_dir
+            .join("logs")
+            .join("rustpin-2026-12-21.log")
+            .is_file());
         assert!(new_dir.join("history").join("shot_1.png").is_file());
         let idx = fs::read_to_string(new_dir.join("history").join("index.tsv")).unwrap();
         assert!(idx.contains(
@@ -1426,5 +2010,84 @@ mod tests {
         assert!(!old_dir.exists());
 
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn data_dir_pointer_roundtrip_and_clear() {
+        let base = std::env::temp_dir().join(format!(
+            "rustpin_ptr_test_{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let ptr = base.join(DATA_DIR_POINTER_FILE);
+        assert_eq!(read_data_dir_pointer(&ptr), None);
+        let custom = base.join("custom_root");
+        write_data_dir_pointer(&ptr, Some(&custom)).unwrap();
+        assert_eq!(read_data_dir_pointer(&ptr), Some(custom));
+        write_data_dir_pointer(&ptr, None).unwrap();
+        assert_eq!(read_data_dir_pointer(&ptr), None);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn migrate_data_dir_moves_models_and_pictures_too() {
+        let base = std::env::temp_dir().join(format!(
+            "rustpin_migrate_all_test_{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let old_dir = base.join("old");
+        let new_dir = base.join("new");
+        fs::create_dir_all(
+            old_dir
+                .join("models")
+                .join("ppocr")
+                .join("v6")
+                .join("small"),
+        )
+        .unwrap();
+        fs::create_dir_all(old_dir.join("pictures")).unwrap();
+        fs::write(old_dir.join("config.toml"), "auto_save = true\n").unwrap();
+        fs::write(
+            old_dir
+                .join("models")
+                .join("ppocr")
+                .join("v6")
+                .join("small")
+                .join("det.onnx"),
+            b"model",
+        )
+        .unwrap();
+        fs::write(old_dir.join("pictures").join("cap.png"), b"img").unwrap();
+
+        let used_existing = migrate_data_dir_files(&old_dir, &new_dir).unwrap();
+        assert!(!used_existing);
+        assert!(new_dir
+            .join("models")
+            .join("ppocr")
+            .join("v6")
+            .join("small")
+            .join("det.onnx")
+            .is_file());
+        assert!(new_dir.join("pictures").join("cap.png").is_file());
+        assert!(!old_dir.join("models").exists());
+        assert!(!old_dir.join("pictures").exists());
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn theme_mode_toml_roundtrip() {
+        let mut cfg = AppConfig::default();
+        assert_eq!(cfg.theme_mode, "system");
+        cfg.theme_mode = "dark".into();
+        let parsed = AppConfig::from_toml_str(&cfg.to_toml_string());
+        assert_eq!(parsed.theme_mode, "dark");
+        let invalid = AppConfig::from_toml_str("theme_mode = \"neon\"\n");
+        assert_eq!(invalid.theme_mode, "system");
     }
 }
