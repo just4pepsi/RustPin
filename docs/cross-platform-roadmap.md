@@ -41,7 +41,7 @@
   - [x] `hotkey.rs`：`global-hotkey` 全局快捷键注册与键码映射
   - [x] `tray.rs`：`tray-icon` 菜单栏托盘占位
 - [x] 新增 `rustpin-app/src/app_events.rs`，将 `WM_HOTKEY`、`WM_COMMAND`、`WM_OPEN_UPDATE_SETTINGS` 统一收口为平台无关 `AppEvent`
-- [x] `.github/workflows/ci.yml` `macos-check` job 已包含 `rustpin-app`（编译与单测均待 GitHub Actions `macos-latest` 实际验证）
+- [x] `.github/workflows/ci.yml` `macos-check` job 已包含 `rustpin-app`（已静态排查并修复非 Windows 分支 `set_position` 类型错误与 `overlay_host` 缺失 `id` 绑定，待 GitHub Actions `macos-latest` 实际验证）
 - [ ] macOS 实机/CI 联调：验证 `rfd` / `tray-icon` / `global-hotkey` 版本与编译，绑定 `muda::Menu` 常驻菜单与 `MenuEvent::receiver()`
 - [ ] macOS 权限引导与提示（屏幕录制、辅助功能、本地通知）
 - [x] 新增 `rustpin-app/src/controller_bus.rs`，将 11 条 `WM_USER` + `PostMessageW` 裸指针消息统一收敛为类型安全的 `ControllerMsg` 队列与可插拔唤醒器；移除 `pin.rs`、`record_ui/worker.rs`、`settings_ui/mod.rs`、`settings_ui/slint_bridge.rs`、`toast.rs` 中的控制器 `HWND`/`WM_USER` 依赖
@@ -63,8 +63,8 @@
 - [~] 替换底层 Direct2D / DirectWrite / D3D11 SVG 渲染（`icons/svg.rs` 已全平台迁至 `resvg 0.49` 并移除 D3D11 依赖；`text_engine.rs` 已全平台复用 Slint 的 `parley 0.12 + swash 0.2`，`text.rs` 已彻底移除 `FontSet` 与 GDI 文本回退，仅保留 `cfg(windows)` `canvas/d2d.rs` 使用的 `with_canvas_d2d` / `create_canvas_text_layout`；`floating_ui.rs` 的 `HollowFrameWindow`、`monitor_work_area_for_rect`、`scale_factor_for_rect`、`compute_floating_bar_pos` 已全部跨平台化，Win32 专属辅助均已 `cfg(windows)` 隔离）
 
 ### 阶段 4：OCR、录屏与采集后端完善
-- [ ] `rustpin-ocr`：按需新增 macOS 原生 Vision Framework OCR（`VNRecognizeTextRequest`）；UI 中隐藏或标注 Windows 专属引擎
-- [ ] `rustpin-ocr`：`pp_ocr.rs` 模型与 `onnxruntime` 运行库下载/查找在 macOS 实测
+- [~] `rustpin-ocr`：设置页已按平台标注 Windows 专属引擎与跨平台提示；待按需新增 macOS 原生 Vision Framework OCR（`VNRecognizeTextRequest`）
+- [~] `rustpin-ocr`：`pp_ocr.rs` 已补齐 macOS `.app/Contents/Frameworks`、Homebrew（`/opt/homebrew/lib`、`/usr/local/lib`）与 Linux 运行库探测及跨平台错误提示（含单测），待 macOS 实机验证
 - [ ] `rustpin-recorder`：非 Windows 平台 MP4 编码（AVFoundation / FFmpeg / 软编）与系统音频录制（ScreenCaptureKit / CoreAudio）
 - [ ] `rustpin-capture`：实测 macOS 多屏 Retina 缩放、权限拒绝提示与 `draw_cursor` 行为
 

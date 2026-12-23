@@ -15,6 +15,7 @@ import {
 
 // Tab 2: 文字识别
 export component OcrPage inherits ScrollView {
+    in-out property <bool> is-windows: true;
     in-out property <int> ocr-engine-index: 0;
     in-out property <bool> ocr-fallback-windows: true;
     in-out property <string> local-ocr-exe: "";
@@ -57,13 +58,15 @@ export component OcrPage inherits ScrollView {
 
                 FlatComboBox {
                     width: 160px;
-                    model: ["本地OCR", "原生OCR", "离线OCR", "AI OCR"];
+                    model: root.is-windows
+                        ? ["本地OCR", "原生OCR", "离线OCR", "AI OCR"]
+                        : ["本地OCR（仅 Windows）", "原生OCR（仅 Windows）", "离线OCR", "AI OCR"];
                     current-index <=> root.ocr-engine-index;
                     selected => { root.config-index-changed("ocr_engine", root.ocr-engine-index); }
                 }
             }
 
-            SettingRow {
+            if root.is-windows: SettingRow {
                 title: "失败时自动回退 Windows OCR";
                 divider: false;
 
@@ -71,6 +74,12 @@ export component OcrPage inherits ScrollView {
                     checked <=> root.ocr-fallback-windows;
                     toggled(v) => { root.config-bool-changed("ocr_fallback_windows", v); }
                 }
+            }
+
+            if !root.is-windows: SettingRow {
+                title: "跨平台提示";
+                description: "当前平台推荐使用离线 OCR（PP-OCR）或 AI OCR";
+                divider: false;
             }
         }
 

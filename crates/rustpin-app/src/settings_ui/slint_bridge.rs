@@ -906,6 +906,7 @@ fn apply_config_to_ui(win: &SettingsWindow, cfg: &AppConfig) {
     });
 
     // OCR
+    win.set_is_windows(cfg!(target_os = "windows"));
     win.set_ocr_engine_index(ocr_engine_to_index(&cfg.ocr_engine));
     win.set_ocr_fallback_windows(cfg.ocr_fallback_windows);
     win.set_local_ocr_exe(cfg.local_ocr_exe.clone().into());
@@ -2087,9 +2088,30 @@ fn apply_banner_request(req: BannerRequest) {
             .and_then(|ctx| ctx.banner_hwnd)
             .is_none()
     });
+    #[cfg(not(target_os = "windows"))]
+    {
+        if let Ok(monitors) = rustpin_platform::enumerate_monitors() {
+            if let Some(m) = monitors
+                .iter()
+                .find(|m| m.is_primary)
+                .or_else(|| monitors.first())
+            {
+                let scale = m.scale_factor().clamp(1.0, 3.0);
+                let pw = (logical_w * scale).round() as i32;
+                let x = m.bounds.x + ((m.bounds.width as i32) - pw) / 2;
+                let y = m.bounds.y + (34.0 * scale).round() as i32;
+                banner
+                    .window()
+                    .set_position(slint::WindowPosition::Physical(
+                        slint::PhysicalPosition::new(x, y),
+                    ));
+            }
+        }
+        let _ = banner.show();
+    }
+    #[cfg(target_os = "windows")]
     if first_show {
         let _ = banner.show();
-        #[cfg(target_os = "windows")]
         if let Some(hwnd) = find_and_style_banner_hwnd() {
             SLINT_CTX.with(|slot| {
                 if let Some(ctx) = slot.borrow_mut().as_mut() {
@@ -2099,20 +2121,15 @@ fn apply_banner_request(req: BannerRequest) {
             position_banner_top_center(hwnd, logical_w, logical_h);
         }
     } else {
-        #[cfg(target_os = "windows")]
-        {
-            let raw = SLINT_CTX.with(|slot| slot.borrow().as_ref().and_then(|ctx| ctx.banner_hwnd));
-            if let Some(r) = raw {
-                position_banner_top_center(HWND(r as *mut _), logical_w, logical_h);
-            } else {
-                let _ = banner.show();
-            }
-        }
-        #[cfg(not(target_os = "windows"))]
-        {
+        let raw = SLINT_CTX.with(|slot| slot.borrow().as_ref().and_then(|ctx| ctx.banner_hwnd));
+        if let Some(r) = raw {
+            position_banner_top_center(HWND(r as *mut _), logical_w, logical_h);
+        } else {
             let _ = banner.show();
         }
     }
+    #[cfg(not(target_os = "windows"))]
+    let _ = (first_show, logical_h);
     BANNER_VISIBLE.store(true, Ordering::SeqCst);
 
     SLINT_CTX.with(|slot| {
@@ -2245,9 +2262,8 @@ fn show_countdown_on_slint_thread(remaining: u32, center: rustpin_core::Physical
     #[cfg(not(target_os = "windows"))]
     {
         let half = 56;
-        win.window().set_position(slint::PhysicalPosition::new(
-            center.x - half,
-            center.y - half,
+        win.window().set_position(slint::WindowPosition::Physical(
+            slint::PhysicalPosition::new(center.x - half, center.y - half),
         ));
         let _ = win.show();
     }
@@ -2485,8 +2501,9 @@ fn show_toast_on_slint_thread(req: ToastRequest) {
             {
                 let x = m.bounds.right() - 344 - 18;
                 let y = m.bounds.bottom() - 78 - 18;
-                win.window()
-                    .set_position(slint::PhysicalPosition::new(x, y));
+                win.window().set_position(slint::WindowPosition::Physical(
+                    slint::PhysicalPosition::new(x, y),
+                ));
             }
         }
         let _ = win.show();

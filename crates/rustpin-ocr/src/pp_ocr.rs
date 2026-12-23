@@ -183,9 +183,10 @@ fn load_runtime(config: &PpOcrConfig) -> Result<PpOcrRuntime, OcrError> {
         .clone()
         .or_else(find_runtime_dll)
         .ok_or_else(|| {
-            OcrError::Unavailable(
-                "找不到 onnxruntime.dll，请将运行库放到 RustPin 目录或数据目录".into(),
-            )
+            OcrError::Unavailable(format!(
+                "找不到 {}，请将运行库放到 RustPin 目录或数据目录",
+                platform_ort_lib_name()
+            ))
         })?;
 
     ORT_INIT
@@ -329,57 +330,82 @@ fn platform_ort_lib_name() -> &'static str {
     }
 }
 
+fn ort_runtime_candidates(
+    exe_dir: Option<&Path>,
+    home_or_appdata: Option<&Path>,
+    target_os: &str,
+) -> Vec<PathBuf> {
+    let lib_name = match target_os {
+        "windows" => "onnxruntime.dll",
+        "macos" => "libonnxruntime.dylib",
+        _ => "libonnxruntime.so",
+    };
+    let mut candidates = Vec::new();
+    if let Some(dir) = exe_dir {
+        candidates.push(dir.join(lib_name));
+        candidates.push(dir.join("runtime").join(lib_name));
+        candidates.push(
+            dir.join("models")
+                .join("ppocr")
+                .join("runtime")
+                .join(lib_name),
+        );
+        // macOS .app Bundle 标准动态库目录：Contents/MacOS/../Frameworks/
+        if target_os == "macos" {
+            if let Some(contents_dir) = dir.parent() {
+                candidates.push(contents_dir.join("Frameworks").join(lib_name));
+            }
+        }
+    }
+    if let Some(root) = home_or_appdata {
+        match target_os {
+            "windows" => {
+                candidates.push(root.join("RustPin").join("runtime").join(lib_name));
+            }
+            "macos" => {
+                candidates.push(
+                    root.join("Library")
+                        .join("Application Support")
+                        .join("RustPin")
+                        .join("runtime")
+                        .join(lib_name),
+                );
+            }
+            _ => {
+                candidates.push(
+                    root.join(".config")
+                        .join("rustpin")
+                        .join("runtime")
+                        .join(lib_name),
+                );
+            }
+        }
+    }
+    if target_os == "macos" {
+        candidates.push(PathBuf::from("/opt/homebrew/lib").join(lib_name));
+        candidates.push(PathBuf::from("/usr/local/lib").join(lib_name));
+    } else if target_os != "windows" {
+        candidates.push(PathBuf::from("/usr/local/lib").join(lib_name));
+        candidates.push(PathBuf::from("/usr/lib").join(lib_name));
+    }
+    candidates
+}
+
 fn find_runtime_dll() -> Option<PathBuf> {
     if let Some(path) = std::env::var_os("RUSTPIN_ORT_DLL").map(PathBuf::from) {
         if path.is_file() {
             return Some(path);
         }
     }
-    let lib_name = platform_ort_lib_name();
-    let mut candidates = Vec::new();
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            candidates.push(dir.join(lib_name));
-            candidates.push(dir.join("runtime").join(lib_name));
-            candidates.push(
-                dir.join("models")
-                    .join("ppocr")
-                    .join("runtime")
-                    .join(lib_name),
-            );
-        }
-    }
+    let exe_path = std::env::current_exe().ok();
+    let exe_dir = exe_path.as_deref().and_then(Path::parent);
     #[cfg(target_os = "windows")]
-    if let Some(appdata) = std::env::var_os("APPDATA") {
-        candidates.push(
-            PathBuf::from(appdata)
-                .join("RustPin")
-                .join("runtime")
-                .join(lib_name),
-        );
-    }
-    #[cfg(target_os = "macos")]
-    if let Some(home) = std::env::var_os("HOME") {
-        candidates.push(
-            PathBuf::from(home)
-                .join("Library")
-                .join("Application Support")
-                .join("RustPin")
-                .join("runtime")
-                .join(lib_name),
-        );
-    }
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-    if let Some(home) = std::env::var_os("HOME") {
-        candidates.push(
-            PathBuf::from(home)
-                .join(".config")
-                .join("rustpin")
-                .join("runtime")
-                .join(lib_name),
-        );
-    }
-    candidates.into_iter().find(|path| path.is_file())
+    let root = std::env::var_os("APPDATA").map(PathBuf::from);
+    #[cfg(not(target_os = "windows"))]
+    let root = std::env::var_os("HOME").map(PathBuf::from);
+    ort_runtime_candidates(exe_dir, root.as_deref(), std::env::consts::OS)
+        .into_iter()
+        .find(|path| path.is_file())
 }
 
 fn run_detection(
@@ -614,5 +640,45 @@ mod tests {
         let dict =
             parse_dictionary("PostProcess:\n  character_dict:\n    - a\n    - '中'\n").unwrap();
         assert_eq!(dict, vec!["", "a", "中"]);
+    }
+
+    #[test]
+    fn ort_runtime_candidates_cover_windows_macos_and_linux() {
+        let win = ort_runtime_candidates(
+            Some(Path::new("C:/RustPin")),
+            Some(Path::new("C:/AppData")),
+            "windows",
+        );
+        assert!(win.iter().any(|p| p.ends_with("onnxruntime.dll")));
+        assert!(win
+            .iter()
+            .any(|p| p.ends_with("RustPin/runtime/onnxruntime.dll")));
+
+        let mac = ort_runtime_candidates(
+            Some(Path::new("/Applications/RustPin.app/Contents/MacOS")),
+            Some(Path::new("/Users/demo")),
+            "macos",
+        );
+        assert!(mac.iter().any(|p| p
+            == Path::new("/Applications/RustPin.app/Contents/Frameworks/libonnxruntime.dylib")));
+        assert!(mac
+            .iter()
+            .any(|p| p == Path::new("/opt/homebrew/lib/libonnxruntime.dylib")));
+        assert!(mac.iter().any(|p| p
+            == Path::new(
+                "/Users/demo/Library/Application Support/RustPin/runtime/libonnxruntime.dylib"
+            )));
+
+        let linux = ort_runtime_candidates(
+            Some(Path::new("/usr/bin")),
+            Some(Path::new("/home/demo")),
+            "linux",
+        );
+        assert!(linux
+            .iter()
+            .any(|p| p == Path::new("/home/demo/.config/rustpin/runtime/libonnxruntime.so")));
+        assert!(linux
+            .iter()
+            .any(|p| p == Path::new("/usr/lib/libonnxruntime.so")));
     }
 }

@@ -1386,12 +1386,12 @@ mod imp {
 
     pub(in super::super) fn open_overlay_on_slint_thread(shared: Arc<Mutex<OverlayShared>>) {
         let t0 = Instant::now();
-        let (count, focus_idx) = match shared.lock() {
+        let (id, count, focus_idx) = match shared.lock() {
             Ok(g) => {
                 if g.is_finished() {
                     return;
                 }
-                (g.monitor_count(), g.initial_focus_monitor)
+                (g.id, g.monitor_count(), g.initial_focus_monitor)
             }
             Err(_) => return,
         };

@@ -84,6 +84,7 @@ export component SettingsWindow inherits Window {
     in-out property <int> save-name-format-index: 0;
 
     // OCR
+    in-out property <bool> is-windows: true;
     in-out property <int> ocr-engine-index: 0;
     in-out property <bool> ocr-fallback-windows: true;
     in-out property <string> local-ocr-exe: "";
@@ -411,6 +412,7 @@ export component SettingsWindow inherits Window {
             if active-tab == 2: OcrPage {
                 width: parent.width;
                 height: parent.height;
+                is-windows: root.is-windows;
                 ocr-engine-index <=> root.ocr-engine-index;
                 ocr-fallback-windows <=> root.ocr-fallback-windows;
                 local-ocr-exe <=> root.local-ocr-exe;
