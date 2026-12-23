@@ -11,6 +11,10 @@ export component OverlayWindow inherits Window {
     in-out property <image> frame-image;
     // 0=arrow 1=hand 2=cross 3=sizeall 4=ibeam 5=ns 6=ew 7=nwse 8=nesw
     in-out property <int> cursor-kind: 2;
+    in-out property <bool> ime-active: false;
+    in-out property <length> ime-x: 0px;
+    in-out property <length> ime-y: 0px;
+    in-out property <length> ime-height: 24px;
 
     callback pointer-moved(float, float, bool);
     callback pointer-down(float, float, int, bool); // button: 0=left 1=right 2=middle
@@ -19,9 +23,14 @@ export component OverlayWindow inherits Window {
     callback wheel-scrolled(float, float, float, float, bool, bool); // lx, ly, dx, dy, ctrl, shift
     callback key-pressed-event(string, bool, bool); // text, ctrl, shift
     callback key-released-event(string, bool, bool); // text, ctrl, shift
+    callback ime-text-committed(string);
 
     public function focus-input() {
-        focus-scope.focus();
+        if root.ime-active {
+            ime-input.focus();
+        } else {
+            focus-scope.focus();
+        }
     }
 
     focus-scope := FocusScope {
@@ -71,7 +80,7 @@ export component OverlayWindow inherits Window {
 
             pointer-event(event) => {
                 if event.kind == PointerEventKind.down {
-                    focus-scope.focus();
+                    root.focus-input();
                     if event.button == PointerEventButton.left {
                         root.pointer-down(
                             self.mouse-x / 1px,
@@ -147,6 +156,38 @@ export component OverlayWindow inherits Window {
                     event.modifiers.shift
                 );
                 accept
+            }
+        }
+
+        // 隐形定位 TextInput：仅在文字标注编辑态激活并跟随光标坐标，使系统中文输入法候选框精准停靠。
+        ime-input := TextInput {
+            x: root.ime-x;
+            y: root.ime-y;
+            width: 2px;
+            height: root.ime-height;
+            opacity: 0.0;
+            visible: root.ime-active;
+            single-line: true;
+            edited => {
+                if self.text != "" {
+                    root.ime-text-committed(self.text);
+                    self.text = "";
+                }
+            }
+            accepted => {
+                root.key-pressed-event("\n", false, false);
+            }
+            key-pressed(event) => {
+                if event.text == "\u{001b}" || event.text == "\u{0008}" {
+                    root.key-pressed-event(
+                        event.text,
+                        event.modifiers.control || event.modifiers.meta,
+                        event.modifiers.shift
+                    );
+                    accept
+                } else {
+                    reject
+                }
             }
         }
     }

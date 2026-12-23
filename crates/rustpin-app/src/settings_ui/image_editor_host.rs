@@ -15,6 +15,25 @@ fn present_editor_frame(win: &ImageEditorWindow, session: &mut EditorSession) {
         win.set_frame_image(bgra_to_slint_image(w, h, bgra));
     }
     win.set_cursor_kind(session.cursor() as i32);
+    let was_ime = win.get_ime_active();
+    match session.ime_target() {
+        Some((px, py, ph)) => {
+            let s = win.window().scale_factor().max(1.0);
+            win.set_ime_x(px as f32 / s);
+            win.set_ime_y(py as f32 / s);
+            win.set_ime_height(ph as f32 / s);
+            if !was_ime {
+                win.set_ime_active(true);
+                win.invoke_sync_ime_focus();
+            }
+        }
+        None => {
+            if was_ime {
+                win.set_ime_active(false);
+                win.invoke_sync_ime_focus();
+            }
+        }
+    }
 }
 
 fn logical_to_phys(win: &ImageEditorWindow, lx: f32, ly: f32) -> rustpin_core::PhysicalPoint {
@@ -227,6 +246,16 @@ pub(super) fn open_image_editor_on_slint_thread(frame: rustpin_core::CapturedFra
                 act
             };
             handle_editor_action(id, &w, action);
+        });
+    }
+    {
+        let weak = win.as_weak();
+        let sess = session.clone();
+        win.on_ime_text_committed(move |text| {
+            let Some(w) = weak.upgrade() else { return };
+            let mut st = sess.borrow_mut();
+            let _ = st.key_action(text.as_str(), false, false);
+            present_editor_frame(&w, &mut st);
         });
     }
 

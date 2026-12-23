@@ -15,6 +15,10 @@ export component ImageEditorWindow inherits Window {
     in-out property <image> frame-image;
     // 0=arrow 1=hand 2=cross 3=sizeall 4=ibeam 5=ns 6=ew 7=nwse 8=nesw
     in-out property <int> cursor-kind: 0;
+    in-out property <bool> ime-active: false;
+    in-out property <length> ime-x: 0px;
+    in-out property <length> ime-y: 0px;
+    in-out property <length> ime-height: 24px;
 
     callback viewport-resized(float, float);
     callback pointer-moved(float, float, bool);
@@ -24,7 +28,16 @@ export component ImageEditorWindow inherits Window {
     callback pointer-double-clicked(float, float);
     callback wheel-scrolled(float, float, float, bool);
     callback key-action(string, bool, bool); // text, ctrl, shift
+    callback ime-text-committed(string);
     callback edge-drag-delta(int, float, float); // edge mask: 1=L 2=R 4=T 8=B
+
+    public function sync-ime-focus() {
+        if root.ime-active {
+            ime-input.focus();
+        } else {
+            focus-scope.focus();
+        }
+    }
 
     changed width => {
         root.viewport-resized(self.width / 1px, self.height / 1px);
@@ -78,7 +91,7 @@ export component ImageEditorWindow inherits Window {
 
             pointer-event(event) => {
                 if event.kind == PointerEventKind.down {
-                    focus-scope.focus();
+                    root.sync-ime-focus();
                     if event.button == PointerEventButton.left {
                         root.pointer-down(
                             self.mouse-x / 1px,
@@ -132,6 +145,38 @@ export component ImageEditorWindow inherits Window {
                     event.modifiers.shift
                 );
                 accept
+            }
+        }
+
+        // 隐形定位 TextInput：仅在文字标注编辑态激活并跟随光标坐标，使系统中文输入法候选框精准停靠。
+        ime-input := TextInput {
+            x: root.ime-x;
+            y: root.ime-y;
+            width: 2px;
+            height: root.ime-height;
+            opacity: 0.0;
+            visible: root.ime-active;
+            single-line: true;
+            edited => {
+                if self.text != "" {
+                    root.ime-text-committed(self.text);
+                    self.text = "";
+                }
+            }
+            accepted => {
+                root.key-action("\n", false, false);
+            }
+            key-pressed(event) => {
+                if event.text == "\u{001b}" || event.text == "\u{0008}" {
+                    root.key-action(
+                        event.text,
+                        event.modifiers.control || event.modifiers.meta,
+                        event.modifiers.shift
+                    );
+                    accept
+                } else {
+                    reject
+                }
             }
         }
 

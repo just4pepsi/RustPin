@@ -484,6 +484,22 @@ impl EditorSession {
         }
     }
 
+    /// 返回当前文字标注编辑位置在编辑窗口客户区物理像素下的 `(x, y, height)`（供 IME 候选框定位）。
+    pub fn ime_target(&self) -> Option<(i32, i32, u32)> {
+        let edit = self.doc.canvas.editing_text.as_ref()?;
+        let (sx, sy, _, _) = self.doc.viewport.image_screen_rect(
+            self.layout.canvas_rect,
+            self.doc.width(),
+            self.doc.height(),
+        );
+        let px = (sx + edit.pos.x as f32 * self.doc.viewport.zoom).round() as i32;
+        let py = (sy + edit.pos.y as f32 * self.doc.viewport.zoom).round() as i32;
+        let h = (edit.font_size as f32 * self.doc.viewport.zoom)
+            .round()
+            .max(14.0) as u32;
+        Some((px, py, h))
+    }
+
     pub fn key_action(&mut self, text: &str, ctrl: bool, shift: bool) -> EditorAction {
         let mut dirty = false;
         let mut action = EditorAction::None;
