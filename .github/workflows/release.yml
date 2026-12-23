@@ -1,0 +1,313 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "要构建发布的标签（如 v0.4.2 或 v0.4.2-dev.20261223.1）"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+  RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
+
+jobs:
+  # 参考 t8y2/dbx 的 Draft -> Build -> Publish 门禁机制：
+  # 1. 识别 dev/beta/rc 预发布通道与正式 release 通道；
+  # 2. 先创建/确认 Draft Release，全部阻塞平台构建上传完毕后才对外发布，避免半成品 Release。
+  prepare:
+    name: Prepare Draft Release
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      channel: ${{ steps.meta.outputs.channel }}
+      is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
+      exe_name: ${{ steps.meta.outputs.exe_name }}
+      zip_name: ${{ steps.meta.outputs.zip_name }}
+      artifact_name: ${{ steps.meta.outputs.artifact_name }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.release_tag || github.ref }}
+          fetch-depth: 0
+
+      - name: Determine release channel & generate notes
+        id: meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${RELEASE_TAG}"
+          if [[ "$TAG" == *-* ]]; then
+            CHANNEL="dev"
+            IS_PRE="true"
+            EXE_NAME="rustpin-dev.exe"
+            ZIP_NAME="RustPin-dev-windows-x64.zip"
+            ARTIFACT_NAME="rustpin-dev-windows-x64"
+          else
+            CHANNEL="release"
+            IS_PRE="false"
+            EXE_NAME="rustpin.exe"
+            ZIP_NAME="RustPin-windows-x64.zip"
+            ARTIFACT_NAME="rustpin-release-windows-x64"
+          fi
+
+          {
+            echo "tag=${TAG}"
+            echo "channel=${CHANNEL}"
+            echo "is_prerelease=${IS_PRE}"
+            echo "exe_name=${EXE_NAME}"
+            echo "zip_name=${ZIP_NAME}"
+            echo "artifact_name=${ARTIFACT_NAME}"
+          } >> "$GITHUB_OUTPUT"
+
+          mkdir -p dist
+          NOTES_PATH="dist/RELEASE_NOTES.md"
+          if [[ -f "CHANGELOG.md" ]]; then
+            awk -v tag="$TAG" '
+              $0 ~ "^##[[:space:]]+\\[" tag "\\]" { found=1; print; next }
+              found && $0 ~ "^##[[:space:]]+\\[" { exit }
+              found { print }
+            ' CHANGELOG.md > "$NOTES_PATH"
+          fi
+
+          if [[ ! -s "$NOTES_PATH" ]]; then
+            SHORT_SHA="$(git rev-parse --short HEAD)"
+            SUBJECT="$(git log -1 --pretty=%s)"
+            BUILT_AT="$(date -u '+%Y-%m-%d %H:%M UTC')"
+            if [[ "$IS_PRE" == "true" ]]; then
+              cat > "$NOTES_PATH" <<EOF
+          ## RustPin ${TAG}（预发布预览版）
+
+          > ⚠️ 此版本为预发布（\`prerelease\`）构建，仅用于测试与提前体验，**不会**推送给正式版用户的自动更新。
+
+          - **构建时间**：${BUILT_AT}
+          - **对应提交**：\`${SHORT_SHA}\` ${SUBJECT}
+          - **产物清单**：\`${EXE_NAME}\`、\`${EXE_NAME}.sha256\`（GitHub 另附 \`${ZIP_NAME}\`）
+
+          如需稳定版本，请下载 [Latest Release](https://github.com/${GITHUB_REPOSITORY}/releases/latest)。
+          EOF
+            else
+              cat > "$NOTES_PATH" <<EOF
+          ## RustPin ${TAG}
+
+          - **构建时间**：${BUILT_AT}
+          - **对应提交**：\`${SHORT_SHA}\` ${SUBJECT}
+          - **产物清单**：\`${EXE_NAME}\`、\`${EXE_NAME}.sha256\`（GitHub 另附 \`${ZIP_NAME}\`）
+          EOF
+            fi
+          fi
+
+      - name: Create or update draft GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${{ steps.meta.outputs.tag }}"
+          IS_PRE="${{ steps.meta.outputs.is_prerelease }}"
+          if [[ "$IS_PRE" == "true" ]]; then
+            TITLE="RustPin ${TAG} (Preview)"
+          else
+            TITLE="RustPin ${TAG}"
+          fi
+
+          if gh release view "$TAG" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            gh release edit "$TAG" \
+              --repo "${GITHUB_REPOSITORY}" \
+              --title "$TITLE" \
+              --notes-file dist/RELEASE_NOTES.md \
+              --draft
+          else
+            ARGS=(
+              --repo "${GITHUB_REPOSITORY}"
+              --title "$TITLE"
+              --notes-file dist/RELEASE_NOTES.md
+              --draft
+            )
+            if [[ "$IS_PRE" == "true" ]]; then
+              ARGS+=(--prerelease)
+            fi
+            gh release create "$TAG" "${ARGS[@]}"
+          fi
+
+      - name: Upload release notes artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-notes
+          path: dist/RELEASE_NOTES.md
+
+  build-windows:
+    name: Build Windows (${{ needs.prepare.outputs.channel }})
+    needs: prepare
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.release_tag || github.ref }}
+          fetch-depth: 0
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Run Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Run unit tests
+        run: cargo test --workspace
+
+      - name: Build Release binary
+        run: cargo build --release
+
+      - name: Package portable binary
+        shell: pwsh
+        run: |
+          $exeName = "${{ needs.prepare.outputs.exe_name }}"
+          $zipName = "${{ needs.prepare.outputs.zip_name }}"
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Remove-Item -Path "dist/*" -Force -Recurse -ErrorAction SilentlyContinue
+          Copy-Item target/release/rustpin.exe "dist/$exeName" -Force
+          $hash = (Get-FileHash -LiteralPath "dist/$exeName" -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $exeName" | Set-Content -LiteralPath "dist/$exeName.sha256" -Encoding ascii
+          Compress-Archive -Path "dist/$exeName" -DestinationPath "dist/$zipName" -Force
+
+      - name: Upload GitHub Actions artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ needs.prepare.outputs.artifact_name }}
+          path: |
+            dist/${{ needs.prepare.outputs.exe_name }}
+            dist/${{ needs.prepare.outputs.exe_name }}.sha256
+            dist/${{ needs.prepare.outputs.zip_name }}
+
+      - name: Upload assets to draft GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh release upload "${{ needs.prepare.outputs.tag }}" \
+            "dist/${{ needs.prepare.outputs.exe_name }}" \
+            "dist/${{ needs.prepare.outputs.exe_name }}.sha256" \
+            "dist/${{ needs.prepare.outputs.zip_name }}" \
+            --repo "${GITHUB_REPOSITORY}" \
+            --clobber
+
+  macos-check:
+    name: macOS Check (advisory)
+    needs: prepare
+    continue-on-error: true
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.release_tag || github.ref }}
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Check & test cross-platform crates on macOS
+        run: |
+          cargo check -p rustpin-core -p rustpin-platform -p rustpin-capture -p rustpin-stitch -p rustpin-ocr -p rustpin-recorder -p rustpin-app
+          cargo test -p rustpin-core -p rustpin-platform -p rustpin-stitch -p rustpin-ocr -p rustpin-app
+
+  publish:
+    name: Publish & Sync Release (${{ needs.prepare.outputs.channel }})
+    needs: [prepare, build-windows]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Publish draft GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${{ needs.prepare.outputs.tag }}"
+          IS_PRE="${{ needs.prepare.outputs.is_prerelease }}"
+          if [[ "$IS_PRE" == "true" ]]; then
+            gh release edit "$TAG" \
+              --repo "${GITHUB_REPOSITORY}" \
+              --draft=false \
+              --prerelease \
+              --latest=false
+          else
+            gh release edit "$TAG" \
+              --repo "${GITHUB_REPOSITORY}" \
+              --draft=false \
+              --prerelease=false \
+              --latest
+          fi
+
+  sync-cnb:
+    name: Sync Tag & Release to CNB
+    needs: [prepare, publish]
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.release_tag || github.ref }}
+          fetch-depth: 0
+
+      - name: Download release notes & binary
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.prepare.outputs.artifact_name }}
+          path: dist
+
+      - name: Download release notes
+        uses: actions/download-artifact@v4
+        with:
+          name: release-notes
+          path: dist
+
+      - name: Sync Git tag to CNB
+        shell: pwsh
+        env:
+          CNB_TOKEN: ${{ secrets.CNB_TOKEN }}
+        run: |
+          $token = if ($env:CNB_TOKEN) { $env:CNB_TOKEN.Trim() } else { "" }
+          if ([string]::IsNullOrWhiteSpace($token)) {
+            Write-Host "CNB_TOKEN 未配置，跳过 CNB 标签同步。" -ForegroundColor Yellow
+            exit 0
+          }
+          $tag = "${{ needs.prepare.outputs.tag }}"
+          $auth = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes("cnb:$token"))
+          $cnbUrl = "https://cnb.cool/rustpin.cnb/RustPin.git"
+          Write-Host "同步 Tag $tag 至 CNB..." -ForegroundColor Cyan
+          git -c "http.extraHeader=Authorization: Basic $auth" push --force $cnbUrl "refs/tags/${tag}:refs/tags/${tag}"
+
+      - name: Publish CNB Release
+        shell: pwsh
+        env:
+          CNB_TOKEN: ${{ secrets.CNB_TOKEN }}
+        run: |
+          $argsList = @{
+            Tag       = "${{ needs.prepare.outputs.tag }}"
+            AssetPath = "dist/${{ needs.prepare.outputs.exe_name }}"
+            BodyPath  = "dist/RELEASE_NOTES.md"
+          }
+          if ("${{ needs.prepare.outputs.is_prerelease }}" -eq "true") {
+            $argsList.Prerelease = $true
+          }
+          ./scripts/publish_cnb_release.ps1 @argsList

@@ -1,5 +1,74 @@
+#[cfg(target_os = "windows")]
 pub mod audio;
+#[cfg(target_os = "windows")]
 pub mod mp4;
+
+#[cfg(not(target_os = "windows"))]
+pub mod audio {
+    /// 录屏音频采集模式。
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum AudioSource {
+        None,
+        System,
+        Microphone,
+        Both,
+    }
+
+    impl AudioSource {
+        pub const ALL: [Self; 4] = [Self::None, Self::System, Self::Microphone, Self::Both];
+
+        pub const fn label(self) -> &'static str {
+            match self {
+                Self::None => "不录制声音",
+                Self::System => "系统声音",
+                Self::Microphone => "麦克风",
+                Self::Both => "系统 + 麦克风",
+            }
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub mod mp4 {
+    use std::path::Path;
+
+    use rustpin_core::CapturedFrame;
+
+    use super::audio::AudioSource;
+
+    /// 非 Windows 平台 MP4 录制占位实现（调用 `create` 时返回错误以便上层自动回退 GIF）。
+    pub struct Mp4Recorder;
+
+    impl Mp4Recorder {
+        pub fn create(
+            _path: &Path,
+            _width: u32,
+            _height: u32,
+            _fps: u32,
+            _audio: AudioSource,
+        ) -> Result<Self, String> {
+            Err("当前平台暂不支持原生 MP4 录制，已自动回退为 GIF".into())
+        }
+
+        pub fn frame_count(&self) -> usize {
+            0
+        }
+
+        pub fn has_audio(&self) -> bool {
+            false
+        }
+
+        pub fn set_paused(&self, _paused: bool) {}
+
+        pub fn push_frame(&mut self, _frame: &CapturedFrame, _delay_ms: u32) -> Result<(), String> {
+            Err("当前平台暂不支持原生 MP4 录制".into())
+        }
+
+        pub fn finish(self) -> Result<(), String> {
+            Err("当前平台暂不支持原生 MP4 录制".into())
+        }
+    }
+}
 
 use std::collections::HashMap;
 use std::fs::File;

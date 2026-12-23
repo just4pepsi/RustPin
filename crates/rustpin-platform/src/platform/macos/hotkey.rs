@@ -93,7 +93,7 @@ fn to_modifiers(modifiers: HotKeyModifiers) -> Option<Modifiers> {
         out |= Modifiers::SHIFT;
     }
     if modifiers.contains(HotKeyModifiers::META) {
-        out |= Modifiers::SUPER;
+        out |= Modifiers::META;
     }
     (!out.is_empty()).then_some(out)
 }

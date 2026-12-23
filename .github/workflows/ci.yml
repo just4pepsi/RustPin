@@ -1,25 +1,23 @@
-name: CI & Release Build
+name: CI
 
 on:
   push:
     branches: [ main, dev, "release/**" ]
-    tags: [ "v*" ]
   pull_request:
     branches: [ dev, main, "release/**" ]
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
-  # main / release/** 与发版 Tag 不取消以保障发版门禁；dev 与 PR 连续推送时立即取消过期运行
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/heads/release/') && !startsWith(github.ref, 'refs/tags/v') }}
+  # main / release/** 不取消以保障合入门禁；dev 与 PR 连续推送时立即取消过期运行
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/heads/release/') }}
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  windows-build:
+  windows-check:
+    name: Windows Check & Build
     runs-on: windows-latest
-    permissions:
-      contents: write
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -43,146 +41,18 @@ jobs:
       - name: Run unit tests
         run: cargo test --workspace
 
-      - name: Determine release channel
-        id: channel
-        shell: pwsh
-        run: |
-          $isFormalTag = $env:GITHUB_REF -like "refs/tags/v*"
-          $isDevPush = ($env:GITHUB_EVENT_NAME -eq "push") -and ($env:GITHUB_REF -eq "refs/heads/dev")
-          $isPrereleaseTag = $isFormalTag -and $env:GITHUB_REF_NAME.Contains("-")
-          if ($isFormalTag -and -not $isPrereleaseTag) {
-            $channel = "release"
-            $exeName = "rustpin.exe"
-            $zipName = "RustPin-windows-x64.zip"
-            $artifactName = "rustpin-release-windows-x64"
-            $tag = $env:GITHUB_REF_NAME
-          } else {
-            $channel = "dev"
-            $exeName = "rustpin-dev.exe"
-            $zipName = "RustPin-dev-windows-x64.zip"
-            $artifactName = "rustpin-dev-windows-x64"
-            $tag = if ($isFormalTag) { $env:GITHUB_REF_NAME } else { "dev" }
-          }
-          "channel=$channel" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-          "exe_name=$exeName" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-          "zip_name=$zipName" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-          "artifact_name=$artifactName" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-          "is_dev_push=$($isDevPush.ToString().ToLowerInvariant())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-          "is_formal_tag=$($isFormalTag.ToString().ToLowerInvariant())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-          $isPre = $isDevPush -or $isPrereleaseTag
-          "is_prerelease=$($isPre.ToString().ToLowerInvariant())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-
-      - name: Build Release binary
+      - name: Build Release binary (smoke check)
         run: cargo build --release
 
-      - name: Package portable binary
-        shell: pwsh
-        run: |
-          $exeName = "${{ steps.channel.outputs.exe_name }}"
-          $zipName = "${{ steps.channel.outputs.zip_name }}"
-          New-Item -ItemType Directory -Force -Path dist | Out-Null
-          Remove-Item -Path "dist/*" -Force -Recurse -ErrorAction SilentlyContinue
-          Copy-Item target/release/rustpin.exe "dist/$exeName" -Force
-          $hash = (Get-FileHash -LiteralPath "dist/$exeName" -Algorithm SHA256).Hash.ToLowerInvariant()
-          "$hash  $exeName" | Set-Content -LiteralPath "dist/$exeName.sha256" -Encoding ascii
-          Compress-Archive -Path "dist/$exeName" -DestinationPath "dist/$zipName" -Force
-
-      - name: Upload portable artifact
+      - name: Upload CI build artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ steps.channel.outputs.artifact_name }}
-          path: |
-            dist/${{ steps.channel.outputs.exe_name }}
-            dist/${{ steps.channel.outputs.exe_name }}.sha256
-            dist/${{ steps.channel.outputs.zip_name }}
+          name: rustpin-ci-windows-x64
+          path: target/release/rustpin.exe
+          retention-days: 7
 
-      - name: Extract Release Notes from CHANGELOG
-        if: startsWith(github.ref, 'refs/tags/v')
-        shell: pwsh
-        run: |
-          $tag = $env:GITHUB_REF_NAME
-          $notesPath = "dist/RELEASE_NOTES.md"
-          if (Test-Path "CHANGELOG.md") {
-            $lines = Get-Content -LiteralPath "CHANGELOG.md" -Encoding utf8
-            $escaped = [regex]::Escape($tag)
-            $start = -1
-            $end = $lines.Count
-            for ($i = 0; $i -lt $lines.Count; $i++) {
-              if ($lines[$i] -match "^##\s+\[$escaped\]") {
-                $start = $i
-                continue
-              }
-              if ($start -ge 0 -and $lines[$i] -match "^##\s+\[") {
-                $end = $i
-                break
-              }
-            }
-            if ($start -ge 0) {
-              ($lines[$start..($end - 1)] -join "`n").Trim() | Set-Content -LiteralPath $notesPath -Encoding utf8
-            }
-          }
-
-      - name: Generate Dev Pre-release Notes
-        if: steps.channel.outputs.is_dev_push == 'true'
-        shell: pwsh
-        run: |
-          $cargo = Get-Content -LiteralPath "Cargo.toml" -Raw -Encoding utf8
-          $ver = if ($cargo -match '(?m)^version\s*=\s*"([^"]+)"') { $Matches[1] } else { "unknown" }
-          $shortSha = (git rev-parse --short HEAD).Trim()
-          $subject = (git log -1 --pretty=%s).Trim()
-          $builtAt = [DateTimeOffset]::UtcNow.ToString("yyyy-MM-dd HH:mm 'UTC'")
-          $notes = @(
-            "## RustPin dev 预览包 (v$ver · $shortSha)"
-            ""
-            "> ⚠️ 此为 ``dev`` 分支滚动构建的预发布版本，仅用于开发测试与提前体验，**不会**推送给正式版用户的自动更新。"
-            ""
-            "- **构建时间**：$builtAt"
-            "- **最新提交**：``$shortSha`` $subject"
-            "- **产物清单**：``rustpin-dev.exe``、``rustpin-dev.exe.sha256``（GitHub 另附 ``RustPin-dev-windows-x64.zip``）"
-            ""
-            "如需稳定版本，请下载 [Latest Release](https://github.com/just4pepsi/RustPin/releases/latest)。"
-          ) -join "`n"
-          $notes | Set-Content -LiteralPath "dist/DEV_RELEASE_NOTES.md" -Encoding utf8
-
-      - name: Move rolling dev tag
-        if: steps.channel.outputs.is_dev_push == 'true'
-        shell: pwsh
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git tag -f dev $env:GITHUB_SHA
-          git push --force origin refs/tags/dev
-
-      - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
-        with:
-          prerelease: ${{ steps.channel.outputs.is_prerelease == 'true' }}
-          make_latest: ${{ steps.channel.outputs.is_prerelease != 'true' }}
-          body_path: dist/RELEASE_NOTES.md
-          generate_release_notes: true
-          files: |
-            dist/${{ steps.channel.outputs.exe_name }}
-            dist/${{ steps.channel.outputs.exe_name }}.sha256
-            dist/${{ steps.channel.outputs.zip_name }}
-
-      - name: Publish GitHub Dev Pre-release
-        if: steps.channel.outputs.is_dev_push == 'true'
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: dev
-          name: RustPin dev (最新预览构建)
-          prerelease: true
-          make_latest: false
-          body_path: dist/DEV_RELEASE_NOTES.md
-          files: |
-            dist/rustpin-dev.exe
-            dist/rustpin-dev.exe.sha256
-            dist/RustPin-dev-windows-x64.zip
-
-      - name: Sync Git branch/tag to CNB
-        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev' || startsWith(github.ref, 'refs/tags/v'))
+      - name: Sync main branch to CNB
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         shell: pwsh
         env:
           CNB_TOKEN: ${{ secrets.CNB_TOKEN }}
@@ -194,42 +64,11 @@ jobs:
           }
           $auth = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes("cnb:$token"))
           $cnbUrl = "https://cnb.cool/rustpin.cnb/RustPin.git"
-          if ($env:GITHUB_REF -like "refs/tags/v*") {
-            $tag = $env:GITHUB_REF_NAME
-            Write-Host "同步 Tag $tag 至 CNB..." -ForegroundColor Cyan
-            git -c "http.extraHeader=Authorization: Basic $auth" push --force $cnbUrl "refs/tags/${tag}:refs/tags/${tag}"
-          } elseif ($env:GITHUB_REF -eq "refs/heads/main") {
-            Write-Host "同步 main 分支至 CNB..." -ForegroundColor Cyan
-            git -c "http.extraHeader=Authorization: Basic $auth" push --force $cnbUrl "HEAD:refs/heads/main"
-          } elseif ($env:GITHUB_REF -eq "refs/heads/dev") {
-            Write-Host "同步 dev 分支与滚动标签 dev 至 CNB..." -ForegroundColor Cyan
-            git -c "http.extraHeader=Authorization: Basic $auth" push --force $cnbUrl "HEAD:refs/heads/dev" "refs/tags/dev:refs/tags/dev"
-          }
-
-      - name: Publish CNB Release
-        if: startsWith(github.ref, 'refs/tags/v')
-        shell: pwsh
-        env:
-          CNB_TOKEN: ${{ secrets.CNB_TOKEN }}
-        run: |
-          $argsList = @{
-            Tag       = $env:GITHUB_REF_NAME
-            AssetPath = "dist/${{ steps.channel.outputs.exe_name }}"
-            BodyPath  = "dist/RELEASE_NOTES.md"
-          }
-          if ("${{ steps.channel.outputs.is_prerelease }}" -eq "true") {
-            $argsList.Prerelease = $true
-          }
-          ./scripts/publish_cnb_release.ps1 @argsList
-
-      - name: Publish CNB Dev Pre-release
-        if: steps.channel.outputs.is_dev_push == 'true'
-        shell: pwsh
-        env:
-          CNB_TOKEN: ${{ secrets.CNB_TOKEN }}
-        run: ./scripts/publish_cnb_release.ps1 -Tag dev -AssetPath dist/rustpin-dev.exe -BodyPath dist/DEV_RELEASE_NOTES.md -Prerelease
+          Write-Host "同步 main 分支至 CNB..." -ForegroundColor Cyan
+          git -c "http.extraHeader=Authorization: Basic $auth" push --force $cnbUrl "HEAD:refs/heads/main"
 
   macos-check:
+    name: macOS Check & Test
     runs-on: macos-latest
     steps:
       - name: Checkout
@@ -250,3 +89,35 @@ jobs:
       - name: Run cross-platform unit tests on macOS
         run: |
           cargo test -p rustpin-core -p rustpin-platform -p rustpin-stitch -p rustpin-ocr -p rustpin-app
+
+  # 未来接入 Linux 时，取消下方注释并将 linux-check 加入 ci-gate.needs 即可，
+  # GitHub Rulesets 只需永久绑定一个必需检查项：`CI Gate`。
+  # linux-check:
+  #   name: Linux Check & Test
+  #   runs-on: ubuntu-latest
+  #   steps:
+  #     - uses: actions/checkout@v4
+  #     - uses: dtolnay/rust-toolchain@stable
+  #     - uses: Swatinem/rust-cache@v2
+  #     - run: cargo check -p rustpin-core -p rustpin-platform -p rustpin-stitch -p rustpin-ocr
+  #     - run: cargo test -p rustpin-core -p rustpin-platform -p rustpin-stitch -p rustpin-ocr
+
+  ci-gate:
+    name: CI Gate
+    if: always()
+    needs: [windows-check, macos-check]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify required platform checks
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "windows-check: ${{ needs.windows-check.result }}"
+          echo "macos-check: ${{ needs.macos-check.result }}"
+          if [[ "${{ needs.windows-check.result }}" != "success" ]]; then
+            echo "::error::windows-check did not succeed (${{ needs.windows-check.result }})"
+            exit 1
+          fi
+          # macOS 目前处于跨平台联调阶段，待稳定后取消下行注释即可纳入强阻断门禁：
+          # if [[ "${{ needs.macos-check.result }}" != "success" ]]; then exit 1; fi
+
