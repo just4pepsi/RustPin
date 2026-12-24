@@ -49,7 +49,7 @@ export {
 // ---------------------------------------------------------------------------
 export component SettingsWindow inherits Window {
     title: "RustPin 配置";
-    icon: @image-url("../../../assets/icon.png");
+    icon: @image-url("@/assets/icon.png");
     default-font-family: "Microsoft YaHei UI";
     default-font-size: 13px;
     preferred-width: 880px;
@@ -195,7 +195,7 @@ export component SettingsWindow inherits Window {
                 Image {
                     width: 30px;
                     height: 30px;
-                    source: @image-url("../../../assets/icon.png");
+                    source: @image-url("@/assets/icon.png");
                     image-fit: contain;
                 }
 
@@ -221,42 +221,42 @@ export component SettingsWindow inherits Window {
             // 导航菜单 Tag（居中显示，统一使用 assets/icons/ 下 Lucide 官方 SVG 图标）
             NavItem {
                 label: "系统";
-                icon-src: @image-url("../../../assets/icons/sliders-horizontal.svg");
+                icon-src: @image-url("@/assets/icons/sliders-horizontal.svg");
                 active: active-tab == 0;
                 clicked => { active-tab = 0; tab-changed(0); }
             }
 
             NavItem {
                 label: "保存";
-                icon-src: @image-url("../../../assets/icons/download.svg");
+                icon-src: @image-url("@/assets/icons/download.svg");
                 active: active-tab == 1;
                 clicked => { active-tab = 1; tab-changed(1); }
             }
 
             NavItem {
                 label: "文字识别";
-                icon-src: @image-url("../../../assets/icons/scan-text.svg");
+                icon-src: @image-url("@/assets/icons/scan-text.svg");
                 active: active-tab == 2;
                 clicked => { active-tab = 2; tab-changed(2); }
             }
 
             NavItem {
                 label: "翻译";
-                icon-src: @image-url("../../../assets/icons/languages.svg");
+                icon-src: @image-url("@/assets/icons/languages.svg");
                 active: active-tab == 3;
                 clicked => { active-tab = 3; tab-changed(3); }
             }
 
             NavItem {
                 label: "快捷键";
-                icon-src: @image-url("../../../assets/icons/keyboard.svg");
+                icon-src: @image-url("@/assets/icons/keyboard.svg");
                 active: active-tab == 4;
                 clicked => { active-tab = 4; tab-changed(4); }
             }
 
             NavItem {
                 label: "关于";
-                icon-src: @image-url("../../../assets/icons/info.svg");
+                icon-src: @image-url("@/assets/icons/info.svg");
                 active: active-tab == 5;
                 show-badge: has-update-badge;
                 clicked => { active-tab = 5; tab-changed(5); }
@@ -270,7 +270,7 @@ export component SettingsWindow inherits Window {
             ActionButton {
                 text: reset-confirming ? "再次点击确认重置" : "恢复所有默认设置";
                 has-icon: !reset-confirming;
-                icon-src: @image-url("../../../assets/icons/rotate-ccw.svg");
+                icon-src: @image-url("@/assets/icons/rotate-ccw.svg");
                 danger: reset-confirming;
                 min-w: 168px;
                 btn-h: 32px;
@@ -325,7 +325,7 @@ export component SettingsWindow inherits Window {
             y: 10px;
             width: 320px;
             height: 262px;
-            source: @image-url("../../../assets/about-hero-bg.jpg");
+            source: @image-url("@/assets/about-hero-bg.jpg");
             image-fit: fill;
         }
         // 深色模式使用无裁剪轻量半透明光晕（避免亮色 JPG 底框与离屏 FBO）

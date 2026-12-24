@@ -1992,6 +1992,54 @@ fn position_banner_top_center(hwnd: HWND, logical_w: f32, logical_h: f32) {
     }
 }
 
+#[cfg(target_os = "windows")]
+fn position_banner_top_center_fallback(banner: &TopBanner, logical_w: f32, logical_h: f32) {
+    use rustpin_core::PhysicalRect;
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
+
+    let mut pt = POINT::default();
+    unsafe {
+        let _ = GetCursorPos(&mut pt);
+    }
+    let mon = unsafe { MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST) };
+    let mut mi = MONITORINFO {
+        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    let work = unsafe {
+        if GetMonitorInfoW(mon, &mut mi).as_bool() {
+            mi.rcWork
+        } else {
+            windows::Win32::Foundation::RECT {
+                left: 0,
+                top: 0,
+                right: 1920,
+                bottom: 1080,
+            }
+        }
+    };
+    let cursor_rect = PhysicalRect::new(pt.x, pt.y, 1, 1);
+    let scale = crate::floating_ui::scale_factor_for_rect(cursor_rect).clamp(1.0, 3.0);
+    let pw = (logical_w * scale).round() as i32;
+    let ph = (logical_h * scale).round() as i32;
+    let x = work.left + ((work.right - work.left) - pw) / 2;
+    let y = work.top + (34.0 * scale).round() as i32;
+    banner
+        .window()
+        .set_position(slint::WindowPosition::Physical(
+            slint::PhysicalPosition::new(x, y),
+        ));
+    banner
+        .window()
+        .set_size(slint::WindowSize::Physical(slint::PhysicalSize::new(
+            pw as u32, ph as u32,
+        )));
+}
+
 fn ensure_banner_window() -> Option<TopBanner> {
     let existing = SLINT_CTX.with(|slot| {
         slot.borrow()
@@ -2119,6 +2167,8 @@ fn apply_banner_request(req: BannerRequest) {
                 }
             });
             position_banner_top_center(hwnd, logical_w, logical_h);
+        } else {
+            position_banner_top_center_fallback(&banner, logical_w, logical_h);
         }
     } else {
         let raw = SLINT_CTX.with(|slot| slot.borrow().as_ref().and_then(|ctx| ctx.banner_hwnd));

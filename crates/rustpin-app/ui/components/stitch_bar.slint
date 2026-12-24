@@ -4,16 +4,13 @@ component StitchIconBtn inherits Rectangle {
     in property <image> icon-src;
     in property <bool> active: false;
     in property <bool> spinning: false;
-    in property <bool> primary-tint: false;
     in property <color> icon-color: Palette.text-primary;
     callback clicked(float);
 
     width: ToolbarSpec.btn-size;
     height: ToolbarSpec.btn-size;
     border-radius: ToolbarSpec.btn-radius;
-    background: root.primary-tint
-        ? (ta.has-hover ? Palette.accent-hover : Palette.accent)
-        : root.active
+    background: root.active
         ? Palette.bg-nav-active
         : (ta.has-hover ? Palette.bg-btn-hover : transparent);
 
@@ -21,9 +18,7 @@ component StitchIconBtn inherits Rectangle {
         width: ToolbarSpec.icon-size;
         height: ToolbarSpec.icon-size;
         source: root.icon-src;
-        colorize: root.primary-tint
-            ? #ffffff
-            : root.active ? Palette.text-accent : root.icon-color;
+        colorize: root.active ? Palette.text-accent : root.icon-color;
         transform-rotation: root.spinning ? mod(animation-tick(), 1200ms) / 1200ms * 360deg : 0deg;
         image-fit: contain;
     }
@@ -163,8 +158,8 @@ export component StitchBarWindow inherits Window {
                             height: 14px;
                             y: (parent.height - self.height) / 2;
                             source: root.is-horizontal
-                                ? @image-url("../../../../assets/icons/move-horizontal.svg")
-                                : @image-url("../../../../assets/icons/move-vertical.svg");
+                                ? @image-url("@/assets/icons/move-horizontal.svg")
+                                : @image-url("@/assets/icons/move-vertical.svg");
                             colorize: root.popup-open ? Palette.text-accent : Palette.text-secondary;
                             image-fit: contain;
                         }
@@ -182,7 +177,7 @@ export component StitchBarWindow inherits Window {
                             width: 12px;
                             height: 12px;
                             y: (parent.height - self.height) / 2;
-                            source: @image-url("../../../../assets/icons/chevron-down.svg");
+                            source: @image-url("@/assets/icons/chevron-down.svg");
                             colorize: root.popup-open ? Palette.text-accent : Palette.text-muted;
                             image-fit: contain;
                         }
@@ -206,10 +201,10 @@ export component StitchBarWindow inherits Window {
                 StitchIconBtn {
                     y: (parent.height - self.height) / 2;
                     icon-src: root.auto-scrolling
-                        ? @image-url("../../../../assets/icons/refresh-cw.svg")
+                        ? @image-url("@/assets/icons/refresh-cw.svg")
                         : (root.is-horizontal
-                        ? @image-url("../../../../assets/icons/circle-chevrons-right.svg")
-                        : @image-url("../../../../assets/icons/circle-chevrons-down.svg"));
+                        ? @image-url("@/assets/icons/circle-chevrons-right.svg")
+                        : @image-url("@/assets/icons/circle-chevrons-down.svg"));
                     active: root.auto-scrolling;
                     spinning: root.auto-scrolling;
                     clicked(ax) => { root.btn-clicked("auto_scroll", ax); }
@@ -217,33 +212,32 @@ export component StitchBarWindow inherits Window {
 
                 StitchIconBtn {
                     y: (parent.height - self.height) / 2;
-                    icon-src: @image-url("../../../../assets/icons/pencil.svg");
+                    icon-src: @image-url("@/assets/icons/pencil.svg");
                     clicked(ax) => { root.btn-clicked("annotate", ax); }
                 }
 
                 StitchIconBtn {
                     y: (parent.height - self.height) / 2;
-                    icon-src: @image-url("../../../../assets/icons/pin.svg");
+                    icon-src: @image-url("@/assets/icons/pin.svg");
                     clicked(ax) => { root.btn-clicked("pin", ax); }
                 }
 
                 StitchIconBtn {
                     y: (parent.height - self.height) / 2;
-                    icon-src: @image-url("../../../../assets/icons/download.svg");
+                    icon-src: @image-url("@/assets/icons/download.svg");
                     clicked(ax) => { root.btn-clicked("save", ax); }
                 }
 
                 StitchIconBtn {
                     y: (parent.height - self.height) / 2;
-                    icon-src: @image-url("../../../../assets/icons/x.svg");
+                    icon-src: @image-url("@/assets/icons/x.svg");
                     icon-color: Palette.text-secondary;
                     clicked(ax) => { root.btn-clicked("cancel", ax); }
                 }
 
                 StitchIconBtn {
                     y: (parent.height - self.height) / 2;
-                    icon-src: @image-url("../../../../assets/icons/copy.svg");
-                    primary-tint: true;
+                    icon-src: @image-url("@/assets/icons/copy.svg");
                     clicked(ax) => { root.btn-clicked("copy", ax); }
                 }
             }

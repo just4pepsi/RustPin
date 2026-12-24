@@ -39,7 +39,7 @@ export component FlatComboBox inherits Rectangle {
         y: (parent.height - self.height) / 2;
         width: 14px;
         height: 14px;
-        source: @image-url("../../../../assets/icons/chevron-down.svg");
+        source: @image-url("@/assets/icons/chevron-down.svg");
         colorize: Palette.text-muted;
         image-fit: contain;
     }
@@ -61,7 +61,7 @@ export component FlatComboBox inherits Rectangle {
             width: 13px;
             height: 13px;
             y: (parent.height - self.height) / 2;
-            source: @image-url("../../../../assets/icons/chevron-down.svg");
+            source: @image-url("@/assets/icons/chevron-down.svg");
             colorize: ta.has-hover ? Palette.text-accent : Palette.text-muted;
             image-fit: contain;
         }
@@ -189,8 +189,8 @@ export component FlatLineEdit inherits Rectangle {
             width: 15px;
             height: 15px;
             source: root.password-visible
-                ? @image-url("../../../../assets/icons/eye.svg")
-                : @image-url("../../../../assets/icons/eye-off.svg");
+                ? @image-url("@/assets/icons/eye.svg")
+                : @image-url("@/assets/icons/eye-off.svg");
             colorize: eye-ta.has-hover ? Palette.text-accent : Palette.text-muted;
             image-fit: contain;
         }
@@ -276,7 +276,7 @@ export component PathPickerField inherits Rectangle {
                 y: (parent.height - self.height) / 2;
                 width: 14px;
                 height: 14px;
-                source: @image-url("../../../../assets/icons/external-link.svg");
+                source: @image-url("@/assets/icons/external-link.svg");
                 colorize: open-ta.has-hover ? Palette.text-accent : Palette.text-secondary;
                 image-fit: contain;
             }
@@ -324,8 +324,8 @@ export component PathPickerField inherits Rectangle {
                 width: 15px;
                 height: 15px;
                 source: root.is-folder
-                    ? @image-url("../../../../assets/icons/folder.svg")
-                    : @image-url("../../../../assets/icons/file-text.svg");
+                    ? @image-url("@/assets/icons/folder.svg")
+                    : @image-url("@/assets/icons/file-text.svg");
                 colorize: brw-ta.has-hover ? Palette.text-accent : Palette.text-secondary;
                 image-fit: contain;
             }

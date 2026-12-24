@@ -15,7 +15,7 @@ export struct HistoryItem {
 // ---------------------------------------------------------------------------
 export component HistoryWindow inherits Window {
     title: "RustPin 截图历史";
-    icon: @image-url("../../../assets/icon.png");
+    icon: @image-url("@/assets/icon.png");
     default-font-family: "Microsoft YaHei UI";
     default-font-size: 13px;
     preferred-width: 820px;
@@ -83,7 +83,7 @@ export component HistoryWindow inherits Window {
             ActionButton {
                 text: "刷新";
                 has-icon: true;
-                icon-src: @image-url("../../../assets/icons/refresh-cw.svg");
+                icon-src: @image-url("@/assets/icons/refresh-cw.svg");
                 min-w: 76px;
                 btn-h: 32px;
                 clicked => { root.refresh-clicked(); }
@@ -92,7 +92,7 @@ export component HistoryWindow inherits Window {
             ActionButton {
                 text: "清空全部";
                 has-icon: true;
-                icon-src: @image-url("../../../assets/icons/eraser.svg");
+                icon-src: @image-url("@/assets/icons/eraser.svg");
                 danger: true;
                 enabled-btn: root.items.length > 0;
                 min-w: 98px;
@@ -261,7 +261,7 @@ export component HistoryWindow inherits Window {
                 text: "重新贴图";
                 primary: true;
                 has-icon: true;
-                icon-src: @image-url("../../../assets/icons/pin.svg");
+                icon-src: @image-url("@/assets/icons/pin.svg");
                 enabled-btn: root.selected-index >= 0 && root.selected-index < root.items.length;
                 min-w: 98px;
                 btn-h: 34px;
@@ -271,7 +271,7 @@ export component HistoryWindow inherits Window {
             ActionButton {
                 text: "复制";
                 has-icon: true;
-                icon-src: @image-url("../../../assets/icons/copy.svg");
+                icon-src: @image-url("@/assets/icons/copy.svg");
                 enabled-btn: root.selected-index >= 0 && root.selected-index < root.items.length;
                 min-w: 78px;
                 btn-h: 34px;
@@ -281,7 +281,7 @@ export component HistoryWindow inherits Window {
             ActionButton {
                 text: "另存为";
                 has-icon: true;
-                icon-src: @image-url("../../../assets/icons/download.svg");
+                icon-src: @image-url("@/assets/icons/download.svg");
                 enabled-btn: root.selected-index >= 0 && root.selected-index < root.items.length;
                 min-w: 88px;
                 btn-h: 34px;

@@ -96,7 +96,7 @@ export component ActionButton inherits Rectangle {
             height: 14px;
             y: (parent.height - self.height) / 2;
             source: root.loading
-                ? @image-url("../../../../assets/icons/refresh-cw.svg")
+                ? @image-url("@/assets/icons/refresh-cw.svg")
                 : root.icon-src;
             transform-rotation: root.loading ? mod(animation-tick(), 1s) / 1s * 360deg : 0deg;
             colorize: !root.is-enabled
@@ -295,7 +295,7 @@ export component SettingRow inherits VerticalLayout {
                         y: 1px;
                         width: 14px;
                         height: 14px;
-                        source: @image-url("../../../../assets/icons/info.svg");
+                        source: @image-url("@/assets/icons/info.svg");
                         colorize: info-ta.has-hover ? Palette.text-accent : Palette.text-muted;
                         image-fit: contain;
                     }

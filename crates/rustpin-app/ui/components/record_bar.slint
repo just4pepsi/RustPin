@@ -37,7 +37,7 @@ component BarChipBtn inherits Rectangle {
             width: 12px;
             height: 12px;
             y: (parent.height - self.height) / 2;
-            source: @image-url("../../../../assets/icons/chevron-down.svg");
+            source: @image-url("@/assets/icons/chevron-down.svg");
             colorize: !root.enabled-btn
                 ? Palette.text-muted.with-alpha(0.45)
                 : root.active ? Palette.text-accent : Palette.text-muted;
@@ -227,8 +227,8 @@ export component RecordBarWindow inherits Window {
                 BarIconBtn {
                     y: (parent.height - self.height) / 2;
                     icon-src: (root.audio-enabled && !root.audio-is-gif)
-                        ? @image-url("../../../../assets/icons/volume-2.svg")
-                        : @image-url("../../../../assets/icons/volume-x.svg");
+                        ? @image-url("@/assets/icons/volume-2.svg")
+                        : @image-url("@/assets/icons/volume-x.svg");
                     active: root.active-popup == 3;
                     enabled-btn: root.phase == 0 && !root.audio-is-gif;
                     clicked(ax) => { root.btn-clicked("audio", ax); }
@@ -236,7 +236,7 @@ export component RecordBarWindow inherits Window {
 
                 BarIconBtn {
                     y: (parent.height - self.height) / 2;
-                    icon-src: @image-url("../../../../assets/icons/keyboard.svg");
+                    icon-src: @image-url("@/assets/icons/keyboard.svg");
                     active: root.show-input-hud;
                     clicked(ax) => { root.btn-clicked("hud", ax); }
                 }
@@ -270,23 +270,23 @@ export component RecordBarWindow inherits Window {
                 if root.phase == 2 || root.phase == 3: BarIconBtn {
                     y: (parent.height - self.height) / 2;
                     icon-src: root.phase == 2
-                        ? @image-url("../../../../assets/icons/square-pause.svg")
-                        : @image-url("../../../../assets/icons/square-play.svg");
+                        ? @image-url("@/assets/icons/square-pause.svg")
+                        : @image-url("@/assets/icons/square-play.svg");
                     clicked(ax) => { root.btn-clicked("pause", ax); }
                 }
 
                 BarIconBtn {
                     y: (parent.height - self.height) / 2;
                     icon-src: root.phase == 0
-                        ? @image-url("../../../../assets/icons/circle-dot.svg")
-                        : @image-url("../../../../assets/icons/circle-stop.svg");
+                        ? @image-url("@/assets/icons/circle-dot.svg")
+                        : @image-url("@/assets/icons/circle-stop.svg");
                     danger: true;
                     clicked(ax) => { root.btn-clicked("record", ax); }
                 }
 
                 BarIconBtn {
                     y: (parent.height - self.height) / 2;
-                    icon-src: @image-url("../../../../assets/icons/x.svg");
+                    icon-src: @image-url("@/assets/icons/x.svg");
                     icon-color: Palette.text-secondary;
                     clicked(ax) => { root.btn-clicked("cancel", ax); }
                 }
@@ -380,7 +380,7 @@ export component RecordPopupWindow inherits Window {
                             width: 13px;
                             height: 13px;
                             y: (parent.height - self.height) / 2;
-                            source: @image-url("../../../../assets/icons/check.svg");
+                            source: @image-url("@/assets/icons/check.svg");
                             colorize: Palette.accent;
                             image-fit: contain;
                         }

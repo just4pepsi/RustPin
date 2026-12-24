@@ -52,7 +52,7 @@ export component TopBanner inherits Window {
             if root.loading: Image {
                 width: 15px;
                 height: 15px;
-                source: @image-url("../../../../assets/icons/refresh-cw.svg");
+                source: @image-url("@/assets/icons/refresh-cw.svg");
                 colorize: Palette.accent;
                 vertical-alignment: center;
                 transform-rotation: root.loading ? mod(animation-tick(), 1s) / 1s * 360deg : 0deg;
@@ -67,7 +67,7 @@ export component TopBanner inherits Window {
                 Image {
                     width: 12px;
                     height: 12px;
-                    source: @image-url("../../../../assets/icons/check.svg");
+                    source: @image-url("@/assets/icons/check.svg");
                     colorize: #16a34a;
                 }
             }
@@ -81,7 +81,7 @@ export component TopBanner inherits Window {
                 Image {
                     width: 12px;
                     height: 12px;
-                    source: @image-url("../../../../assets/icons/x.svg");
+                    source: @image-url("@/assets/icons/x.svg");
                     colorize: #dc2626;
                 }
             }
@@ -111,9 +111,11 @@ export component TopBanner inherits Window {
                 background: #22c55e;
 
                 Image {
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
                     width: 13px;
                     height: 13px;
-                    source: @image-url("../../../../assets/icons/check.svg");
+                    source: @image-url("@/assets/icons/check.svg");
                     colorize: #ffffff;
                 }
             }
