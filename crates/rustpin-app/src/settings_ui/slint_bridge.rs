@@ -1916,10 +1916,11 @@ fn ensure_settings_window(
 fn measure_banner_width_logical(text: &str, has_icon: bool) -> f32 {
     let text_w: f32 = text
         .chars()
-        .map(|c| if c.is_ascii() { 7.6 } else { 13.5 })
+        .map(|c| if c.is_ascii() { 7.4 } else { 13.0 })
         .sum();
-    let extra = if has_icon { 58.0 } else { 36.0 };
-    (text_w + extra).clamp(132.0, 420.0)
+    // 预留左右阴影边距（6px * 2）+ 胶囊内边距 + 图标与间距
+    let extra = if has_icon { 66.0 } else { 42.0 };
+    (text_w + extra).clamp(136.0, 440.0)
 }
 
 #[cfg(target_os = "windows")]
@@ -2082,7 +2083,7 @@ fn apply_banner_request(req: BannerRequest) {
         } => {
             let has_icon = loading || is_success || is_error;
             let lw = measure_banner_width_logical(&text, has_icon);
-            let lh = 42.0;
+            let lh = 48.0;
             banner.set_mode(0);
             banner.set_text(text.into());
             banner.set_loading(loading);
@@ -2099,7 +2100,7 @@ fn apply_banner_request(req: BannerRequest) {
                 text
             };
             let lw = measure_banner_width_logical(&label, true);
-            let lh = 44.0;
+            let lh = 48.0;
             banner.set_mode(1);
             banner.set_text(label.into());
             banner.set_loading(false);
@@ -2110,8 +2111,8 @@ fn apply_banner_request(req: BannerRequest) {
             (lw, lh, (ms > 0).then_some(ms), None)
         }
         BannerRequest::CaptureDelay { deadline, duration } => {
-            let lw = 176.0;
-            let lh = 52.0;
+            let lw = 180.0;
+            let lh = 58.0;
             let now = std::time::Instant::now();
             let remain = deadline.saturating_duration_since(now);
             let secs = remain.as_secs_f32().ceil().max(0.0) as u32;
