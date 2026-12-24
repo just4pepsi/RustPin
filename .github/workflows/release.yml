@@ -261,6 +261,8 @@ jobs:
   sync-cnb:
     name: Sync Tag & Release to CNB
     needs: [prepare, publish]
+    # CNB 仅同步正式发布版本，避免 dev/预发布包推送给正式版用户
+    if: needs.prepare.outputs.is_prerelease != 'true'
     runs-on: windows-latest
     steps:
       - name: Checkout

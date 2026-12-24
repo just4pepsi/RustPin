@@ -213,8 +213,8 @@ fn is_safe_tag(tag: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '+'))
 }
 
-/// 从 JSON 对象顶层提取指定字符串字段（零外部依赖，忽略嵌套对象中的同名键）。
-pub fn extract_json_string(json: &str, key: &str) -> Option<String> {
+/// 从 JSON 对象顶层定位指定键的值起始下标（零外部依赖，忽略嵌套对象中的同名键）。
+fn find_json_value_start(json: &str, key: &str) -> Option<usize> {
     let bytes = json.as_bytes();
     let mut i = 0usize;
     let mut brace_depth = 0usize;
@@ -253,11 +253,7 @@ pub fn extract_json_string(json: &str, key: &str) -> Option<String> {
                             j += 1;
                         }
                         if parsed == key {
-                            if j < bytes.len() && bytes[j] == b'"' {
-                                let (val, _) = parse_json_string_at(json, j)?;
-                                return Some(val);
-                            }
-                            return None;
+                            return Some(j);
                         }
                         i = j;
                     }
@@ -269,6 +265,28 @@ pub fn extract_json_string(json: &str, key: &str) -> Option<String> {
         }
     }
     None
+}
+
+/// 从 JSON 对象顶层提取指定字符串字段（零外部依赖，忽略嵌套对象中的同名键）。
+pub fn extract_json_string(json: &str, key: &str) -> Option<String> {
+    let idx = find_json_value_start(json, key)?;
+    if json.as_bytes().get(idx) == Some(&b'"') {
+        let (val, _) = parse_json_string_at(json, idx)?;
+        return Some(val);
+    }
+    None
+}
+
+/// 从 JSON 对象顶层提取指定布尔字段。
+fn extract_json_bool(json: &str, key: &str) -> Option<bool> {
+    let rest = json.get(find_json_value_start(json, key)?..)?;
+    if rest.starts_with("true") {
+        Some(true)
+    } else if rest.starts_with("false") {
+        Some(false)
+    } else {
+        None
+    }
 }
 
 fn parse_json_string_at(json: &str, start_quote: usize) -> Option<(String, usize)> {
@@ -348,7 +366,9 @@ pub fn check_latest_release_cached(pref: UpdateSourcePref, etag: &str) -> Releas
                 304 if valid_etag(etag) => UpdateCheckResult::NotModified,
                 200 => match extract_json_string(&body, "tag_name") {
                     Some(tag) if is_safe_tag(&tag) && parse_semver(&tag).is_some() => {
-                        if is_newer_version(CURRENT_VERSION, &tag) {
+                        let is_prerelease = tag.contains('-')
+                            || extract_json_bool(&body, "prerelease") == Some(true);
+                        if !is_prerelease && is_newer_version(CURRENT_VERSION, &tag) {
                             UpdateCheckResult::UpdateAvailable {
                                 current: CURRENT_VERSION.into(),
                                 url: source.release_page_url(&tag),
