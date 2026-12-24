@@ -405,11 +405,14 @@ impl AppController {
     }
 
     fn start_capture_with_mode(&mut self, quick_copy_mode: bool) {
-        if self.delayed_capture_at.take().is_some() {
+        let had_delay = self.delayed_capture_at.take().is_some();
+        if had_delay {
             self.delayed_capture_timer.stop();
         }
-        if toast::hide_capture_feedback() {
-            // 等待桌面合成移除浮层，再采集屏幕。
+        // Slint 内部的 33ms 倒计时定时器可能先一步把 BANNER_VISIBLE 置为 false 并调用 SW_HIDE，
+        // 若这里仅看 hide_capture_feedback() 返回值会漏掉 DWM 同步等待，导致延迟弹窗仍被抓进首帧截图。
+        if toast::hide_capture_feedback() || had_delay {
+            wait_compositor_frame();
             wait_compositor_frame();
         }
         if self.overlay.is_some() {

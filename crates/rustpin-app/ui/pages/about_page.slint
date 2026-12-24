@@ -126,25 +126,10 @@ export component AboutPage inherits VerticalLayout {
             }
         }
 
-        // 状态圆点 + 频率/更新源选择
+        // 频率/更新源选择（独立居中行，避免状态文案过长时挤出视野）
         HorizontalLayout {
             alignment: center;
-            spacing: 10px;
-
-            Rectangle {
-                width: 7px;
-                height: 7px;
-                y: (parent.height - self.height) / 2;
-                border-radius: 4px;
-                background: root.update-status-color;
-            }
-
-            Text {
-                text: root.update-status-text;
-                font-size: 12px;
-                color: Palette.text-secondary;
-                vertical-alignment: center;
-            }
+            spacing: 8px;
 
             FlatComboBox {
                 borderless: true;
@@ -155,6 +140,13 @@ export component AboutPage inherits VerticalLayout {
                 selected => { root.config-index-changed("update_interval", root.update-interval-index); }
             }
 
+            Text {
+                text: "·";
+                font-size: 12px;
+                color: Palette.text-muted;
+                vertical-alignment: center;
+            }
+
             FlatComboBox {
                 borderless: true;
                 width: 100px;
@@ -162,6 +154,30 @@ export component AboutPage inherits VerticalLayout {
                 model: ["CNB 国内源", "GitHub"];
                 current-index <=> root.update-source-index;
                 selected => { root.config-index-changed("update_source", root.update-source-index); }
+            }
+        }
+
+        // 状态圆点 + 状态/错误文本（限制最大宽度自动换行，确保超时等长报错完整可读且不影响上方控件）
+        HorizontalLayout {
+            alignment: center;
+            spacing: 8px;
+
+            Rectangle {
+                width: 7px;
+                height: 7px;
+                y: 5px;
+                border-radius: 4px;
+                background: root.update-status-color;
+            }
+
+            Text {
+                text: root.update-status-text;
+                font-size: 12px;
+                color: Palette.text-secondary;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                wrap: word-wrap;
+                max-width: 420px;
             }
         }
 
@@ -248,7 +264,7 @@ export component AboutPage inherits VerticalLayout {
         }
     }
 
-    // 页脚第二行：版权 / 日志 / 问题反馈
+    // 页脚第二行：版权 / 日志 / 交流群
     HorizontalLayout {
         alignment: start;
         spacing: 4px;
@@ -291,11 +307,11 @@ export component AboutPage inherits VerticalLayout {
         }
 
         PlainTextButton {
-            text: "RustPin 问题反馈";
+            text: "RustPin 交流群";
             has-icon: true;
             icon-src: @image-url("@/assets/icons/arrow-up-right.svg");
             text-color: Palette.text-accent;
-            tooltip-text: "打开问题反馈群";
+            tooltip-text: "打开 RustPin 交流群";
             clicked => { root.open-external-link("feedback"); }
         }
     }

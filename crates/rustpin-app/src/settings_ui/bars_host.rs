@@ -75,10 +75,16 @@ fn ensure_record_bar_window() -> Option<RecordBarWindow> {
     };
     sync_toolbar_spec(&win.global::<ToolbarSpec>());
     win.on_btn_clicked(|kind, anchor_x| {
-        crate::record_ui::post_bar_event(crate::record_ui::RecordBarEvent::Button {
+        let ev = crate::record_ui::RecordBarEvent::Button {
             kind: kind.to_string(),
             anchor_x,
-        });
+        };
+        if matches!(kind.as_str(), "delay" | "format" | "fps" | "audio") {
+            // 选项弹层切换直接同步分发，消除经由 controller_bus 往返事件循环的 1-2 帧延迟。
+            crate::record_ui::handle_bar_event(ev);
+        } else {
+            crate::record_ui::post_bar_event(ev);
+        }
     });
     win.on_drag_started(|| {
         crate::record_ui::post_bar_event(crate::record_ui::RecordBarEvent::DismissPopup);
@@ -138,13 +144,15 @@ fn ensure_record_popup_window() -> Option<RecordPopupWindow> {
             let is_stitch =
                 SLINT_CTX.with(|slot| slot.borrow().as_ref().is_some_and(|c| c.popup_owner_stitch));
             if is_stitch {
-                crate::stitch_ui::post_bar_event(
+                crate::stitch_ui::handle_bar_event(
                     crate::stitch_ui::StitchBarEvent::SelectDirection(idx as usize),
                 );
             } else {
-                crate::record_ui::post_bar_event(crate::record_ui::RecordBarEvent::SelectOption {
-                    index: idx as usize,
-                });
+                crate::record_ui::handle_bar_event(
+                    crate::record_ui::RecordBarEvent::SelectOption {
+                        index: idx as usize,
+                    },
+                );
             }
         }
     });
@@ -152,9 +160,9 @@ fn ensure_record_popup_window() -> Option<RecordPopupWindow> {
         let is_stitch =
             SLINT_CTX.with(|slot| slot.borrow().as_ref().is_some_and(|c| c.popup_owner_stitch));
         if is_stitch {
-            crate::stitch_ui::post_bar_event(crate::stitch_ui::StitchBarEvent::DismissPopup);
+            crate::stitch_ui::handle_bar_event(crate::stitch_ui::StitchBarEvent::DismissPopup);
         } else {
-            crate::record_ui::post_bar_event(crate::record_ui::RecordBarEvent::DismissPopup);
+            crate::record_ui::handle_bar_event(crate::record_ui::RecordBarEvent::DismissPopup);
         }
     });
     win.window().on_close_requested(|| {
@@ -175,6 +183,145 @@ fn ensure_record_popup_window() -> Option<RecordPopupWindow> {
         }
     });
     Some(win)
+}
+
+/// 离屏完成首帧绘制后再解除 DWM 遮蔽，使浮动工具栏与蓝框尽量在同帧齐现。
+fn show_bar_window_synced<T: slint::ComponentHandle + 'static>(comp: &T) {
+    let win = comp.window();
+    #[cfg(target_os = "windows")]
+    let pre_hwnd = native_hwnd(win).map(|h| HWND(h as *mut _));
+    #[cfg(target_os = "windows")]
+    if let Some(h) = pre_hwnd {
+        hollow_frame_host::disable_window_transitions(h);
+        hollow_frame_host::set_window_cloaked(h, true);
+    }
+    let _ = win.show();
+    win.request_redraw();
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(h_raw) = native_hwnd(win) {
+            let h = HWND(h_raw as *mut _);
+            hollow_frame_host::disable_window_transitions(h);
+            apply_pin_win32_styles(h_raw);
+            hollow_frame_host::flush_window_paint(h);
+            hollow_frame_host::set_window_cloaked(h, false);
+        } else {
+            if let Some(h) = pre_hwnd {
+                hollow_frame_host::set_window_cloaked(h, false);
+            }
+            // Slint/winit 首次 show() 在 about_to_wait 才创建真实 HWND，下一拍立即补齐工具窗样式。
+            let weak = comp.as_weak();
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(c) = weak.upgrade() {
+                    if let Some(h_raw) = native_hwnd(c.window()) {
+                        let h = HWND(h_raw as *mut _);
+                        hollow_frame_host::disable_window_transitions(h);
+                        apply_pin_win32_styles(h_raw);
+                    }
+                }
+            });
+        }
+    }
+}
+
+/// 统一呈现录屏/长截图选项弹层：一次性定位、调尺寸、同步首帧绘制后再显现，消除延迟与闪烁。
+fn present_popup_window(
+    popup: &RecordPopupWindow,
+    bar: &slint::Window,
+    card_w: f32,
+    anchor_x: f32,
+    title: &str,
+    items: Vec<slint::SharedString>,
+    selected_index: i32,
+) {
+    let scale = bar.scale_factor().max(1.0);
+    let bar_pos = bar.position();
+    let popup_w_px = ((card_w + 12.0) * scale).round() as i32;
+    let popup_h_px = ((items.len() as f32 * 30.0 + 42.0) * scale).round() as i32;
+    let px = bar_pos.x + (anchor_x * scale).round() as i32 - popup_w_px / 2;
+    let py = (bar_pos.y - popup_h_px - 4).max(8);
+    let popup_was_visible = popup.window().is_visible();
+    popup.set_dark_mode(theme::is_dark());
+    popup.set_card_w(card_w);
+    popup.set_popup_title(title.into());
+    popup.set_items(slint::ModelRc::new(slint::VecModel::from(items)));
+    popup.set_selected_index(selected_index);
+    popup.window().set_position(slint::WindowPosition::Physical(
+        slint::PhysicalPosition::new(px, py),
+    ));
+    popup
+        .window()
+        .set_size(slint::WindowSize::Physical(slint::PhysicalSize::new(
+            popup_w_px.max(1) as u32,
+            popup_h_px.max(1) as u32,
+        )));
+
+    #[cfg(target_os = "windows")]
+    if popup_was_visible {
+        if let Some(h) = native_hwnd(popup.window()) {
+            let hwnd = HWND(h as *mut _);
+            unsafe {
+                let _ = windows::Win32::UI::WindowsAndMessaging::SetWindowPos(
+                    hwnd,
+                    windows::Win32::UI::WindowsAndMessaging::HWND_TOPMOST,
+                    px,
+                    py,
+                    popup_w_px,
+                    popup_h_px,
+                    windows::Win32::UI::WindowsAndMessaging::SWP_NOACTIVATE
+                        | windows::Win32::UI::WindowsAndMessaging::SWP_SHOWWINDOW,
+                );
+            }
+            popup.window().request_redraw();
+            hollow_frame_host::flush_window_paint(hwnd);
+        }
+    } else {
+        let pre_hwnd = native_hwnd(popup.window()).map(|h| HWND(h as *mut _));
+        if let Some(h) = pre_hwnd {
+            hollow_frame_host::disable_window_transitions(h);
+            hollow_frame_host::set_window_cloaked(h, true);
+        }
+        let _ = popup.show();
+        if let Some(h_raw) = native_hwnd(popup.window()) {
+            let hwnd = HWND(h_raw as *mut _);
+            hollow_frame_host::disable_window_transitions(hwnd);
+            apply_pin_win32_styles(h_raw);
+            unsafe {
+                let _ = windows::Win32::UI::WindowsAndMessaging::SetWindowPos(
+                    hwnd,
+                    windows::Win32::UI::WindowsAndMessaging::HWND_TOPMOST,
+                    px,
+                    py,
+                    popup_w_px,
+                    popup_h_px,
+                    windows::Win32::UI::WindowsAndMessaging::SWP_NOACTIVATE
+                        | windows::Win32::UI::WindowsAndMessaging::SWP_SHOWWINDOW,
+                );
+            }
+            popup.window().request_redraw();
+            hollow_frame_host::flush_window_paint(hwnd);
+            hollow_frame_host::set_window_cloaked(hwnd, false);
+        } else {
+            if let Some(h) = pre_hwnd {
+                hollow_frame_host::set_window_cloaked(h, false);
+            }
+            let weak = popup.as_weak();
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(p) = weak.upgrade() {
+                    if let Some(h_raw) = native_hwnd(p.window()) {
+                        let h = HWND(h_raw as *mut _);
+                        hollow_frame_host::disable_window_transitions(h);
+                        apply_pin_win32_styles(h_raw);
+                    }
+                }
+            });
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = popup_was_visible;
+        let _ = popup.show();
+    }
 }
 
 pub(super) fn show_record_bar_on_slint_thread(snap: crate::record_ui::RecordBarSnapshot) {
@@ -204,16 +351,7 @@ pub(super) fn show_record_bar_on_slint_thread(snap: crate::record_ui::RecordBarS
     }
     // 仅在工具栏首次/重新显示时调用 show 与 Win32 样式设置，避免切换选项弹层时反复触发重绘卡顿。
     if !bar_already_visible || snap.pos.is_some() {
-        #[cfg(target_os = "windows")]
-        if let Some(h) = native_hwnd(bar.window()) {
-            hollow_frame_host::disable_window_transitions(HWND(h as *mut _));
-        }
-        let _ = bar.show();
-        #[cfg(target_os = "windows")]
-        if let Some(h) = native_hwnd(bar.window()) {
-            hollow_frame_host::disable_window_transitions(HWND(h as *mut _));
-            apply_pin_win32_styles(h);
-        }
+        show_bar_window_synced(&bar);
         // 预热选项弹层窗口，消除首次点击延迟/格式/帧率时的上下文初始化卡顿。
         let _ = ensure_record_popup_window();
     }
@@ -222,55 +360,15 @@ pub(super) fn show_record_bar_on_slint_thread(snap: crate::record_ui::RecordBarS
         if let Some(popup) = ensure_record_popup_window() {
             let items: Vec<slint::SharedString> =
                 snap.popup_items.into_iter().map(Into::into).collect();
-            let scale = bar.window().scale_factor().max(1.0);
-            let bar_pos = bar.window().position();
-            let popup_w_px = ((snap.popup_card_w + 12.0) * scale).round() as i32;
-            let popup_h_px = ((items.len() as f32 * 30.0 + 42.0) * scale).round() as i32;
-            let px = bar_pos.x + (snap.popup_anchor_x * scale).round() as i32 - popup_w_px / 2;
-            let py = (bar_pos.y - popup_h_px - 4).max(8);
-            let popup_was_visible = popup.window().is_visible();
-            popup.set_dark_mode(theme::is_dark());
-            popup.set_card_w(snap.popup_card_w);
-            popup.set_popup_title(snap.popup_title.into());
-            popup.set_items(slint::ModelRc::new(slint::VecModel::from(items)));
-            popup.set_selected_index(snap.popup_selected);
-            #[cfg(target_os = "windows")]
-            if popup_was_visible {
-                if let Some(h) = native_hwnd(popup.window()) {
-                    unsafe {
-                        let _ = windows::Win32::UI::WindowsAndMessaging::SetWindowPos(
-                            HWND(h as *mut _),
-                            windows::Win32::UI::WindowsAndMessaging::HWND_TOPMOST,
-                            px,
-                            py,
-                            popup_w_px,
-                            popup_h_px,
-                            windows::Win32::UI::WindowsAndMessaging::SWP_NOACTIVATE
-                                | windows::Win32::UI::WindowsAndMessaging::SWP_SHOWWINDOW,
-                        );
-                    }
-                }
-            } else {
-                popup.window().set_position(slint::WindowPosition::Physical(
-                    slint::PhysicalPosition::new(px, py),
-                ));
-                if let Some(h) = native_hwnd(popup.window()) {
-                    hollow_frame_host::disable_window_transitions(HWND(h as *mut _));
-                }
-                let _ = popup.show();
-                if let Some(h) = native_hwnd(popup.window()) {
-                    hollow_frame_host::disable_window_transitions(HWND(h as *mut _));
-                    apply_pin_win32_styles(h);
-                }
-            }
-            #[cfg(not(target_os = "windows"))]
-            {
-                let _ = popup_was_visible;
-                popup.window().set_position(slint::WindowPosition::Physical(
-                    slint::PhysicalPosition::new(px, py),
-                ));
-                let _ = popup.show();
-            }
+            present_popup_window(
+                &popup,
+                bar.window(),
+                snap.popup_card_w,
+                snap.popup_anchor_x,
+                &snap.popup_title,
+                items,
+                snap.popup_selected,
+            );
         }
     } else {
         SLINT_CTX.with(|slot| {
@@ -363,10 +461,16 @@ fn ensure_stitch_bar_window() -> Option<StitchBarWindow> {
     };
     sync_toolbar_spec(&win.global::<ToolbarSpec>());
     win.on_btn_clicked(|kind, anchor_x| {
-        crate::stitch_ui::post_bar_event(crate::stitch_ui::StitchBarEvent::Button {
+        let ev = crate::stitch_ui::StitchBarEvent::Button {
             kind: kind.to_string(),
             anchor_x,
-        });
+        };
+        if kind.as_str() == "direction" {
+            // 方向弹层切换直接同步分发，消除事件循环跳转延迟。
+            crate::stitch_ui::handle_bar_event(ev);
+        } else {
+            crate::stitch_ui::post_bar_event(ev);
+        }
     });
     win.on_drag_started(|| {
         crate::stitch_ui::post_bar_event(crate::stitch_ui::StitchBarEvent::DragStarted);
@@ -422,20 +526,16 @@ pub(super) fn show_stitch_bar_on_slint_thread(snap: crate::stitch_ui::StitchBarS
     bar.set_is_horizontal(snap.is_horizontal);
     bar.set_auto_scrolling(snap.auto_scrolling);
     bar.set_popup_open(snap.popup_open);
+    let bar_already_visible = bar.window().is_visible();
     if let Some((px, py)) = snap.pos {
         bar.window().set_position(slint::WindowPosition::Physical(
             slint::PhysicalPosition::new(px, py),
         ));
     }
-    #[cfg(target_os = "windows")]
-    if let Some(h) = native_hwnd(bar.window()) {
-        hollow_frame_host::disable_window_transitions(HWND(h as *mut _));
-    }
-    let _ = bar.show();
-    #[cfg(target_os = "windows")]
-    if let Some(h) = native_hwnd(bar.window()) {
-        hollow_frame_host::disable_window_transitions(HWND(h as *mut _));
-        apply_pin_win32_styles(h);
+    if !bar_already_visible || snap.pos.is_some() {
+        show_bar_window_synced(&bar);
+        // 预热方向弹层窗口，消除首次点击方向下拉时的初始化卡顿。
+        let _ = ensure_record_popup_window();
     }
 
     if snap.popup_open {
@@ -444,31 +544,15 @@ pub(super) fn show_stitch_bar_on_slint_thread(snap: crate::stitch_ui::StitchBarS
                 .iter()
                 .map(|s| (*s).into())
                 .collect();
-            let scale = bar.window().scale_factor().max(1.0);
-            let bar_pos = bar.window().position();
-            let card_w = 136.0f32;
-            let popup_w_px = ((card_w + 12.0) * scale).round() as i32;
-            let popup_h_px = ((items.len() as f32 * 30.0 + 42.0) * scale).round() as i32;
-            let px = bar_pos.x + (snap.popup_anchor_x * scale).round() as i32 - popup_w_px / 2;
-            let py = (bar_pos.y - popup_h_px - 4).max(8);
-            popup.set_dark_mode(theme::is_dark());
-            popup.set_card_w(card_w);
-            popup.set_popup_title("拼接方向".into());
-            popup.set_items(slint::ModelRc::new(slint::VecModel::from(items)));
-            popup.set_selected_index(snap.selected_direction);
-            popup.window().set_position(slint::WindowPosition::Physical(
-                slint::PhysicalPosition::new(px, py),
-            ));
-            #[cfg(target_os = "windows")]
-            if let Some(h) = native_hwnd(popup.window()) {
-                hollow_frame_host::disable_window_transitions(HWND(h as *mut _));
-            }
-            let _ = popup.show();
-            #[cfg(target_os = "windows")]
-            if let Some(h) = native_hwnd(popup.window()) {
-                hollow_frame_host::disable_window_transitions(HWND(h as *mut _));
-                apply_pin_win32_styles(h);
-            }
+            present_popup_window(
+                &popup,
+                bar.window(),
+                136.0,
+                snap.popup_anchor_x,
+                "拼接方向",
+                items,
+                snap.selected_direction,
+            );
         }
     } else {
         SLINT_CTX.with(|slot| {
@@ -508,6 +592,7 @@ pub(super) fn show_stitch_preview_on_slint_thread(snap: crate::stitch_ui::Stitch
         });
         w
     };
+    let preview_was_visible = win.window().is_visible();
     win.set_preview_image(bgra_to_slint_image(snap.width, snap.height, &snap.bgra));
     win.window()
         .set_size(slint::WindowSize::Physical(slint::PhysicalSize::new(
@@ -517,15 +602,8 @@ pub(super) fn show_stitch_preview_on_slint_thread(snap: crate::stitch_ui::Stitch
     win.window().set_position(slint::WindowPosition::Physical(
         slint::PhysicalPosition::new(snap.x, snap.y),
     ));
-    #[cfg(target_os = "windows")]
-    if let Some(h) = native_hwnd(win.window()) {
-        hollow_frame_host::disable_window_transitions(HWND(h as *mut _));
-    }
-    let _ = win.show();
-    #[cfg(target_os = "windows")]
-    if let Some(h) = native_hwnd(win.window()) {
-        hollow_frame_host::disable_window_transitions(HWND(h as *mut _));
-        apply_pin_win32_styles(h);
+    if !preview_was_visible {
+        show_bar_window_synced(&win);
     }
     report_stitch_bar_hwnds();
 }

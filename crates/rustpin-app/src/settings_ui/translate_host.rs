@@ -7,19 +7,22 @@ pub(super) fn bgra_to_slint_image(w: u32, h: u32, bgra: &[u8]) -> slint::Image {
     if w == 0 || h == 0 || bgra.len() < expected {
         return slint::Image::default();
     }
-    let mut rgba = vec![0u8; expected];
-    for (src, dst) in bgra[..expected]
+    // 直接写入 Slint 像素缓冲并使用无分支 u32 位运算交换 R/B，避免中间 Vec<u8> 与二次 memcpy。
+    let mut buf = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(w, h);
+    let dst = buf.make_mut_bytes();
+    for (src, out) in bgra[..expected]
         .as_chunks::<4>()
         .0
         .iter()
-        .zip(rgba.as_chunks_mut::<4>().0.iter_mut())
+        .zip(dst.as_chunks_mut::<4>().0.iter_mut())
     {
-        dst[0] = src[2];
-        dst[1] = src[1];
-        dst[2] = src[0];
-        dst[3] = 255;
+        let px = u32::from_le_bytes(*src);
+        let rgba = (px & 0x0000_FF00)
+            | ((px & 0x00FF_0000) >> 16)
+            | ((px & 0x0000_00FF) << 16)
+            | 0xFF00_0000;
+        *out = rgba.to_le_bytes();
     }
-    let buf = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(&rgba, w, h);
     slint::Image::from_rgba8(buf)
 }
 

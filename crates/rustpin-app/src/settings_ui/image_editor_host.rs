@@ -14,7 +14,10 @@ fn present_editor_frame(win: &ImageEditorWindow, session: &mut EditorSession) {
     if let Some((w, h, bgra)) = session.render_if_dirty() {
         win.set_frame_image(bgra_to_slint_image(w, h, bgra));
     }
-    win.set_cursor_kind(session.cursor() as i32);
+    let cursor = session.cursor() as i32;
+    if win.get_cursor_kind() != cursor {
+        win.set_cursor_kind(cursor);
+    }
     let was_ime = win.get_ime_active();
     match session.ime_target() {
         Some((px, py, ph)) => {
@@ -103,6 +106,8 @@ pub(super) fn open_image_editor_on_slint_thread(frame: rustpin_core::CapturedFra
     let id = crate::image_editor::register_open();
     let session = std::rc::Rc::new(RefCell::new(EditorSession::new(frame, win_w, win_h, scale)));
     let drag_anchor = std::rc::Rc::new(RefCell::new(None::<(f32, f32)>));
+    let flush_timer = std::rc::Rc::new(slint::Timer::default());
+    let render_pending = std::rc::Rc::new(std::cell::Cell::new(false));
 
     win.set_win_title("RustPin 图像编辑".into());
     win.set_topmost(true);
@@ -131,11 +136,13 @@ pub(super) fn open_image_editor_on_slint_thread(frame: rustpin_core::CapturedFra
         });
     }
 
-    // 鼠标移动（含标题栏拖拽）
+    // 鼠标移动（含标题栏拖拽；画布拖动/标注通过零延迟单次定时器合并高频指针事件，避免重复整窗渲染与上传）
     {
         let weak = win.as_weak();
         let sess = session.clone();
         let anchor = drag_anchor.clone();
+        let timer = flush_timer.clone();
+        let pending = render_pending.clone();
         win.on_pointer_moved(move |lx, ly, shift| {
             let Some(w) = weak.upgrade() else { return };
             let title_dragging = sess.borrow().is_title_dragging();
@@ -154,9 +161,29 @@ pub(super) fn open_image_editor_on_slint_thread(frame: rustpin_core::CapturedFra
                 return;
             }
             let pt = logical_to_phys(&w, lx, ly);
-            let mut st = sess.borrow_mut();
-            st.pointer_move(pt, shift);
-            present_editor_frame(&w, &mut st);
+            {
+                let mut st = sess.borrow_mut();
+                st.pointer_move(pt, shift);
+                let cursor = st.cursor() as i32;
+                if w.get_cursor_kind() != cursor {
+                    w.set_cursor_kind(cursor);
+                }
+            }
+            if !pending.replace(true) {
+                let w_tick = weak.clone();
+                let sess_tick = sess.clone();
+                let pending_tick = pending.clone();
+                timer.start(
+                    slint::TimerMode::SingleShot,
+                    std::time::Duration::ZERO,
+                    move || {
+                        pending_tick.set(false);
+                        if let Some(w) = w_tick.upgrade() {
+                            present_editor_frame(&w, &mut sess_tick.borrow_mut());
+                        }
+                    },
+                );
+            }
         });
     }
 
@@ -165,8 +192,12 @@ pub(super) fn open_image_editor_on_slint_thread(frame: rustpin_core::CapturedFra
         let weak = win.as_weak();
         let sess = session.clone();
         let anchor = drag_anchor.clone();
+        let timer = flush_timer.clone();
+        let pending = render_pending.clone();
         win.on_pointer_down(move |lx, ly, button, _shift| {
             let Some(w) = weak.upgrade() else { return };
+            timer.stop();
+            pending.set(false);
             let pt = logical_to_phys(&w, lx, ly);
             let action = {
                 let mut st = sess.borrow_mut();
@@ -186,8 +217,12 @@ pub(super) fn open_image_editor_on_slint_thread(frame: rustpin_core::CapturedFra
         let weak = win.as_weak();
         let sess = session.clone();
         let anchor = drag_anchor.clone();
+        let timer = flush_timer.clone();
+        let pending = render_pending.clone();
         win.on_pointer_up(move |_lx, _ly, button| {
             let Some(w) = weak.upgrade() else { return };
+            timer.stop();
+            pending.set(false);
             *anchor.borrow_mut() = None;
             let mut st = sess.borrow_mut();
             st.pointer_up(button);
@@ -199,8 +234,12 @@ pub(super) fn open_image_editor_on_slint_thread(frame: rustpin_core::CapturedFra
     {
         let weak = win.as_weak();
         let sess = session.clone();
+        let timer = flush_timer.clone();
+        let pending = render_pending.clone();
         win.on_pointer_exited(move || {
             let Some(w) = weak.upgrade() else { return };
+            timer.stop();
+            pending.set(false);
             let mut st = sess.borrow_mut();
             st.pointer_leave();
             present_editor_frame(&w, &mut st);

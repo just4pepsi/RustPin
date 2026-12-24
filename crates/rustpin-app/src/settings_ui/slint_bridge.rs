@@ -381,12 +381,12 @@ pub fn refresh_banner_delay() {
 
 pub fn hide_banner() -> bool {
     let was_visible = BANNER_VISIBLE.swap(false, Ordering::SeqCst);
-    if was_visible && SLINT_STARTED.load(Ordering::SeqCst) {
-        // 若已在主 Slint 线程，立即同步隐藏，确保延迟截图等场景在截屏前横幅已真实消失。
-        let on_slint_thread = SLINT_CTX.with(|slot| slot.borrow().is_some());
-        if on_slint_thread {
+    if SLINT_STARTED.load(Ordering::SeqCst) {
+        // 若已在主 Slint 线程，无论标志位是否刚被内部定时器清零都执行一次幂等同步隐藏，
+        // 彻底避免延迟截图结束瞬间与 33ms 倒计时定时器的竞态。
+        if can_run_inline_on_slint_thread() {
             hide_banner_on_slint_thread();
-        } else {
+        } else if was_visible {
             enqueue_ui_cmd(UiCmd::HideBanner);
         }
     }
@@ -570,6 +570,10 @@ pub(crate) fn hide_record_bar() {
 }
 
 pub(crate) fn show_stitch_bar(snap: crate::stitch_ui::StitchBarSnapshot) {
+    if can_run_inline_on_slint_thread() {
+        show_stitch_bar_on_slint_thread(snap);
+        return;
+    }
     let cmd = UiCmd::ShowStitchBar(Box::new(snap));
     if !SLINT_STARTED.load(Ordering::SeqCst) {
         if let Ok(mut queue) = pending_ui_cmds().lock() {
@@ -584,12 +588,20 @@ pub(crate) fn show_stitch_bar(snap: crate::stitch_ui::StitchBarSnapshot) {
 }
 
 pub(crate) fn hide_stitch_bar() {
+    if can_run_inline_on_slint_thread() {
+        hide_stitch_bar_on_slint_thread();
+        return;
+    }
     if SLINT_STARTED.load(Ordering::SeqCst) {
         enqueue_ui_cmd(UiCmd::HideStitchBar);
     }
 }
 
 pub(crate) fn show_stitch_preview(snap: crate::stitch_ui::StitchPreviewSnapshot) {
+    if can_run_inline_on_slint_thread() {
+        show_stitch_preview_on_slint_thread(snap);
+        return;
+    }
     if SLINT_STARTED.load(Ordering::SeqCst) {
         enqueue_ui_cmd(UiCmd::ShowStitchPreview(Box::new(snap)));
     }
@@ -661,6 +673,10 @@ pub(crate) fn show_hollow_frame(
     rect: rustpin_core::PhysicalRect,
     color: rustpin_core::Rgba,
 ) {
+    if can_run_inline_on_slint_thread() {
+        show_hollow_frame_on_slint_thread(id, rect, color);
+        return;
+    }
     let cmd = UiCmd::ShowHollowFrame { id, rect, color };
     if !SLINT_STARTED.load(Ordering::SeqCst) {
         if let Ok(mut queue) = pending_ui_cmds().lock() {
@@ -673,12 +689,20 @@ pub(crate) fn show_hollow_frame(
 }
 
 pub(crate) fn set_hollow_frame_color(id: u64, color: rustpin_core::Rgba) {
+    if can_run_inline_on_slint_thread() {
+        set_hollow_frame_color_on_slint_thread(id, color);
+        return;
+    }
     if SLINT_STARTED.load(Ordering::SeqCst) {
         enqueue_ui_cmd(UiCmd::SetHollowFrameColor { id, color });
     }
 }
 
 pub(crate) fn hide_hollow_frame(id: u64) {
+    if can_run_inline_on_slint_thread() {
+        hide_hollow_frame_on_slint_thread(id);
+        return;
+    }
     if SLINT_STARTED.load(Ordering::SeqCst) {
         enqueue_ui_cmd(UiCmd::HideHollowFrame(id));
     }
@@ -1939,6 +1963,9 @@ fn style_banner_hwnd(win: &slint::Window) -> Option<HWND> {
         WS_EX_TOPMOST, WS_EX_TRANSPARENT,
     };
     let hwnd = HWND(native_hwnd(win)? as *mut _);
+    // 禁用 DWM 开关窗淡入淡出动画并排除在屏幕捕获之外，彻底避免延迟截图最后一帧拍到倒计时胶囊。
+    hollow_frame_host::disable_window_transitions(hwnd);
+    let _ = crate::floating_ui::exclude_window_from_capture(hwnd);
     unsafe {
         let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
         let want = ex
@@ -1985,6 +2012,7 @@ fn position_banner_top_center(hwnd: HWND, logical_w: f32, logical_h: f32) {
     let ph = (logical_h * scale).round() as i32;
     let x = work.left + ((work.right - work.left) - pw) / 2;
     let y = work.top + (34.0 * scale).round() as i32;
+    hollow_frame_host::set_window_cloaked(hwnd, false);
     unsafe {
         let _ = SetWindowPos(
             hwnd,
@@ -2044,6 +2072,39 @@ fn position_banner_top_center_fallback(banner: &TopBanner, logical_w: f32, logic
         .set_size(slint::WindowSize::Physical(slint::PhysicalSize::new(
             pw as u32, ph as u32,
         )));
+}
+
+/// `i-slint-backend-winit` 在窗口首次 `show()` 时仅将其加入 `inactive_windows`，
+/// 真实 Win32 `HWND` 延迟到本次事件循环末尾 `about_to_wait` 才创建；
+/// 此回调在创建完成后立刻补齐禁动画、捕获排除与穿透样式，并缓存 `banner_hwnd`。
+#[cfg(target_os = "windows")]
+fn finalize_banner_hwnd_after_show(logical_w: f32, logical_h: f32) {
+    let styled = SLINT_CTX.with(|slot| {
+        let mut borrow = slot.borrow_mut();
+        let ctx = borrow.as_mut()?;
+        let banner = ctx.banner.as_ref()?.upgrade()?;
+        let hwnd = if let Some(r) = ctx.banner_hwnd {
+            HWND(r as *mut _)
+        } else {
+            let h = style_banner_hwnd(banner.window())?;
+            ctx.banner_hwnd = Some(h.0 as isize);
+            h
+        };
+        Some(hwnd)
+    });
+    if let Some(hwnd) = styled {
+        if BANNER_VISIBLE.load(Ordering::SeqCst) {
+            position_banner_top_center(hwnd, logical_w, logical_h);
+        } else {
+            hollow_frame_host::set_window_cloaked(hwnd, true);
+            unsafe {
+                let _ = windows::Win32::UI::WindowsAndMessaging::ShowWindow(
+                    hwnd,
+                    windows::Win32::UI::WindowsAndMessaging::SW_HIDE,
+                );
+            }
+        }
+    }
 }
 
 fn ensure_banner_window() -> Option<TopBanner> {
@@ -2165,6 +2226,8 @@ fn apply_banner_request(req: BannerRequest) {
     }
     #[cfg(target_os = "windows")]
     if first_show {
+        // 首次 show 前先通过 winit 属性预置居中坐标，避免窗口在默认位置闪现。
+        position_banner_top_center_fallback(&banner, logical_w, logical_h);
         let _ = banner.show();
         if let Some(hwnd) = style_banner_hwnd(banner.window()) {
             SLINT_CTX.with(|slot| {
@@ -2174,12 +2237,18 @@ fn apply_banner_request(req: BannerRequest) {
             });
             position_banner_top_center(hwnd, logical_w, logical_h);
         } else {
-            position_banner_top_center_fallback(&banner, logical_w, logical_h);
+            // Slint/winit 首次 show() 将 HWND 创建推迟至 about_to_wait，下一拍立即补齐样式与捕获排除。
+            let _ = slint::invoke_from_event_loop(move || {
+                finalize_banner_hwnd_after_show(logical_w, logical_h);
+            });
         }
     } else {
         let raw = SLINT_CTX.with(|slot| slot.borrow().as_ref().and_then(|ctx| ctx.banner_hwnd));
         if let Some(r) = raw {
-            position_banner_top_center(HWND(r as *mut _), logical_w, logical_h);
+            let hwnd = HWND(r as *mut _);
+            hollow_frame_host::set_window_cloaked(hwnd, true);
+            let _ = banner.show();
+            position_banner_top_center(hwnd, logical_w, logical_h);
         } else {
             let _ = banner.show();
         }
@@ -2220,8 +2289,8 @@ fn update_banner_delay_on_slint_thread() {
         return;
     }
     let should_hide = SLINT_CTX.with(|slot| {
-        let borrow = slot.borrow();
-        let Some(ctx) = borrow.as_ref() else {
+        let mut borrow = slot.borrow_mut();
+        let Some(ctx) = borrow.as_mut() else {
             return false;
         };
         let Some((deadline, duration)) = ctx.banner_delay else {
@@ -2230,6 +2299,12 @@ fn update_banner_delay_on_slint_thread() {
         let Some(banner) = ctx.banner.as_ref().and_then(|w| w.upgrade()) else {
             return false;
         };
+        #[cfg(target_os = "windows")]
+        if ctx.banner_hwnd.is_none() {
+            if let Some(hwnd) = style_banner_hwnd(banner.window()) {
+                ctx.banner_hwnd = Some(hwnd.0 as isize);
+            }
+        }
         let remain = deadline.saturating_duration_since(std::time::Instant::now());
         if remain.is_zero() {
             return true;
@@ -2258,14 +2333,23 @@ fn hide_banner_on_slint_thread() {
         if let Some(banner) = ctx.banner.as_ref().and_then(|w| w.upgrade()) {
             banner.set_loading(false);
             #[cfg(target_os = "windows")]
-            if let Some(r) = ctx.banner_hwnd {
-                unsafe {
-                    let _ = windows::Win32::UI::WindowsAndMessaging::ShowWindow(
-                        HWND(r as *mut _),
-                        windows::Win32::UI::WindowsAndMessaging::SW_HIDE,
-                    );
+            {
+                let hwnd = ctx.banner_hwnd.map(|r| HWND(r as *mut _)).or_else(|| {
+                    let h = style_banner_hwnd(banner.window())?;
+                    ctx.banner_hwnd = Some(h.0 as isize);
+                    Some(h)
+                });
+                if let Some(hwnd) = hwnd {
+                    // 先立即在 DWM 中遮蔽再 SW_HIDE，避免系统关闭淡出动画残留在下一帧桌面截图中。
+                    hollow_frame_host::disable_window_transitions(hwnd);
+                    hollow_frame_host::set_window_cloaked(hwnd, true);
+                    unsafe {
+                        let _ = windows::Win32::UI::WindowsAndMessaging::ShowWindow(
+                            hwnd,
+                            windows::Win32::UI::WindowsAndMessaging::SW_HIDE,
+                        );
+                    }
                 }
-                return;
             }
             let _ = banner.hide();
         }

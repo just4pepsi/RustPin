@@ -233,6 +233,33 @@ pub(super) fn disable_window_transitions(hwnd: HWND) {
     }
 }
 
+/// 切换窗口的 DWM 遮蔽状态，用于在离屏预绘完成首帧后一次性同步呈现。
+#[cfg(target_os = "windows")]
+pub(super) fn set_window_cloaked(hwnd: HWND, cloaked: bool) {
+    use std::ffi::c_void;
+    use windows::Win32::Foundation::BOOL;
+    use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_CLOAK};
+    let flag = BOOL::from(cloaked);
+    unsafe {
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_CLOAK,
+            &flag as *const _ as *const c_void,
+            std::mem::size_of::<BOOL>() as u32,
+        );
+    }
+}
+
+/// 立即触发目标窗口的 `WM_PAINT` 同步刷新，确保首帧内容与相邻 Win32 窗口同帧呈现。
+#[cfg(target_os = "windows")]
+pub(super) fn flush_window_paint(hwnd: HWND) {
+    use windows::Win32::Graphics::Gdi::{InvalidateRect, UpdateWindow};
+    unsafe {
+        let _ = InvalidateRect(hwnd, None, false);
+        let _ = UpdateWindow(hwnd);
+    }
+}
+
 #[cfg(target_os = "windows")]
 pub(super) fn apply_passthrough_noactivate_styles(
     win: &slint::Window,
