@@ -116,7 +116,6 @@ pub(crate) struct PinState {
     pub topmost: bool,
     pub elevated_card: bool,
     pub hovered: bool,
-    pub click_through: bool,
     pub ctrl_held: bool,
 }
 
@@ -130,7 +129,6 @@ impl PinState {
             topmost: prefs.default_topmost,
             elevated_card: prefs.elevated_card,
             hovered: false,
-            click_through: false,
             ctrl_held: false,
         }
     }
@@ -157,12 +155,7 @@ impl PinState {
     }
 
     pub(crate) fn effective_opacity(&self) -> f32 {
-        let pct = if self.click_through {
-            self.opacity.min(70)
-        } else {
-            self.opacity
-        };
-        f32::from(pct) / 100.0
+        f32::from(self.opacity) / 100.0
     }
 }
 
@@ -326,11 +319,6 @@ pub fn restore_last_pin() -> Result<bool, PlatformError> {
     }
 }
 
-/// 解除所有处于鼠标穿透状态的贴图窗口。
-pub fn disable_all_click_through() {
-    crate::settings_ui::disable_all_pin_click_through();
-}
-
 /// 当前所有活动贴图是否均处于隐藏状态。
 pub fn are_pins_hidden() -> bool {
     active_pin_count() > 0 && PINS_HIDDEN.load(Ordering::Relaxed)
@@ -352,7 +340,7 @@ pub(crate) fn copy_pin(state: &PinState) {
     match write_image_to_clipboard(&state.frame) {
         Ok(()) => {
             info!("copied pinned image to clipboard");
-            crate::toast::show_pill_toast("已复制贴图".into());
+            crate::toast::show_pill_success("已复制贴图".into());
         }
         Err(err) => error!("clipboard write failed: {err}"),
     }
@@ -380,7 +368,7 @@ pub(crate) fn scan_pin_qr(state: &PinState) {
     let results =
         rustpin_ocr::decode_qr_bgra(&state.frame.bgra, state.frame.width(), state.frame.height());
     if results.is_empty() {
-        crate::toast::show_pill_toast("未检测到二维码".into());
+        crate::toast::show_pill_error("未检测到二维码".into());
         return;
     }
     let copied = if results.len() == 1 {
@@ -394,7 +382,7 @@ pub(crate) fn scan_pin_qr(state: &PinState) {
     };
     if let Err(err) = write_text_to_clipboard(&copied) {
         error!("failed to copy pin QR text: {err}");
-        crate::toast::show_pill_toast("复制二维码内容失败".into());
+        crate::toast::show_pill_error("复制二维码内容失败".into());
         return;
     }
     let preview: String = copied

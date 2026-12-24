@@ -51,19 +51,14 @@ export component TopBanner inherits Window {
             spacing: 8px;
             alignment: center;
 
-            if root.loading: Rectangle {
+            if root.loading: Image {
                 y: (parent.height - self.height) / 2;
-                width: 18px;
-                height: 18px;
-
-                Image {
-                    width: 14px;
-                    height: 14px;
-                    source: @image-url("@/assets/icons/refresh-cw.svg");
-                    colorize: Palette.accent;
-                    image-fit: contain;
-                    transform-rotation: root.loading ? mod(animation-tick(), 1s) / 1s * 360deg : 0deg;
-                }
+                width: 15px;
+                height: 15px;
+                source: @image-url("@/assets/icons/refresh-cw.svg");
+                colorize: Palette.accent;
+                image-fit: contain;
+                transform-rotation: root.loading ? mod(animation-tick(), 1s) / 1s * 360deg : 0deg;
             }
 
             if !root.loading && root.is-success: Rectangle {

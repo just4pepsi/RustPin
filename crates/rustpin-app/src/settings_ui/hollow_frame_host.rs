@@ -234,12 +234,15 @@ pub(super) fn disable_window_transitions(hwnd: HWND) {
 }
 
 #[cfg(target_os = "windows")]
-pub(super) fn apply_passthrough_noactivate_styles(title: &str, exclude_capture: bool) -> bool {
+pub(super) fn apply_passthrough_noactivate_styles(
+    win: &slint::Window,
+    exclude_capture: bool,
+) -> bool {
     use windows::Win32::UI::WindowsAndMessaging::{
         GetWindowLongW, SetWindowLongW, GWL_EXSTYLE, WS_EX_APPWINDOW, WS_EX_NOACTIVATE,
         WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
     };
-    let Some(hwnd_raw) = pin_host::find_pin_hwnd(title) else {
+    let Some(hwnd_raw) = pin_host::native_hwnd(win) else {
         return false;
     };
     let hwnd = HWND(hwnd_raw as *mut _);
@@ -260,7 +263,10 @@ pub(super) fn apply_passthrough_noactivate_styles(title: &str, exclude_capture: 
 }
 
 #[cfg(not(target_os = "windows"))]
-pub(super) fn apply_passthrough_noactivate_styles(_title: &str, _exclude_capture: bool) -> bool {
+pub(super) fn apply_passthrough_noactivate_styles(
+    _win: &slint::Window,
+    _exclude_capture: bool,
+) -> bool {
     false
 }
 
@@ -337,12 +343,12 @@ pub(super) fn show_hollow_frame_on_slint_thread(id: u64, rect: PhysicalRect, col
             created[2].1.as_weak(),
             created[3].1.as_weak(),
         ];
-        for (title, win) in created {
+        for (_title, win) in created {
             if let Err(err) = win.show() {
                 error!("显示 HollowEdgeWindow 失败: {err}");
                 continue;
             }
-            let _ = apply_passthrough_noactivate_styles(&title, false);
+            let _ = apply_passthrough_noactivate_styles(win.window(), false);
         }
 
         SLINT_CTX.with(|slot| {

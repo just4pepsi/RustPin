@@ -647,7 +647,7 @@ fn handle_capture_outcome(
                 Err(err) => {
                     error!("clipboard write failed: {err}");
                     if quick_copy {
-                        toast::show_pill_toast("写入剪贴板失败".into());
+                        toast::show_pill_error("写入剪贴板失败".into());
                     }
                 }
             }
@@ -1261,7 +1261,6 @@ fn dispatch_app_event(event: AppEvent) {
                 error!("failed to restore closed pin: {err}");
             }
         }
-        AppEvent::DisableAllClickThrough => crate::pin::disable_all_click_through(),
         AppEvent::CopyRecentColor(idx) => {
             let color = with_controller(|c| c.config.recent_colors.get(idx).cloned()).flatten();
             if let Some(color) = color {

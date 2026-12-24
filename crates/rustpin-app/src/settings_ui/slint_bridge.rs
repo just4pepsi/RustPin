@@ -73,9 +73,8 @@ use overlay_host::{
     PooledOverlayWindow,
 };
 use pin_host::{
-    disable_all_pin_click_through_on_slint_thread, refresh_pin_styles_on_slint_thread,
-    replace_pin_frame_on_slint_thread, set_all_pins_hidden_on_slint_thread,
-    spawn_pin_on_slint_thread,
+    native_hwnd, refresh_pin_styles_on_slint_thread, replace_pin_frame_on_slint_thread,
+    set_all_pins_hidden_on_slint_thread, spawn_pin_on_slint_thread,
 };
 use translate_host::{
     bgra_to_slint_image, handle_translate_ocr_done, handle_translate_text_done,
@@ -150,8 +149,6 @@ struct SlintUiCtx {
 struct PinSlot {
     win: slint::Weak<PinWindow>,
     state: std::rc::Rc<RefCell<crate::pin::PinState>>,
-    #[cfg(target_os = "windows")]
-    hwnd: Option<isize>,
 }
 
 struct TranslateSlot {
@@ -201,7 +198,6 @@ enum UiCmd {
     RefreshPinStyles {
         elevated_card: bool,
     },
-    DisableAllPinClickThrough,
     SetAllPinsHidden(bool),
     ShowRecordBar(Box<crate::record_ui::RecordBarSnapshot>),
     HideRecordBar,
@@ -386,7 +382,13 @@ pub fn refresh_banner_delay() {
 pub fn hide_banner() -> bool {
     let was_visible = BANNER_VISIBLE.swap(false, Ordering::SeqCst);
     if was_visible && SLINT_STARTED.load(Ordering::SeqCst) {
-        enqueue_ui_cmd(UiCmd::HideBanner);
+        // 若已在主 Slint 线程，立即同步隐藏，确保延迟截图等场景在截屏前横幅已真实消失。
+        let on_slint_thread = SLINT_CTX.with(|slot| slot.borrow().is_some());
+        if on_slint_thread {
+            hide_banner_on_slint_thread();
+        } else {
+            enqueue_ui_cmd(UiCmd::HideBanner);
+        }
     }
     was_visible
 }
@@ -528,12 +530,6 @@ pub(crate) fn refresh_pin_styles(elevated_card: bool) {
     }
 }
 
-pub(crate) fn disable_all_pin_click_through() {
-    if SLINT_STARTED.load(Ordering::SeqCst) {
-        enqueue_ui_cmd(UiCmd::DisableAllPinClickThrough);
-    }
-}
-
 pub(crate) fn set_all_pins_hidden(hidden: bool) {
     if SLINT_STARTED.load(Ordering::SeqCst) {
         enqueue_ui_cmd(UiCmd::SetAllPinsHidden(hidden));
@@ -541,6 +537,14 @@ pub(crate) fn set_all_pins_hidden(hidden: bool) {
 }
 
 pub(crate) fn show_record_bar(snap: crate::record_ui::RecordBarSnapshot) {
+    if SLINT_STARTED.load(Ordering::SeqCst) {
+        // 已在主 Slint 线程时直接同步刷新，避免额外事件循环跳转导致的弹窗延迟。
+        let on_slint_thread = SLINT_CTX.with(|slot| slot.borrow().is_some());
+        if on_slint_thread {
+            show_record_bar_on_slint_thread(snap);
+            return;
+        }
+    }
     let cmd = UiCmd::ShowRecordBar(Box::new(snap));
     if !SLINT_STARTED.load(Ordering::SeqCst) {
         if let Ok(mut queue) = pending_ui_cmds().lock() {
@@ -556,7 +560,12 @@ pub(crate) fn show_record_bar(snap: crate::record_ui::RecordBarSnapshot) {
 
 pub(crate) fn hide_record_bar() {
     if SLINT_STARTED.load(Ordering::SeqCst) {
-        enqueue_ui_cmd(UiCmd::HideRecordBar);
+        let on_slint_thread = SLINT_CTX.with(|slot| slot.borrow().is_some());
+        if on_slint_thread {
+            hide_record_bar_on_slint_thread();
+        } else {
+            enqueue_ui_cmd(UiCmd::HideRecordBar);
+        }
     }
 }
 
@@ -1924,16 +1933,12 @@ fn measure_banner_width_logical(text: &str, has_icon: bool) -> f32 {
 }
 
 #[cfg(target_os = "windows")]
-fn find_and_style_banner_hwnd() -> Option<HWND> {
-    use windows::core::w;
+fn style_banner_hwnd(win: &slint::Window) -> Option<HWND> {
     use windows::Win32::UI::WindowsAndMessaging::{
-        FindWindowW, GetWindowLongPtrW, SetWindowLongPtrW, GWL_EXSTYLE, WS_EX_NOACTIVATE,
-        WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+        GetWindowLongPtrW, SetWindowLongPtrW, GWL_EXSTYLE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+        WS_EX_TOPMOST, WS_EX_TRANSPARENT,
     };
-    let hwnd = unsafe { FindWindowW(None, w!("RustPin.TopBanner")).ok()? };
-    if hwnd.0.is_null() {
-        return None;
-    }
+    let hwnd = HWND(native_hwnd(win)? as *mut _);
     unsafe {
         let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
         let want = ex
@@ -2161,7 +2166,7 @@ fn apply_banner_request(req: BannerRequest) {
     #[cfg(target_os = "windows")]
     if first_show {
         let _ = banner.show();
-        if let Some(hwnd) = find_and_style_banner_hwnd() {
+        if let Some(hwnd) = style_banner_hwnd(banner.window()) {
             SLINT_CTX.with(|slot| {
                 if let Some(ctx) = slot.borrow_mut().as_mut() {
                     ctx.banner_hwnd = Some(hwnd.0 as isize);
@@ -2211,24 +2216,34 @@ fn apply_banner_request(req: BannerRequest) {
 }
 
 fn update_banner_delay_on_slint_thread() {
-    SLINT_CTX.with(|slot| {
+    if !BANNER_VISIBLE.load(Ordering::SeqCst) {
+        return;
+    }
+    let should_hide = SLINT_CTX.with(|slot| {
         let borrow = slot.borrow();
         let Some(ctx) = borrow.as_ref() else {
-            return;
+            return false;
         };
         let Some((deadline, duration)) = ctx.banner_delay else {
-            return;
+            return false;
         };
         let Some(banner) = ctx.banner.as_ref().and_then(|w| w.upgrade()) else {
-            return;
+            return false;
         };
         let remain = deadline.saturating_duration_since(std::time::Instant::now());
+        if remain.is_zero() {
+            return true;
+        }
         let secs = remain.as_secs_f32().ceil().max(0.0) as u32;
         let total = duration.as_secs_f32().max(0.001);
         let progress = (remain.as_secs_f32() / total).clamp(0.0, 1.0);
         banner.set_countdown_text(format!("{secs}s").into());
         banner.set_progress(progress);
+        false
     });
+    if should_hide {
+        hide_banner_on_slint_thread();
+    }
 }
 
 fn hide_banner_on_slint_thread() {
@@ -2283,16 +2298,12 @@ fn ensure_countdown_window() -> Option<CountdownOverlay> {
 }
 
 #[cfg(target_os = "windows")]
-fn find_and_style_countdown_hwnd() -> Option<HWND> {
-    use windows::core::w;
+fn style_countdown_hwnd(win: &slint::Window) -> Option<HWND> {
     use windows::Win32::UI::WindowsAndMessaging::{
-        FindWindowW, GetWindowLongPtrW, SetWindowLongPtrW, GWL_EXSTYLE, WS_EX_NOACTIVATE,
-        WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+        GetWindowLongPtrW, SetWindowLongPtrW, GWL_EXSTYLE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+        WS_EX_TOPMOST, WS_EX_TRANSPARENT,
     };
-    let hwnd = unsafe { FindWindowW(None, w!("RustPin.Countdown")).ok()? };
-    if hwnd.0.is_null() {
-        return None;
-    }
+    let hwnd = HWND(native_hwnd(win)? as *mut _);
     unsafe {
         let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
         let want = ex
@@ -2325,7 +2336,7 @@ fn show_countdown_on_slint_thread(remaining: u32, center: rustpin_core::Physical
             HWND(raw as *mut _)
         } else {
             let _ = win.show();
-            let Some(h) = find_and_style_countdown_hwnd() else {
+            let Some(h) = style_countdown_hwnd(win.window()) else {
                 return;
             };
             SLINT_CTX.with(|slot| {
@@ -2430,16 +2441,12 @@ fn ensure_toast_window() -> Option<ToastCard> {
 }
 
 #[cfg(target_os = "windows")]
-fn find_and_style_toast_hwnd() -> Option<HWND> {
-    use windows::core::w;
+fn style_toast_hwnd(win: &slint::Window) -> Option<HWND> {
     use windows::Win32::UI::WindowsAndMessaging::{
-        FindWindowW, GetWindowLongPtrW, SetWindowLongPtrW, GWL_EXSTYLE, WS_EX_NOACTIVATE,
-        WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+        GetWindowLongPtrW, SetWindowLongPtrW, GWL_EXSTYLE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+        WS_EX_TOPMOST,
     };
-    let hwnd = unsafe { FindWindowW(None, w!("RustPin.ToastCard")).ok()? };
-    if hwnd.0.is_null() {
-        return None;
-    }
+    let hwnd = HWND(native_hwnd(win)? as *mut _);
     unsafe {
         let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
         let want = ex | (WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST).0 as isize;
@@ -2496,7 +2503,7 @@ fn show_toast_on_slint_thread(req: ToastRequest) {
             HWND(raw as *mut _)
         } else {
             let _ = win.show();
-            let Some(h) = find_and_style_toast_hwnd() else {
+            let Some(h) = style_toast_hwnd(win.window()) else {
                 return;
             };
             SLINT_CTX.with(|slot| {
@@ -2892,7 +2899,7 @@ fn show_record_result_on_slint_thread(result: crate::record_result::RecordResult
                         let _ = win.hide();
                     }
                     crate::memory::reclaim_after_transient_close();
-                    crate::toast::show_pill_toast("已复制到剪贴板".into());
+                    crate::toast::show_pill_success("已复制到剪贴板".into());
                 } else if let Some(win) = weak.upgrade() {
                     win.set_meta_text("复制失败，请用「打开文件夹」".into());
                     win.set_meta_is_error(true);
@@ -2988,7 +2995,9 @@ fn drain_ui_cmds() {
     for cmd in batch {
         match cmd {
             UiCmd::ShowBanner(req) => {
-                apply_banner_request(req);
+                if BANNER_VISIBLE.load(Ordering::SeqCst) {
+                    apply_banner_request(req);
+                }
                 continue;
             }
             UiCmd::RefreshBannerDelay => {
@@ -3061,10 +3070,6 @@ fn drain_ui_cmds() {
             }
             UiCmd::RefreshPinStyles { elevated_card } => {
                 refresh_pin_styles_on_slint_thread(elevated_card);
-                continue;
-            }
-            UiCmd::DisableAllPinClickThrough => {
-                disable_all_pin_click_through_on_slint_thread();
                 continue;
             }
             UiCmd::SetAllPinsHidden(hidden) => {
@@ -3218,7 +3223,6 @@ fn dispatch_settings_cmd(cmd: UiCmd) {
             | UiCmd::SpawnPin { .. }
             | UiCmd::ReplacePinFrame { .. }
             | UiCmd::RefreshPinStyles { .. }
-            | UiCmd::DisableAllPinClickThrough
             | UiCmd::SetAllPinsHidden(_)
             | UiCmd::ShowRecordBar(_)
             | UiCmd::HideRecordBar

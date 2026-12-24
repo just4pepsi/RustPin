@@ -191,10 +191,6 @@ pub(crate) fn refresh_pin_styles(elevated_card: bool) {
     slint_bridge::refresh_pin_styles(elevated_card);
 }
 
-pub(crate) fn disable_all_pin_click_through() {
-    slint_bridge::disable_all_pin_click_through();
-}
-
 pub(crate) fn set_all_pins_hidden(hidden: bool) {
     slint_bridge::set_all_pins_hidden(hidden);
 }

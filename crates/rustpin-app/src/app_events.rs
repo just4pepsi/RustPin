@@ -6,9 +6,8 @@
 use rustpin_platform::{
     is_capture_hotkey_id, CAPTURE_DELAY_SECONDS, CMD_CAPTURE, CMD_DELAYED_CAPTURE_BASE,
     CMD_DISABLE_UPDATE_NOTIFY, CMD_EXIT, CMD_HISTORY, CMD_IGNORE_UPDATE, CMD_PIN_CLIPBOARD,
-    CMD_RECENT_COLOR_BASE, CMD_RESTORE_PIN, CMD_SETTINGS, CMD_TOGGLE_PINS, CMD_UNTHRU_PINS,
-    CMD_UPDATE, HOTKEY_DELAYED_CAPTURE_ID, HOTKEY_PIN_ID, HOTKEY_QUICK_COPY_ID,
-    HOTKEY_TOGGLE_PINS_ID,
+    CMD_RECENT_COLOR_BASE, CMD_RESTORE_PIN, CMD_SETTINGS, CMD_TOGGLE_PINS, CMD_UPDATE,
+    HOTKEY_DELAYED_CAPTURE_ID, HOTKEY_PIN_ID, HOTKEY_QUICK_COPY_ID, HOTKEY_TOGGLE_PINS_ID,
 };
 
 /// 跨平台主控制器事件枚举。
@@ -20,7 +19,6 @@ pub enum AppEvent {
     PinClipboard,
     TogglePinsVisibility,
     RestoreLastPin,
-    DisableAllClickThrough,
     CopyRecentColor(usize),
     OpenHistory,
     OpenSettings,
@@ -58,7 +56,6 @@ pub fn tray_command_to_event(cmd: usize) -> Option<AppEvent> {
         CMD_PIN_CLIPBOARD => Some(AppEvent::PinClipboard),
         CMD_TOGGLE_PINS => Some(AppEvent::TogglePinsVisibility),
         CMD_RESTORE_PIN => Some(AppEvent::RestoreLastPin),
-        CMD_UNTHRU_PINS => Some(AppEvent::DisableAllClickThrough),
         c if (CMD_RECENT_COLOR_BASE..CMD_RECENT_COLOR_BASE + 10).contains(&c) => {
             Some(AppEvent::CopyRecentColor(c - CMD_RECENT_COLOR_BASE))
         }

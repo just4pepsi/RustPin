@@ -53,7 +53,7 @@ pub(super) fn show_hud_overlay_on_slint_thread(rect: PhysicalRect, premul_bgra: 
             })
     });
 
-    if let Some((win, visible, styled, title)) = existing {
+    if let Some((win, visible, styled, _title)) = existing {
         win.set_frame_image(img);
         win.window()
             .set_size(slint::WindowSize::Physical(slint::PhysicalSize::new(
@@ -68,7 +68,7 @@ pub(super) fn show_hud_overlay_on_slint_thread(rect: PhysicalRect, premul_bgra: 
             let now_styled = if styled {
                 true
             } else {
-                let _ = hollow_frame_host::apply_passthrough_noactivate_styles(&title, true);
+                let _ = hollow_frame_host::apply_passthrough_noactivate_styles(win.window(), true);
                 true
             };
             SLINT_CTX.with(|slot| {
@@ -107,7 +107,7 @@ pub(super) fn show_hud_overlay_on_slint_thread(rect: PhysicalRect, premul_bgra: 
         error!("显示 HudOverlayWindow 失败: {err}");
         return;
     }
-    let _ = hollow_frame_host::apply_passthrough_noactivate_styles(&title, true);
+    let _ = hollow_frame_host::apply_passthrough_noactivate_styles(win.window(), true);
     let weak = win.as_weak();
     SLINT_CTX.with(|slot| {
         if let Some(ctx) = slot.borrow_mut().as_mut() {

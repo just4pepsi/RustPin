@@ -94,8 +94,8 @@ export component PinMenuWindow inherits Window {
     no-frame: true;
     always-on-top: true;
     background: transparent;
-    width: 248px;
-    height: root.has-history ? 468px : 438px;
+    width: 256px;
+    height: menu-layout.preferred-height + 12px;
 
     in-out property <bool> dark-mode: false;
     changed dark-mode => { Palette.dark = self.dark-mode; }
@@ -104,6 +104,7 @@ export component PinMenuWindow inherits Window {
     in-out property <bool> is-collapsed: false;
     in-out property <int> opacity-percent: 100;
     in-out property <bool> has-history: false;
+    in-out property <bool> image-tools-open: false;
 
     callback action(string);
     callback set-opacity(int);
@@ -132,7 +133,7 @@ export component PinMenuWindow inherits Window {
             drop-shadow-offset-y: 4px;
             drop-shadow-color: Palette.dark ? #00000080 : #0f172a28;
 
-            VerticalLayout {
+            menu-layout := VerticalLayout {
                 padding: 6px;
                 spacing: 2px;
 
@@ -141,101 +142,152 @@ export component PinMenuWindow inherits Window {
                     shortcut: "Ctrl+C";
                     clicked => { root.action("copy"); }
                 }
+
                 PinMenuRow {
                     label: "保存为 PNG";
                     shortcut: "Ctrl+S";
                     clicked => { root.action("save"); }
                 }
+
                 PinMenuRow {
                     label: "识别文字 / 翻译";
                     shortcut: "T";
                     clicked => { root.action("ocr"); }
                 }
+
                 PinMenuRow {
                     label: "识别二维码";
                     shortcut: "Q";
                     clicked => { root.action("qr"); }
                 }
+
                 PinMenuRow {
                     label: "编辑标注";
                     shortcut: "E";
                     clicked => { root.action("annotate"); }
                 }
 
-                Rectangle { height: 4px; }
-                Rectangle { height: 1px; background: Palette.border; }
-                Rectangle { height: 4px; }
-
-                // 图像旋转与镜像快捷行
-                HorizontalLayout {
-                    padding-left: 4px;
-                    padding-right: 4px;
-                    spacing: 4px;
-
-                    MiniChip {
-                        horizontal-stretch: 1;
-                        label: "↻ 90°";
-                        clicked => { root.action("rotate_cw"); }
-                    }
-                    MiniChip {
-                        horizontal-stretch: 1;
-                        label: "↺ 90°";
-                        clicked => { root.action("rotate_ccw"); }
-                    }
-                    MiniChip {
-                        horizontal-stretch: 1;
-                        label: "水平";
-                        clicked => { root.action("flip_h"); }
-                    }
-                    MiniChip {
-                        horizontal-stretch: 1;
-                        label: "垂直";
-                        clicked => { root.action("flip_v"); }
-                    }
+                Rectangle {
+                    height: 4px;
                 }
 
-                // 不透明度快捷选择
-                VerticalLayout {
-                    padding-left: 6px;
-                    padding-right: 4px;
-                    padding-top: 6px;
-                    padding-bottom: 2px;
-                    spacing: 5px;
-
-                    HorizontalLayout {
-                        Text {
-                            text: "不透明度 " + root.opacity-percent + "%";
-                            font-size: 11px;
-                            color: Palette.text-muted;
-                            horizontal-stretch: 1;
-                        }
-                        Text {
-                            text: "Ctrl+滚轮";
-                            font-size: 11px;
-                            color: Palette.text-muted;
-                        }
-                    }
-
-                    HorizontalLayout {
-                        spacing: 4px;
-                        for pct in [20, 40, 60, 80, 100]: MiniChip {
-                            horizontal-stretch: 1;
-                            label: pct + "%";
-                            active: root.opacity-percent == pct;
-                            clicked => { root.set-opacity(pct); }
-                        }
-                    }
+                Rectangle {
+                    height: 1px;
+                    background: Palette.border;
                 }
 
+                Rectangle {
+                    height: 4px;
+                }
+
+                // 图像处理分组（旋转、翻转、不透明度与还原统一收纳，纯文字标签）
                 PinMenuRow {
-                    label: "还原缩放与不透明度";
-                    shortcut: "0";
-                    clicked => { root.action("reset"); }
+                    label: "图像处理";
+                    shortcut: root.image-tools-open ? "收起" : "展开";
+                    clicked => { root.image-tools-open = !root.image-tools-open; }
                 }
 
-                Rectangle { height: 4px; }
-                Rectangle { height: 1px; background: Palette.border; }
-                Rectangle { height: 4px; }
+                if root.image-tools-open: Rectangle {
+                    background: Palette.bg-row-subtle;
+                    border-radius: 6px;
+                    border-width: 1px;
+                    border-color: Palette.border;
+                    height: tools-layout.preferred-height;
+
+                    tools-layout := VerticalLayout {
+                        padding: 4px;
+                        spacing: 2px;
+
+                        PinMenuRow {
+                            label: "向左旋转 90°";
+                            shortcut: "Shift+R";
+                            clicked => { root.action("rotate_ccw"); }
+                        }
+
+                        PinMenuRow {
+                            label: "向右旋转 90°";
+                            shortcut: "R";
+                            clicked => { root.action("rotate_cw"); }
+                        }
+
+                        PinMenuRow {
+                            label: "水平翻转";
+                            shortcut: "H";
+                            clicked => { root.action("flip_h"); }
+                        }
+
+                        PinMenuRow {
+                            label: "垂直翻转";
+                            shortcut: "V";
+                            clicked => { root.action("flip_v"); }
+                        }
+
+                        Rectangle {
+                            height: 2px;
+                        }
+
+                        Rectangle {
+                            height: 1px;
+                            background: Palette.border;
+                        }
+
+                        Rectangle {
+                            height: 2px;
+                        }
+
+                        VerticalLayout {
+                            padding-left: 6px;
+                            padding-right: 4px;
+                            padding-top: 4px;
+                            padding-bottom: 4px;
+                            spacing: 5px;
+
+                            HorizontalLayout {
+                                Text {
+                                    text: "不透明度 " + root.opacity-percent + "%";
+                                    font-size: 11px;
+                                    color: Palette.text-muted;
+                                    horizontal-stretch: 1;
+                                }
+
+                                Text {
+                                    text: "Ctrl+滚轮";
+                                    font-size: 11px;
+                                    color: Palette.text-muted;
+                                }
+                            }
+
+                            HorizontalLayout {
+                                spacing: 4px;
+                                for pct in [20, 40, 60, 80, 100]: MiniChip {
+                                    horizontal-stretch: 1;
+                                    label: pct + "%";
+                                    active: root.opacity-percent == pct;
+                                    clicked => { root.set-opacity(pct); }
+                                }
+                            }
+                        }
+
+                        PinMenuRow {
+                            label: "还原缩放与不透明度";
+                            shortcut: "0";
+                            clicked => { root.action("reset"); }
+                        }
+                    }
+                }
+
+                Rectangle {
+                    height: 4px;
+                }
+
+                Rectangle {
+                    height: 1px;
+                    background: Palette.border;
+                }
+
+                Rectangle {
+                    height: 4px;
+                }
 
                 PinMenuRow {
                     label: "窗口置顶";
@@ -243,18 +295,24 @@ export component PinMenuWindow inherits Window {
                     checked: root.is-topmost;
                     clicked => { root.action("topmost"); }
                 }
+
                 PinMenuRow {
                     label: root.is-collapsed ? "展开原尺寸" : "折叠为缩略图";
                     clicked => { root.action("collapse"); }
                 }
-                PinMenuRow {
-                    label: "鼠标穿透（托盘恢复）";
-                    clicked => { root.action("click_through"); }
+
+                Rectangle {
+                    height: 4px;
                 }
 
-                Rectangle { height: 4px; }
-                Rectangle { height: 1px; background: Palette.border; }
-                Rectangle { height: 4px; }
+                Rectangle {
+                    height: 1px;
+                    background: Palette.border;
+                }
+
+                Rectangle {
+                    height: 4px;
+                }
 
                 if root.has-history: PinMenuRow {
                     label: "恢复上次关闭的贴图";
@@ -264,6 +322,7 @@ export component PinMenuWindow inherits Window {
                     label: "隐藏全部贴图";
                     clicked => { root.action("hide_all"); }
                 }
+
                 PinMenuRow {
                     label: "关闭贴图";
                     shortcut: "Esc";

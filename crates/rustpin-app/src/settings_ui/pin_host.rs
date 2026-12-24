@@ -70,27 +70,27 @@ fn resize_pin_centered(win: &PinWindow, st: &crate::pin::PinState) {
     render_pin_window(win, st, Some((cx - new_w / 2, cy - new_h / 2)));
 }
 
+/// 从 Slint `Window` 直接读取底层 Win32 `HWND`（替代脆弱的 `FindWindowW` 按标题查窗）。
 #[cfg(target_os = "windows")]
-pub(super) fn find_pin_hwnd(title: &str) -> Option<isize> {
-    use windows::core::HSTRING;
-    use windows::Win32::UI::WindowsAndMessaging::FindWindowW;
-    let h = unsafe { FindWindowW(None, &HSTRING::from(title)).ok()? };
-    (!h.0.is_null()).then_some(h.0 as isize)
+pub(super) fn native_hwnd(win: &slint::Window) -> Option<isize> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let wh = win.window_handle();
+    let handle = wh.window_handle().ok()?;
+    match handle.as_raw() {
+        RawWindowHandle::Win32(h) => Some(h.hwnd.get()),
+        _ => None,
+    }
 }
 
 #[cfg(target_os = "windows")]
-pub(super) fn apply_pin_win32_styles(hwnd_raw: isize, click_through: bool) {
+pub(super) fn apply_pin_win32_styles(hwnd_raw: isize) {
     use windows::Win32::UI::WindowsAndMessaging::{
         GetWindowLongW, SetWindowLongW, GWL_EXSTYLE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
     };
     let hwnd = HWND(hwnd_raw as *mut _);
     unsafe {
         let ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
-        let next = if click_through {
-            ex | WS_EX_TOOLWINDOW.0 | WS_EX_TRANSPARENT.0
-        } else {
-            (ex | WS_EX_TOOLWINDOW.0) & !WS_EX_TRANSPARENT.0
-        };
+        let next = (ex | WS_EX_TOOLWINDOW.0) & !WS_EX_TRANSPARENT.0;
         if next != ex {
             SetWindowLongW(hwnd, GWL_EXSTYLE, next as i32);
         }
@@ -233,15 +233,6 @@ fn execute_pin_action(id: u64, action: &str) {
                         st.collapsed = !st.collapsed;
                         render_pin_window(&win, &st, None);
                     }
-                    "click_through" => {
-                        st.click_through = true;
-                        st.hovered = false;
-                        #[cfg(target_os = "windows")]
-                        if let Some(h) = entry.hwnd {
-                            apply_pin_win32_styles(h, true);
-                        }
-                        render_pin_window(&win, &st, None);
-                    }
                     _ => {}
                 }
             });
@@ -358,6 +349,7 @@ fn show_pin_menu_on_slint_thread(id: u64, lx: f32, ly: f32) {
     menu.set_is_collapsed(is_collapsed);
     menu.set_opacity_percent(i32::from(opacity_pct));
     menu.set_has_history(crate::pin::has_closed_history());
+    menu.set_image_tools_open(false);
     menu.window().set_position(slint::WindowPosition::Physical(
         slint::PhysicalPosition::new(screen_x, screen_y),
     ));
@@ -512,7 +504,9 @@ pub(super) fn spawn_pin_on_slint_thread(
     render_pin_window(&win, &state_rc.borrow(), Some((init_x, init_y)));
     let _ = win.show();
     #[cfg(target_os = "windows")]
-    let hwnd = find_pin_hwnd(&title).inspect(|&h| apply_pin_win32_styles(h, false));
+    if let Some(h) = native_hwnd(win.window()) {
+        apply_pin_win32_styles(h);
+    }
 
     let weak = win.as_weak();
     SLINT_CTX.with(|slot| {
@@ -522,8 +516,6 @@ pub(super) fn spawn_pin_on_slint_thread(
                 PinSlot {
                     win: weak,
                     state: state_rc,
-                    #[cfg(target_os = "windows")]
-                    hwnd,
                 },
             );
         }
@@ -567,28 +559,6 @@ pub(super) fn refresh_pin_styles_on_slint_thread(elevated_card: bool) {
                     pos.y + old_m.img_offset_y() - new_m.img_offset_y(),
                 );
                 render_pin_window(&win, &st, Some(next_pos));
-            }
-        }
-    });
-}
-
-pub(super) fn disable_all_pin_click_through_on_slint_thread() {
-    SLINT_CTX.with(|slot| {
-        let borrow = slot.borrow();
-        let Some(ctx) = borrow.as_ref() else {
-            return;
-        };
-        for entry in ctx.pin_wins.values() {
-            let mut st = entry.state.borrow_mut();
-            if st.click_through {
-                st.click_through = false;
-                #[cfg(target_os = "windows")]
-                if let Some(h) = entry.hwnd {
-                    apply_pin_win32_styles(h, false);
-                }
-                if let Some(win) = entry.win.upgrade() {
-                    win.set_card_opacity(st.effective_opacity());
-                }
             }
         }
     });

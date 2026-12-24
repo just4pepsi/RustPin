@@ -430,7 +430,7 @@ fn handle_bar_button(kind: &str, anchor_x: f32) {
             }
             if let Some(worker) = stopping_worker {
                 close_active_record();
-                crate::toast::show_pill_toast_ms("正在保存…".into(), 15_000);
+                crate::toast::show_pill_loading_ms("正在保存…".into(), 15_000);
                 worker.stop_and_save();
             }
         }

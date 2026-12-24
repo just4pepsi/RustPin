@@ -29,7 +29,6 @@ pub const CMD_CAPTURE: usize = 1001;
 pub const CMD_EXIT: usize = 1002;
 pub const CMD_PIN_CLIPBOARD: usize = 1003;
 pub const CMD_RESTORE_PIN: usize = 1004;
-pub const CMD_UNTHRU_PINS: usize = 1005;
 pub const CMD_HISTORY: usize = 1006;
 pub const CMD_SETTINGS: usize = 1007;
 pub const CMD_TOGGLE_PINS: usize = 1008;
@@ -188,7 +187,6 @@ impl TrayHandle for TrayIcon {
             .encode_utf16()
             .collect();
             let restore_label: Vec<u16> = "恢复上次关闭的贴图\0".encode_utf16().collect();
-            let unthru_label: Vec<u16> = "取消所有贴图鼠标穿透\0".encode_utf16().collect();
             let history_label: Vec<u16> = "截图历史...\0".encode_utf16().collect();
             let settings_label: Vec<u16> = if available_update.is_some() {
                 "设置中心（有新版本）...\0"
@@ -231,12 +229,6 @@ impl TrayHandle for TrayIcon {
                 MF_STRING,
                 CMD_RESTORE_PIN,
                 PCWSTR(restore_label.as_ptr()),
-            );
-            let _ = AppendMenuW(
-                menu,
-                MF_STRING,
-                CMD_UNTHRU_PINS,
-                PCWSTR(unthru_label.as_ptr()),
             );
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
             if !recent_colors.is_empty() {

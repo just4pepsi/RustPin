@@ -12,7 +12,6 @@ pub const CMD_CAPTURE: usize = 1001;
 pub const CMD_EXIT: usize = 1002;
 pub const CMD_PIN_CLIPBOARD: usize = 1003;
 pub const CMD_RESTORE_PIN: usize = 1004;
-pub const CMD_UNTHRU_PINS: usize = 1005;
 pub const CMD_HISTORY: usize = 1006;
 pub const CMD_SETTINGS: usize = 1007;
 pub const CMD_TOGGLE_PINS: usize = 1008;
