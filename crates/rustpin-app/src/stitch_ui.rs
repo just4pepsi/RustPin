@@ -1013,6 +1013,13 @@ pub(crate) fn handle_bar_event(event: StitchBarEvent) {
             "pin" => {
                 if let Some(frame) = export_snapshot() {
                     close_active_stitch();
+                    crate::controller_bus::send(
+                        crate::controller_bus::ControllerMsg::ArchiveHistory {
+                            frame: frame.clone(),
+                            category: crate::history::HistoryCategory::Pin,
+                            kind: "长截图 · 贴图",
+                        },
+                    );
                     if let Err(err) = pin::spawn_pin_window(frame) {
                         error!("failed to pin stitched image: {err}");
                     }
@@ -1021,6 +1028,13 @@ pub(crate) fn handle_bar_event(event: StitchBarEvent) {
             "save" => {
                 if let Some(frame) = export_snapshot() {
                     close_active_stitch();
+                    crate::controller_bus::send(
+                        crate::controller_bus::ControllerMsg::ArchiveHistory {
+                            frame: frame.clone(),
+                            category: crate::history::HistoryCategory::Screenshot,
+                            kind: "长截图 · 保存",
+                        },
+                    );
                     match save_png_with_dialog(WindowHandle::NONE, &frame) {
                         Ok(Some(path)) => info!(?path, "saved stitched PNG"),
                         Ok(None) => {}
@@ -1031,6 +1045,13 @@ pub(crate) fn handle_bar_event(event: StitchBarEvent) {
             "copy" => {
                 if let Some(frame) = export_snapshot() {
                     close_active_stitch();
+                    crate::controller_bus::send(
+                        crate::controller_bus::ControllerMsg::ArchiveHistory {
+                            frame: frame.clone(),
+                            category: crate::history::HistoryCategory::Screenshot,
+                            kind: "长截图 · 复制",
+                        },
+                    );
                     if let Err(err) = write_image_to_clipboard(&frame) {
                         error!("failed to copy stitched image: {err}");
                     }

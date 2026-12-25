@@ -1,0 +1,288 @@
+//! 蒙层工具栏动作、内联 OCR/翻译、二维码扫描、贴图滚动与结果回收逻辑。
+
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+
+use rustpin_core::{CapturedFrame, PhysicalPoint, PhysicalRect};
+use rustpin_platform::write_text_to_clipboard;
+
+use crate::config::AnnotationPrefs;
+use crate::session::{
+    CaptureOutcome, DragMode, OcrOverlayMode, StylePopover, ToolbarAction, ToolbarMenu,
+};
+
+use super::OverlayShared;
+
+impl OverlayShared {
+    pub(super) fn pin_view_offset(&self) -> PhysicalPoint {
+        let Some(core) = &self.core else {
+            return PhysicalPoint::default();
+        };
+        if let Some((viewport, visible)) = core.pin_viewport.as_ref().zip(core.session.selection) {
+            PhysicalPoint::new(
+                visible.x - viewport.screen_rect.x,
+                visible.y - viewport.screen_rect.y,
+            )
+        } else {
+            PhysicalPoint::default()
+        }
+    }
+
+    pub(super) fn scroll_pin_view(&mut self, dx: i32, dy: i32) {
+        let Some(core) = &mut self.core else {
+            return;
+        };
+        if core.session.drag != DragMode::Idle || core.session.color_picker.is_some() {
+            return;
+        }
+        let Some((viewport, visible)) = core.pin_viewport.as_ref().zip(core.session.selection)
+        else {
+            return;
+        };
+        let target = PhysicalRect::new(
+            visible.x.saturating_add(dx),
+            visible.y.saturating_add(dy),
+            visible.width,
+            visible.height,
+        )
+        .clamp_within(&viewport.frame.bounds);
+        if visible == target {
+            return;
+        }
+
+        // 保留画布坐标，只移动显示器的绘制原点和视口，标注在滚动前后始终指向同一原图像素。
+        let (dx, dy) = (target.x - visible.x, target.y - visible.y);
+        let session = &mut core.session;
+        session.monitors[0].bounds = session.monitors[0].bounds.translated(dx, dy);
+        session.snapshot.bounds = session.snapshot.bounds.translated(dx, dy);
+        session.selection = Some(target);
+        viewport.copy_visible_pixels(&mut session.snapshot, target);
+        session.on_mouse_move(PhysicalPoint::new(
+            session.cursor.x + dx,
+            session.cursor.y + dy,
+        ));
+        self.mark_dirty();
+    }
+
+    pub(super) fn cancel_ocr_overlay(&mut self) {
+        self.ocr_epoch = self.ocr_epoch.wrapping_add(1);
+        if let Some(s) = self.session_mut() {
+            s.ocr_overlay.reset();
+        }
+    }
+
+    pub(super) fn start_inline_ocr(&mut self) {
+        let Some(core) = &mut self.core else {
+            return;
+        };
+        let Some(sel) = core.session.selection else {
+            return;
+        };
+        if sel.width < 8 || sel.height < 8 {
+            return;
+        }
+        let Some(cropped) = core.session.snapshot.crop_global(sel) else {
+            return;
+        };
+        core.session.canvas.active_tool = None;
+        core.session.style_popover = StylePopover::None;
+        core.session.toolbar_menu = ToolbarMenu::None;
+        self.ocr_epoch = self.ocr_epoch.wrapping_add(1);
+        let epoch = self.ocr_epoch;
+        core.session.ocr_overlay.begin_ocr(sel);
+        let ocr_cfg = self.ocr_config.clone();
+        let pending = Arc::clone(&self.pending_ocr);
+        let cancel = Arc::clone(&self.snap_cancel);
+        let id = self.id;
+        std::thread::spawn(move || {
+            let result = rustpin_ocr::OcrManager::new(ocr_cfg)
+                .recognize_with_provider(&cropped)
+                .map(|(res, _)| res)
+                .map_err(|e| e.to_string());
+            if cancel.load(Ordering::Relaxed) {
+                return;
+            }
+            if let Ok(mut guard) = pending.lock() {
+                *guard = Some((epoch, result));
+            }
+            crate::settings_ui::wake_overlay(id);
+        });
+        self.mark_dirty();
+    }
+
+    pub(super) fn start_inline_translation(&mut self) {
+        let Some(core) = &mut self.core else {
+            return;
+        };
+        if core.session.ocr_overlay.source_full_text.trim().is_empty() {
+            return;
+        }
+        if core.session.ocr_overlay.switch_to_translated_if_cached() {
+            self.mark_dirty();
+            return;
+        }
+        self.ocr_epoch = self.ocr_epoch.wrapping_add(1);
+        let epoch = self.ocr_epoch;
+        core.session.ocr_overlay.begin_translate();
+        let trans_cfg = self.translate_config.clone();
+        let full_text = core.session.ocr_overlay.source_full_text.clone();
+        let pending = Arc::clone(&self.pending_trans);
+        let cancel = Arc::clone(&self.snap_cancel);
+        let id = self.id;
+        std::thread::spawn(move || {
+            let output = crate::translate_ui::run_translation(&trans_cfg, &full_text);
+            if cancel.load(Ordering::Relaxed) {
+                return;
+            }
+            if let Ok(mut guard) = pending.lock() {
+                *guard = Some((epoch, output));
+            }
+            crate::settings_ui::wake_overlay(id);
+        });
+        self.mark_dirty();
+    }
+
+    pub(super) fn toggle_inline_ocr_translate(&mut self) {
+        let Some(mode) = self.session().map(|s| s.ocr_overlay.mode) else {
+            return;
+        };
+        match mode {
+            OcrOverlayMode::Hidden => self.start_inline_ocr(),
+            OcrOverlayMode::Source => self.start_inline_translation(),
+            OcrOverlayMode::Translated => {
+                if let Some(s) = self.session_mut() {
+                    s.ocr_overlay.switch_to_source();
+                }
+                self.mark_dirty();
+            }
+            OcrOverlayMode::LoadingOcr | OcrOverlayMode::LoadingTranslate => {}
+        }
+    }
+
+    pub(super) fn copy_ocr_overlay_text(&mut self) {
+        let Some((text, label)) = self.session().map(|s| {
+            (
+                s.ocr_overlay.selected_text(),
+                s.ocr_overlay.copy_toast_label().to_string(),
+            )
+        }) else {
+            return;
+        };
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            crate::toast::show_pill_error("没有可复制的文字".into());
+            return;
+        }
+        if write_text_to_clipboard(trimmed).is_ok() {
+            crate::toast::show_pill_success(label);
+        } else {
+            crate::toast::show_pill_error("写入剪贴板失败".into());
+        }
+    }
+
+    /// 选区定型后异步裁剪选区像素并在后台线程扫描二维码，旧请求通过 `qr_epoch` 自动丢弃。
+    pub(super) fn schedule_qr_scan(&mut self) {
+        self.qr_epoch = self.qr_epoch.wrapping_add(1);
+        let Some(core) = &mut self.core else {
+            return;
+        };
+        core.session.clear_qr();
+        if core.session.quick_copy_mode || core.pin_viewport.is_some() {
+            return;
+        }
+        let Some(sel) = core.session.selection else {
+            return;
+        };
+        if sel.width < 24 || sel.height < 24 {
+            return;
+        }
+        let Some(cropped) = core.session.snapshot.crop_global(sel) else {
+            return;
+        };
+        let epoch = self.qr_epoch;
+        let pending = Arc::clone(&self.pending_qr);
+        let cancel = Arc::clone(&self.snap_cancel);
+        let id = self.id;
+        std::thread::spawn(move || {
+            let results =
+                rustpin_ocr::decode_qr_bgra(&cropped.bgra, cropped.width(), cropped.height());
+            if cancel.load(Ordering::Relaxed) {
+                return;
+            }
+            if let Ok(mut guard) = pending.lock() {
+                *guard = Some((epoch, results));
+            }
+            crate::settings_ui::wake_overlay(id);
+        });
+    }
+
+    pub(super) fn execute_toolbar_action(&mut self, action: ToolbarAction) {
+        match action {
+            ToolbarAction::Translate => self.toggle_inline_ocr_translate(),
+            ToolbarAction::QrCopy => {
+                if let Some(session) = self.session_mut() {
+                    if let Some(qr) = session.current_qr() {
+                        if write_text_to_clipboard(&qr.text).is_ok() {
+                            session.qr_copied = true;
+                        }
+                    }
+                }
+                self.mark_dirty();
+            }
+            ToolbarAction::QrOpenUrl => {
+                let safe_url = self.session().and_then(|s| {
+                    s.current_qr()
+                        .filter(|qr| qr.is_url && rustpin_ocr::is_safe_http_url(&qr.text))
+                        .map(|qr| qr.text.clone())
+                });
+                if let Some(url) = safe_url {
+                    self.open_url_request = Some(url);
+                    self.finish(CaptureOutcome::Cancelled);
+                    return;
+                }
+                self.mark_dirty();
+            }
+            other => {
+                let outcome = self.session_mut().and_then(|s| s.trigger_toolbar(other));
+                if let Some(outcome) = outcome {
+                    self.finish(outcome);
+                } else {
+                    self.mark_dirty();
+                }
+            }
+        }
+    }
+
+    pub(super) fn take_result(
+        &mut self,
+    ) -> Option<(CapturedFrame, Option<CaptureOutcome>, AnnotationPrefs, u32)> {
+        self.snap_cancel.store(true, Ordering::Relaxed);
+        let mut core = self.core.take()?;
+        let outcome = self.outcome.take();
+        let prefs = core.session.export_annotation_prefs();
+        let corner_radius = core.session.capture_corner_radius * 2;
+        let mut snapshot = core.pin_viewport.take().map_or_else(
+            || {
+                std::mem::replace(
+                    &mut core.session.snapshot,
+                    CapturedFrame {
+                        bounds: PhysicalRect::default(),
+                        bgra: Vec::new(),
+                    },
+                )
+            },
+            |view| view.frame,
+        );
+        if !matches!(outcome, None | Some(CaptureOutcome::Cancelled)) {
+            core.session.canvas.composite_onto_frame(&mut snapshot);
+        }
+        // 将多显示器压暗缓存等大块内存移至后台线程释放，避免按 Esc 退出时主线程被堆释放阻塞。
+        if !core.monitors.is_empty() {
+            let monitors = std::mem::take(&mut core.monitors);
+            let _ = std::thread::Builder::new()
+                .name("rustpin-drop-overlay".into())
+                .spawn(move || drop(monitors));
+        }
+        Some((snapshot, outcome, prefs, corner_radius))
+    }
+}

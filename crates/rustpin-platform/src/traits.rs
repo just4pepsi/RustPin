@@ -78,11 +78,15 @@ pub trait TrayHandle: Sized {
     fn show_context_menu(owner: WindowHandle, state: &TrayMenuState<'_>);
 }
 
-/// 剪贴板读写服务 Trait。
+/// 剪贴板读写与变更监听服务 Trait。
 pub trait ClipboardService {
     fn write_image(&self, frame: &CapturedFrame) -> Result<(), PlatformError>;
     fn write_text(&self, text: &str) -> Result<(), PlatformError>;
     fn read_content(&self) -> Result<Option<ClipboardContent>, PlatformError>;
+    /// 注册系统剪贴板变更监听（绑定至平台消息桥接窗口；未实现的平台默认返回 `Unsupported`）。
+    fn start_clipboard_listener(&self, owner: WindowHandle) -> Result<(), PlatformError>;
+    /// 注销系统剪贴板变更监听。
+    fn stop_clipboard_listener(&self, owner: WindowHandle);
 }
 
 /// 原生文件/目录对话框服务 Trait。
@@ -141,6 +145,8 @@ pub trait WindowService {
 pub trait SystemService {
     fn trim_working_set(&self);
     fn local_datetime_stamp(&self) -> String;
+    /// 返回本地时区相对 UTC 的秒数偏移（例如东八区为 `+28800`）。
+    fn local_time_offset_secs(&self) -> i64;
     fn default_app_data_dir(&self) -> PathBuf;
     fn default_pictures_dir(&self) -> Option<PathBuf>;
     fn system_prefers_dark(&self) -> bool;

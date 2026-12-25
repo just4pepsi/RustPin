@@ -264,6 +264,23 @@ pub fn spawn_pin_window(frame: CapturedFrame) -> Result<(), PlatformError> {
     Ok(())
 }
 
+/// 将任意纯文本渲染为贴图卡片并悬浮置顶到当前鼠标位置（供历史记录剪贴板文本使用）。
+pub(crate) fn spawn_text_pin(text: &str) -> Result<(), PlatformError> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Ok(());
+    }
+    let mut frame = if let Some(color) = parse_hex_color(trimmed) {
+        render_color_card(color)
+    } else {
+        render_text_card(trimmed)
+    };
+    let (cx, cy) = cursor_position();
+    frame.bounds.x = cx - (frame.width() as i32) / 2;
+    frame.bounds.y = cy - (frame.height() as i32) / 2;
+    spawn_pin_window(frame)
+}
+
 /// 将剪贴板中的图片、纯文本或 HEX 颜色值一键贴图到当前鼠标位置。
 pub fn pin_from_clipboard() -> Result<bool, PlatformError> {
     let content = match read_clipboard_content() {

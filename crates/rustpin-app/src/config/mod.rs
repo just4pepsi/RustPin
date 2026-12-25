@@ -1,0 +1,616 @@
+//! 应用配置持久化模块。
+//!
+//! 职责划分：
+//! - mod.rs：[AnnotationPrefs]、[AppConfig] 结构定义、默认值、读写入口与外部配置转换；
+//! - `toml_io`：零依赖手写 TOML 序列化与反序列化；
+//! - migrate：配置与数据根目录切换及迁移逻辑；
+//! - keys：字符串转义、主题色校验与枚举 key 互转。
+
+mod keys;
+mod migrate;
+mod toml_io;
+
+#[allow(unused_imports)]
+pub use keys::{normalize_theme_color, parse_theme_color};
+pub use migrate::DataDirSwitchOutcome;
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock, RwLock};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use rustpin_core::{PhysicalRect, Rgba};
+use rustpin_ocr::{
+    AiApiProtocol, AiVisionOcrConfig, LocalOcrConfig, OcrConfig, OcrProviderKind, PpOcrConfig,
+    TranslationConfig, TranslationProviderKind, WindowsOcrConfig,
+};
+use rustpin_platform::{
+    atomic_write_file, default_app_data_dir, local_datetime_stamp, parse_hotkey, set_auto_start,
+    DEFAULT_CAPTURE_HOTKEY, MAX_EXTRA_CAPTURE_HOTKEYS,
+};
+
+use crate::canvas::{
+    ArrowStyle, LineStyle, MosaicEffect, ShapeKind, StepFormat, StrokeMode, COLOR_PALETTE,
+};
+
+use self::migrate::resolve_initial_data_dir;
+
+pub(super) const DATA_DIR_POINTER_FILE: &str = ".data_dir";
+
+pub(super) static ACTIVE_DATA_DIR: OnceLock<RwLock<PathBuf>> = OnceLock::new();
+/// 标注工具样式持久化偏好（粗细、颜色、线型、箭头、圆角、字号、序号、马赛克、水印与子工具记忆）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AnnotationPrefs {
+    pub palette: [Rgba; 6],
+    pub color: Rgba,
+    pub thickness: u32,
+    pub shape_kind: ShapeKind,
+    pub shape_filled: bool,
+    pub shape_corner_radius: u32,
+    pub line_style: LineStyle,
+    pub arrow_style: ArrowStyle,
+    pub text_size: u32,
+    pub text_bold: bool,
+    pub text_italic: bool,
+    pub text_outline: bool,
+    pub step_format: StepFormat,
+    pub step_size: u32,
+    pub mosaic_mode: StrokeMode,
+    pub mosaic_effect: MosaicEffect,
+    pub mosaic_strength: u32,
+    pub mosaic_brush_size: u32,
+    pub eraser_mode: StrokeMode,
+    pub eraser_size: u32,
+    pub watermark_text: String,
+    pub watermark_color: Rgba,
+    pub watermark_size: u32,
+    pub watermark_opacity: u8,
+    pub watermark_angle: i32,
+    pub watermark_spacing: u32,
+    pub arrow_group_polyline: bool,
+    pub text_group_watermark: bool,
+}
+
+impl Default for AnnotationPrefs {
+    fn default() -> Self {
+        Self {
+            palette: COLOR_PALETTE,
+            color: Rgba::new(0xD9, 0x4B, 0x38, 0xFF),
+            thickness: 6,
+            shape_kind: ShapeKind::Rect,
+            shape_filled: false,
+            shape_corner_radius: 0,
+            line_style: LineStyle::Solid,
+            arrow_style: ArrowStyle::OpenSingle,
+            text_size: 50,
+            text_bold: true,
+            text_italic: false,
+            text_outline: true,
+            step_format: StepFormat::Arabic,
+            step_size: 36,
+            mosaic_mode: StrokeMode::Rect,
+            mosaic_effect: MosaicEffect::Pixelate,
+            mosaic_strength: 14,
+            mosaic_brush_size: 24,
+            eraser_mode: StrokeMode::Brush,
+            eraser_size: 16,
+            watermark_text: "仅供内部使用".into(),
+            watermark_color: Rgba::new(0x88, 0x90, 0x9E, 0xFF),
+            watermark_size: 24,
+            watermark_opacity: 28,
+            watermark_angle: -30,
+            watermark_spacing: 90,
+            arrow_group_polyline: false,
+            text_group_watermark: false,
+        }
+    }
+}
+
+/// 应用全局持久化配置（零外部序列化依赖，以标准 TOML 键值落盘至 `%APPDATA%\RustPin\config.toml`）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppConfig {
+    pub auto_save: bool,
+    pub save_dir: String,
+    pub file_prefix: String,
+    pub save_name_format: String,
+    pub pin_card_style: String,
+    pub pin_double_click: String,
+    pub pin_default_topmost: bool,
+    pub ocr_engine: String,
+    pub ocr_fallback_windows: bool,
+    pub local_ocr_bridge: String,
+    pub local_ocr_exe: String,
+    pub local_ocr_dir: String,
+    pub pp_ocr_worker: String,
+    pub pp_ocr_models: String,
+    pub pp_ocr_model_size: String,
+    pub ai_ocr_protocol: String,
+    pub ai_ocr_endpoint: String,
+    pub ai_ocr_model: String,
+    pub ai_ocr_api_key: String,
+    /// 独立翻译引擎：`ai` / `deepl` / `baidu` / `custom`。
+    pub translation_provider: String,
+    /// 翻译目标语言：`auto` / `zh-CN` / `en` / `ja` / `ko`。
+    pub translation_target_lang: String,
+    /// 旧版翻译接口地址（仅用于迁移旧配置）。
+    pub translation_endpoint: String,
+    /// 旧版翻译 API Key（仅用于迁移旧配置）。
+    pub translation_api_key: String,
+    /// 百度翻译 App ID。
+    pub translation_app_id: String,
+    /// AI 翻译模型名称。
+    pub translation_model: String,
+    /// AI 翻译接口地址。
+    pub translation_ai_endpoint: String,
+    /// AI 翻译模型名称。
+    pub translation_ai_model: String,
+    /// AI 翻译 API Key。
+    pub translation_ai_api_key: String,
+    /// DeepL 自定义接口地址。
+    pub translation_deepl_endpoint: String,
+    /// DeepL API Key。
+    pub translation_deepl_api_key: String,
+    /// 百度翻译 App ID。
+    pub translation_baidu_app_id: String,
+    /// 百度翻译密钥。
+    pub translation_baidu_secret_key: String,
+    /// 腾讯机器翻译 Secret ID。
+    pub translation_tencent_secret_id: String,
+    /// 腾讯机器翻译 Secret Key。
+    pub translation_tencent_secret_key: String,
+    /// 腾讯机器翻译地域。
+    pub translation_tencent_region: String,
+    /// 有道翻译应用 ID。
+    pub translation_youdao_app_id: String,
+    /// 有道翻译应用密钥。
+    pub translation_youdao_secret_key: String,
+    /// 火山翻译 Access Key。
+    pub translation_volcano_access_key: String,
+    /// 火山翻译 Secret Key。
+    pub translation_volcano_secret_key: String,
+    /// 微软翻译 API Key。
+    pub translation_microsoft_key: String,
+    /// 微软翻译资源地域。
+    pub translation_microsoft_region: String,
+    pub auto_start: bool,
+    /// 是否在启动进入系统托盘后显示提示通知。
+    pub notify_on_startup: bool,
+    /// 界面主题模式：`light` / `dark` / `system`。
+    pub theme_mode: String,
+    /// 设置中心主按钮色，支持 #RRGGBB 或 #RRGGBBAA。
+    pub theme_button_color: String,
+    /// 主按钮悬停色。
+    pub theme_button_hover_color: String,
+    /// 卡片、弹层和下拉菜单边框色。
+    pub theme_border_color: String,
+    /// 输入框、次级按钮和复选框边界色。
+    pub theme_control_border_color: String,
+    /// 检查更新源：`cnb` / `github`。
+    pub update_source: String,
+    /// 启动时自动检查新版本并展示托盘/红点/桌面提醒（关闭后仍可手动检查更新）。
+    pub auto_check_update: bool,
+    /// 用户选择暂不提醒的版本标签（例如 `v0.4.0`）。
+    pub ignored_update_version: String,
+    /// 自动检查频率：`daily` / `weekly` / `manual`。
+    pub update_check_interval: String,
+    /// 最近一次成功检查的 Unix 时间戳（秒）。
+    pub last_check_time: u64,
+    /// 跳过提醒的版本标签。
+    pub skipped_version: String,
+    /// 更新源条件请求缓存标识。
+    pub update_etag: String,
+    /// 下次自动重试时间及连续失败次数。
+    pub update_retry_at: u64,
+    pub update_failures: u8,
+    pub show_shortcut_guide: bool,
+    pub default_window_snap: bool,
+    pub hotkey_capture: String,
+    pub hotkey_capture_extra: Vec<String>,
+    pub hotkey_quick_copy: String,
+    /// 延迟截图的全局快捷键，留空表示未绑定。
+    pub hotkey_delayed_capture: String,
+    pub hotkey_pin: String,
+    pub hotkey_toggle_pins: String,
+    pub recent_colors: Vec<String>,
+    pub last_selection: Option<PhysicalRect>,
+    pub annotation: AnnotationPrefs,
+    /// 上次录屏选择的容器格式：`mp4` / `gif`。
+    pub record_format: String,
+    /// 上次录屏选择的帧率（15 / 24 / 30 / 60）。
+    pub record_fps: u32,
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        Self {
+            auto_save: false,
+            save_dir: default_save_dir().to_string_lossy().into_owned(),
+            file_prefix: "RustPin".into(),
+            save_name_format: "datetime".into(),
+            pin_card_style: "elevated".into(),
+            pin_double_click: "close".into(),
+            pin_default_topmost: true,
+            record_format: "mp4".into(),
+            record_fps: 30,
+            ocr_engine: "local".into(),
+            ocr_fallback_windows: true,
+            local_ocr_bridge: String::new(),
+            local_ocr_exe: String::new(),
+            local_ocr_dir: String::new(),
+            pp_ocr_worker: String::new(),
+            pp_ocr_models: Self::default_app_data_dir()
+                .join("models")
+                .join("ppocr")
+                .join("v6")
+                .join("tiny")
+                .to_string_lossy()
+                .into_owned(),
+            pp_ocr_model_size: "tiny".into(),
+            ai_ocr_protocol: "openai".into(),
+            ai_ocr_endpoint: String::new(),
+            ai_ocr_model: String::new(),
+            ai_ocr_api_key: String::new(),
+            translation_provider: "ai".into(),
+            translation_target_lang: "auto".into(),
+            translation_endpoint: String::new(),
+            translation_api_key: String::new(),
+            translation_app_id: String::new(),
+            translation_model: String::new(),
+            translation_ai_endpoint: String::new(),
+            translation_ai_model: String::new(),
+            translation_ai_api_key: String::new(),
+            translation_deepl_endpoint: String::new(),
+            translation_deepl_api_key: String::new(),
+            translation_baidu_app_id: String::new(),
+            translation_baidu_secret_key: String::new(),
+            translation_tencent_secret_id: String::new(),
+            translation_tencent_secret_key: String::new(),
+            translation_tencent_region: "ap-guangzhou".into(),
+            translation_youdao_app_id: String::new(),
+            translation_youdao_secret_key: String::new(),
+            translation_volcano_access_key: String::new(),
+            translation_volcano_secret_key: String::new(),
+            translation_microsoft_key: String::new(),
+            translation_microsoft_region: String::new(),
+            auto_start: false,
+            notify_on_startup: true,
+            theme_mode: "system".into(),
+            theme_button_color: "#2589FF".into(),
+            theme_button_hover_color: "#1976EB".into(),
+            theme_border_color: "#E2E6ED".into(),
+            theme_control_border_color: "#D8DEE8".into(),
+            update_source: "cnb".into(),
+            auto_check_update: true,
+            ignored_update_version: String::new(),
+            update_check_interval: "daily".into(),
+            last_check_time: 0,
+            skipped_version: String::new(),
+            update_etag: String::new(),
+            update_retry_at: 0,
+            update_failures: 0,
+            show_shortcut_guide: true,
+            default_window_snap: false,
+            hotkey_capture: String::new(),
+            hotkey_capture_extra: Vec::new(),
+            hotkey_quick_copy: String::new(),
+            hotkey_delayed_capture: String::new(),
+            hotkey_pin: String::new(),
+            hotkey_toggle_pins: String::new(),
+            recent_colors: Vec::new(),
+            last_selection: None,
+            annotation: AnnotationPrefs::default(),
+        }
+    }
+}
+
+impl AppConfig {
+    /// 获取默认配置与数据根目录（由当前平台实现决定）。
+    pub fn default_app_data_dir() -> PathBuf {
+        default_app_data_dir()
+    }
+
+    /// 获取当前生效的配置与数据根目录（默认 `%APPDATA%\RustPin`，可通过设置迁移至自定义路径）。
+    pub fn app_data_dir() -> PathBuf {
+        let lock = ACTIVE_DATA_DIR.get_or_init(|| RwLock::new(resolve_initial_data_dir()));
+        lock.read()
+            .map(|p| p.clone())
+            .unwrap_or_else(|_| Self::default_app_data_dir())
+    }
+
+    pub fn config_path() -> PathBuf {
+        Self::app_data_dir().join("config.toml")
+    }
+
+    /// 截图自动保存与录屏成品输出目录（统一派生自 `<DataDir>\pictures`，不可单独更改）。
+    pub fn pictures_dir() -> PathBuf {
+        Self::app_data_dir().join("pictures")
+    }
+
+    /// PP-OCR 模型目录（统一派生自 `<DataDir>\models\ppocr\v6\<size>`）。
+    pub fn pp_ocr_models_dir(size: &str) -> PathBuf {
+        let normalized =
+            if size.eq_ignore_ascii_case("small") || size.eq_ignore_ascii_case("middle") {
+                "small"
+            } else {
+                "tiny"
+            };
+        Self::app_data_dir()
+            .join("models")
+            .join("ppocr")
+            .join("v6")
+            .join(normalized)
+    }
+
+    pub fn load() -> Self {
+        let path = Self::config_path();
+        Self::load_from(&path)
+    }
+
+    pub fn load_from(path: &Path) -> Self {
+        let Ok(content) = fs::read_to_string(path) else {
+            return Self::default();
+        };
+        Self::from_toml_str(&content)
+    }
+
+    pub fn save(&self) -> std::io::Result<()> {
+        let path = Self::config_path();
+        self.save_to(&path)
+    }
+
+    pub fn save_to(&self, path: &Path) -> std::io::Result<()> {
+        // 所有保存都在主线程合并最新配置；锁和同目录原子替换避免半写入文件。
+        static SAVE_LOCK: Mutex<()> = Mutex::new(());
+        let _guard = SAVE_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        atomic_write_file(path, self.to_toml_string().as_bytes())
+    }
+
+    /// 更新结果只在 UI 线程合并，不让网络线程覆盖其他用户设置。
+    pub fn record_update_check(&mut self, check: &crate::updater::ReleaseCheck, automatic: bool) {
+        if let crate::updater::UpdateCheckResult::Failed(error) = &check.result {
+            if automatic {
+                self.update_failures = self.update_failures.saturating_add(1).min(3);
+                self.update_retry_at = crate::update_schedule::unix_now().saturating_add(
+                    crate::update_schedule::retry_delay(
+                        self.update_failures,
+                        &self.update_check_interval,
+                        self.last_check_time,
+                    ),
+                );
+                tracing::warn!(%error, failures = self.update_failures, "automatic update check failed; retry scheduled");
+            }
+        } else {
+            self.last_check_time = crate::update_schedule::unix_now();
+            self.update_retry_at = 0;
+            self.update_failures = 0;
+            if let Some(etag) = &check.etag {
+                self.update_etag.clone_from(etag);
+            }
+        }
+    }
+
+    /// 记录最近取色值（去重并置顶，最多保留 10 条）。
+    pub fn push_recent_color(&mut self, color: &str) {
+        let trimmed = color.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        self.recent_colors
+            .retain(|c| !c.eq_ignore_ascii_case(trimmed));
+        self.recent_colors.insert(0, trimmed.to_string());
+        self.recent_colors.truncate(10);
+    }
+
+    /// 将应用持久化配置转换为 `rustpin-ocr` 运行时配置。
+    pub fn to_ocr_config(&self) -> OcrConfig {
+        let provider = match self.ocr_engine.as_str() {
+            "windows" => OcrProviderKind::WindowsNative,
+            "pp_ocr" => OcrProviderKind::PpOcr,
+            "ai" => OcrProviderKind::AiVision,
+            _ => OcrProviderKind::LocalOcr,
+        };
+        let opt_path = |s: &str| {
+            let trimmed = s.trim();
+            (!trimmed.is_empty()).then(|| PathBuf::from(trimmed))
+        };
+        OcrConfig {
+            provider,
+            fallback_to_windows: self.ocr_fallback_windows,
+            local: LocalOcrConfig {
+                ocr_exe_path: opt_path(&self.local_ocr_exe),
+                runtime_dir: opt_path(&self.local_ocr_dir),
+                bridge_exe: opt_path(&self.local_ocr_bridge),
+            },
+            windows: WindowsOcrConfig::default(),
+            pp_ocr: PpOcrConfig {
+                model_dir: Some(Self::pp_ocr_models_dir(&self.pp_ocr_model_size)),
+                model_size: self.pp_ocr_model_size.clone(),
+                ..PpOcrConfig::default()
+            },
+            ai_vision: AiVisionOcrConfig {
+                protocol: AiApiProtocol::from_key(&self.ai_ocr_protocol),
+                endpoint: self.ai_ocr_endpoint.trim().to_string(),
+                api_key: self.ai_ocr_api_key.trim().to_string(),
+                model: self.ai_ocr_model.trim().to_string(),
+                ..AiVisionOcrConfig::default()
+            },
+        }
+    }
+
+    /// 将应用持久化配置转换为独立的 `rustpin-ocr` 翻译运行时配置。
+    pub fn to_translation_config(&self) -> TranslationConfig {
+        let (endpoint, api_key, app_id, model, secret_key, region) =
+            match self.translation_provider.as_str() {
+                "deepl" => (
+                    self.translation_deepl_endpoint.as_str(),
+                    self.translation_deepl_api_key.as_str(),
+                    "",
+                    "",
+                    "",
+                    "",
+                ),
+                "baidu" => (
+                    "",
+                    self.translation_baidu_secret_key.as_str(),
+                    self.translation_baidu_app_id.as_str(),
+                    "",
+                    "",
+                    "",
+                ),
+                "tencent" => (
+                    "",
+                    "",
+                    self.translation_tencent_secret_id.as_str(),
+                    "",
+                    self.translation_tencent_secret_key.as_str(),
+                    self.translation_tencent_region.as_str(),
+                ),
+                "youdao" => (
+                    "",
+                    self.translation_youdao_secret_key.as_str(),
+                    self.translation_youdao_app_id.as_str(),
+                    "",
+                    "",
+                    "",
+                ),
+                "volcano" => (
+                    "",
+                    "",
+                    self.translation_volcano_access_key.as_str(),
+                    "",
+                    self.translation_volcano_secret_key.as_str(),
+                    "",
+                ),
+                "microsoft" => (
+                    "",
+                    self.translation_microsoft_key.as_str(),
+                    "",
+                    "",
+                    "",
+                    self.translation_microsoft_region.as_str(),
+                ),
+                _ => (
+                    self.translation_ai_endpoint.as_str(),
+                    self.translation_ai_api_key.as_str(),
+                    "",
+                    self.translation_ai_model.as_str(),
+                    "",
+                    "",
+                ),
+            };
+        TranslationConfig {
+            provider: TranslationProviderKind::from_key(&self.translation_provider),
+            target_lang: if self.translation_target_lang.trim().is_empty() {
+                "auto".into()
+            } else {
+                self.translation_target_lang.trim().to_string()
+            },
+            endpoint: endpoint.trim().to_string(),
+            api_key: api_key.trim().to_string(),
+            app_id: app_id.trim().to_string(),
+            model: model.trim().to_string(),
+            secret_key: secret_key.trim().to_string(),
+            region: region.trim().to_string(),
+        }
+    }
+
+    fn migrate_legacy_translation_fields(&mut self) {
+        if self.translation_provider == "custom" {
+            self.translation_provider = "ai".into();
+        }
+        match self.translation_provider.as_str() {
+            "ai" => {
+                if self.translation_ai_endpoint.is_empty() {
+                    self.translation_ai_endpoint
+                        .clone_from(&self.translation_endpoint);
+                }
+                if self.translation_ai_model.is_empty() {
+                    self.translation_ai_model
+                        .clone_from(&self.translation_model);
+                }
+                if self.translation_ai_api_key.is_empty() {
+                    self.translation_ai_api_key
+                        .clone_from(&self.translation_api_key);
+                }
+            }
+            "deepl" => {
+                if self.translation_deepl_endpoint.is_empty() {
+                    self.translation_deepl_endpoint
+                        .clone_from(&self.translation_endpoint);
+                }
+                if self.translation_deepl_api_key.is_empty() {
+                    self.translation_deepl_api_key
+                        .clone_from(&self.translation_api_key);
+                }
+            }
+            "baidu" => {
+                if self.translation_baidu_app_id.is_empty() {
+                    self.translation_baidu_app_id
+                        .clone_from(&self.translation_app_id);
+                }
+                if self.translation_baidu_secret_key.is_empty() {
+                    self.translation_baidu_secret_key
+                        .clone_from(&self.translation_api_key);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// 按当前命名格式生成自动保存截图的文件名（不含目录）。
+    pub fn format_auto_save_filename(&self) -> String {
+        let prefix = if self.file_prefix.trim().is_empty() {
+            "RustPin"
+        } else {
+            self.file_prefix.trim()
+        };
+        if self.save_name_format == "timestamp" {
+            let ts = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            format!("{prefix}_{ts}.png")
+        } else {
+            format!("{prefix}_{}.png", local_datetime_stamp())
+        }
+    }
+}
+
+pub fn normalize_extra_capture_hotkeys(primary: &str, extras: Vec<String>) -> Vec<String> {
+    let primary_effective = if primary.trim().is_empty() {
+        DEFAULT_CAPTURE_HOTKEY
+    } else {
+        primary.trim()
+    };
+    let primary_label = parse_hotkey(primary_effective)
+        .map(|p| p.label)
+        .unwrap_or_else(|| primary_effective.to_string());
+
+    let mut out = Vec::with_capacity(MAX_EXTRA_CAPTURE_HOTKEYS);
+    for raw in extras {
+        let Some(parsed) = parse_hotkey(&raw) else {
+            continue;
+        };
+        if parsed.label.eq_ignore_ascii_case(&primary_label)
+            || out
+                .iter()
+                .any(|e: &String| e.eq_ignore_ascii_case(&parsed.label))
+        {
+            continue;
+        }
+        out.push(parsed.label);
+        if out.len() >= MAX_EXTRA_CAPTURE_HOTKEYS {
+            break;
+        }
+    }
+    out
+}
+
+/// 同步当前平台开机自启设置。
+pub fn apply_auto_start(enabled: bool) -> std::io::Result<()> {
+    set_auto_start(enabled)
+}
+
+fn default_save_dir() -> PathBuf {
+    AppConfig::default_app_data_dir().join("pictures")
+}

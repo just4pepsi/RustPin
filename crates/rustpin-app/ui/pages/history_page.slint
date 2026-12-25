@@ -1,0 +1,916 @@
+import { ScrollView } from "std-widgets.slint";
+import { Palette, TooltipHost } from "../theme.slint";
+import { ActionButton, Tag } from "../components/common.slint";
+
+export struct HistoryItem {
+    id: string,
+    category: int,    // 1截图 2录屏 3贴图 4剪切板
+    payload: int,     // 0图片 1视频 2文本
+    kind: string,
+    time-text: string,
+    meta-text: string,
+    preview-text: string,
+    thumb: image,
+    has-thumb: bool,
+}
+
+// 卡片内紧凑纯图标操作按钮（悬浮通过全局 TooltipHost 显示功能提示，避免被 ScrollView 裁剪）
+component CardIconBtn inherits Rectangle {
+    in property <image> icon-src;
+    in property <string> tooltip-text: "";
+    in property <bool> danger: false;
+    callback clicked();
+
+    width: 24px;
+    height: 24px;
+    border-radius: 6px;
+    background: ta.has-hover
+        ? (root.danger ? Palette.danger.with-alpha(0.14) : Palette.bg-plain-hover)
+        : transparent;
+
+    Image {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: 14px;
+        height: 14px;
+        source: root.icon-src;
+        colorize: ta.has-hover
+            ? (root.danger ? Palette.danger : Palette.text-accent)
+            : Palette.text-muted;
+        image-fit: contain;
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            if TooltipHost.text == root.tooltip-text {
+                TooltipHost.visible = false;
+            }
+            root.clicked();
+        }
+        changed has-hover => {
+            if self.has-hover && root.tooltip-text != "" {
+                TooltipHost.text = root.tooltip-text;
+                TooltipHost.anchor-x = root.absolute-position.x + root.width / 2;
+                TooltipHost.anchor-y = root.absolute-position.y;
+                TooltipHost.visible = true;
+            } else if TooltipHost.text == root.tooltip-text {
+                TooltipHost.visible = false;
+            }
+        }
+    }
+}
+
+// Tab 5: 统一历史记录（下划线大字 Tab + 漏斗筛选浮层 + 卡片内纯图标操作 + 清空二次确认）
+export component HistoryPage inherits Rectangle {
+    in-out property <[HistoryItem]> items: [];
+    in-out property <int> category-index: 0;      // 0全部 1截图 2录屏 3贴图 4剪切板
+    in-out property <int> time-range-index: 0;    // 0全部时间 1今天 2近7天 3近30天
+    in-out property <string> search-text: "";
+    in-out property <int> selected-index: -1;
+    in-out property <int> total-count: 0;
+    in-out property <string> count-text: "共 0 条";
+    in-out property <bool> filter-popover-open: false;
+    in-out property <bool> clear-confirm-open: false;
+
+    callback category-changed(int);
+    callback time-range-changed(int);
+    callback search-changed(string);
+    callback activate-item(int);
+    callback pin-item(int);
+    callback copy-item(int);
+    callback save-item(int);
+    callback play-item(int);
+    callback reveal-item(int);
+    callback delete-item(int);
+    callback refresh-clicked();
+    callback confirm-clear-all();
+
+    property <[string]> category-labels: ["全部", "截图", "录屏", "贴图", "剪切板"];
+    property <[string]> time-labels: ["全部", "今天", "近7天", "近30天"];
+    property <bool> has-active-filter: root.time-range-index != 0 || root.search-text != "";
+
+    background: transparent;
+
+    // ===================================================================
+    // 顶部栏：下划线分类 Tab（14px 清晰大字） + 计数 + 刷新 + 筛选漏斗 + 清空全部
+    // ===================================================================
+    top-bar := Rectangle {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: 42px;
+
+        // 底部贯穿细分割线
+        Rectangle {
+            x: 0px;
+            y: parent.height - 1px;
+            width: parent.width;
+            height: 1px;
+            background: Palette.border;
+        }
+
+        HorizontalLayout {
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: parent.height;
+            spacing: 8px;
+
+            // 左侧下划线风格分类 Tab
+            HorizontalLayout {
+                width: self.preferred-width;
+                height: parent.height;
+                spacing: 4px;
+                alignment: start;
+                horizontal-stretch: 0;
+
+                for label[idx] in root.category-labels: Rectangle {
+                    width: max(46px, tab-lbl.preferred-width + 16px);
+                    height: parent.height;
+                    border-radius: 6px;
+                    background: idx != root.category-index && tab-ta.has-hover
+                        ? Palette.bg-row-subtle
+                        : transparent;
+
+                    tab-lbl := Text {
+                        x: 0px;
+                        y: 0px;
+                        width: parent.width;
+                        height: parent.height - 3px;
+                        text: label;
+                        font-size: 14px;
+                        font-weight: idx == root.category-index ? 700 : 400;
+                        color: idx == root.category-index
+                            ? Palette.text-accent
+                            : (tab-ta.has-hover ? Palette.text-primary : Palette.text-secondary);
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+
+                    // 选中项底部圆角指示条
+                    if idx == root.category-index: Rectangle {
+                        x: (parent.width - 28px) / 2;
+                        y: parent.height - 3px;
+                        width: 28px;
+                        height: 3px;
+                        border-radius: 2px;
+                        background: Palette.accent;
+                    }
+
+                    tab-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            TooltipHost.visible = false;
+                            root.filter-popover-open = false;
+                            if root.category-index != idx {
+                                root.category-index = idx;
+                                root.category-changed(idx);
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 弹性占位：确保右侧工具栏始终贴右且不会被挤出可视区
+            Rectangle {
+                horizontal-stretch: 1;
+            }
+
+            // 右侧工具按钮组（显式 width: self.preferred-width，避免 Slint 默认拉满导致右移溢出）
+            right-tools := HorizontalLayout {
+                width: self.preferred-width;
+                height: parent.height - 4px;
+                spacing: 8px;
+                alignment: end;
+                horizontal-stretch: 0;
+
+                // 已选时间筛选快捷徽章（窄窗口自动收起，仅保留漏斗按钮高亮态）
+                if root.time-range-index > 0 && root.width >= 560px: Rectangle {
+                    y: (parent.height - self.height) / 2;
+                    height: 24px;
+                    width: chip-layout.preferred-width + 14px;
+                    border-radius: 12px;
+                    background: Palette.bg-nav-active;
+                    border-width: 1px;
+                    border-color: Palette.accent.with-alpha(0.4);
+
+                    chip-layout := HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 6px;
+                        spacing: 4px;
+                        alignment: center;
+
+                        Text {
+                            text: root.time-labels[root.time-range-index];
+                            font-size: 12px;
+                            font-weight: 700;
+                            color: Palette.text-accent;
+                            vertical-alignment: center;
+                        }
+
+                        Rectangle {
+                            y: (parent.height - self.height) / 2;
+                            width: 14px;
+                            height: 14px;
+                            border-radius: 7px;
+                            background: chip-x-ta.has-hover ? Palette.accent.with-alpha(0.2) : transparent;
+
+                            Image {
+                                x: 2px;
+                                y: 2px;
+                                width: 10px;
+                                height: 10px;
+                                source: @image-url("@/assets/icons/x.svg");
+                                colorize: Palette.text-accent;
+                                image-fit: contain;
+                            }
+
+                            chip-x-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    root.time-range-index = 0;
+                                    root.time-range-changed(0);
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Tag {
+                    y: (parent.height - self.height) / 2;
+                    text: root.count-text;
+                    bg: Palette.bg-tag;
+                    fg: Palette.text-muted;
+                    font-px: 12px;
+                }
+
+                // 刷新图标按钮
+                refresh-btn := Rectangle {
+                    y: (parent.height - self.height) / 2;
+                    width: 32px;
+                    height: 32px;
+                    border-radius: 8px;
+                    border-width: 1px;
+                    border-color: refresh-ta.has-hover
+                        ? Palette.accent.with-alpha(0.55)
+                        : Palette.border-control;
+                    background: refresh-ta.has-hover ? Palette.bg-btn-hover : Palette.bg-btn;
+
+                    Image {
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        width: 15px;
+                        height: 15px;
+                        source: @image-url("@/assets/icons/refresh-cw.svg");
+                        colorize: refresh-ta.has-hover ? Palette.text-accent : Palette.text-secondary;
+                        image-fit: contain;
+                    }
+
+                    refresh-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.filter-popover-open = false;
+                            root.refresh-clicked();
+                        }
+                        changed has-hover => {
+                            if self.has-hover {
+                                TooltipHost.text = "刷新历史列表";
+                                TooltipHost.anchor-x = refresh-btn.absolute-position.x + refresh-btn.width / 2;
+                                TooltipHost.anchor-y = refresh-btn.absolute-position.y;
+                                TooltipHost.visible = true;
+                            } else if TooltipHost.text == "刷新历史列表" {
+                                TooltipHost.visible = false;
+                            }
+                        }
+                    }
+                }
+
+                // 漏斗筛选按钮（激活态高亮图标 + 弹出带箭头筛选浮层）
+                filter-btn := Rectangle {
+                    y: (parent.height - self.height) / 2;
+                    width: 32px;
+                    height: 32px;
+                    border-radius: 8px;
+                    border-width: 1px;
+                    border-color: root.filter-popover-open || root.has-active-filter
+                        ? Palette.accent.with-alpha(0.7)
+                        : (filter-ta.has-hover ? Palette.accent.with-alpha(0.55) : Palette.border-control);
+                    background: root.filter-popover-open || root.has-active-filter
+                        ? Palette.bg-nav-active
+                        : (filter-ta.has-hover ? Palette.bg-btn-hover : Palette.bg-btn);
+
+                    Image {
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        width: 15px;
+                        height: 15px;
+                        source: @image-url("@/assets/icons/filter.svg");
+                        colorize: root.filter-popover-open || root.has-active-filter || filter-ta.has-hover
+                            ? Palette.accent
+                            : Palette.text-secondary;
+                        image-fit: contain;
+                    }
+
+                    filter-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            TooltipHost.visible = false;
+                            root.filter-popover-open = !root.filter-popover-open;
+                        }
+                        changed has-hover => {
+                            if self.has-hover && !root.filter-popover-open {
+                                TooltipHost.text = "时间筛选与搜索";
+                                TooltipHost.anchor-x = filter-btn.absolute-position.x + filter-btn.width / 2;
+                                TooltipHost.anchor-y = filter-btn.absolute-position.y;
+                                TooltipHost.visible = true;
+                            } else if TooltipHost.text == "时间筛选与搜索" {
+                                TooltipHost.visible = false;
+                            }
+                        }
+                    }
+                }
+
+                ActionButton {
+                    y: (parent.height - self.height) / 2;
+                    text: "清空";
+                    has-icon: true;
+                    icon-src: @image-url("@/assets/icons/eraser.svg");
+                    danger: true;
+                    enabled-btn: root.total-count > 0;
+                    min-w: 72px;
+                    btn-h: 32px;
+                    clicked => {
+                        TooltipHost.visible = false;
+                        root.filter-popover-open = false;
+                        root.clear-confirm-open = true;
+                    }
+                }
+            }
+        }
+    }
+
+    // ===================================================================
+    // 中部滚动记录卡片区（操作按钮已收入每张卡片，无需底部操作条）
+    // ===================================================================
+    Rectangle {
+        x: 0px;
+        y: 54px;
+        width: parent.width;
+        height: max(120px, parent.height - 54px);
+        background: Palette.bg-row-subtle;
+        border-radius: 12px;
+        border-width: 1px;
+        border-color: Palette.border;
+
+        if root.items.length == 0: VerticalLayout {
+            alignment: center;
+            spacing: 8px;
+
+            Text {
+                text: root.total-count == 0
+                    ? "暂无历史记录"
+                    : (root.has-active-filter ? "当前筛选条件下暂无记录" : "当前分类暂无记录");
+                font-size: 14px;
+                font-weight: 700;
+                color: Palette.text-secondary;
+                horizontal-alignment: center;
+            }
+
+            if root.total-count == 0 || root.has-active-filter: Text {
+                text: root.total-count == 0
+                    ? "截图、录屏、贴图以及系统剪切板内容会自动归档到这里（不限制条数）"
+                    : "试试点击右上角漏斗图标调整时间或关键词筛选";
+                font-size: 12px;
+                color: Palette.text-muted;
+                horizontal-alignment: center;
+            }
+        }
+
+        if root.items.length > 0: ScrollView {
+            x: 10px;
+            y: 10px;
+            width: parent.width - 20px;
+            height: parent.height - 20px;
+            content-width: self.width - 14px;
+
+            // 响应式列数：默认窗口 3 列，宽屏 4 列，全屏 5 列；卡片高度随宽度等比自适应缩放
+            property <int> cols: self.content-width >= 1120px ? 5
+                : self.content-width >= 880px ? 4
+                : self.content-width >= 560px ? 3
+                : 2;
+            property <length> card-gap: 12px;
+            property <length> card-w: (self.content-width - (cols - 1) * card-gap) / cols;
+            property <length> card-h: clamp(round((card-w * 0.56) / 1px) * 1px + 66px, 174px, 248px);
+            content-height: ceil(root.items.length / cols) * (card-h + card-gap);
+
+            for item[idx] in root.items: Rectangle {
+                x: mod(idx, parent.cols) * (parent.card-w + parent.card-gap);
+                y: floor(idx / parent.cols) * (parent.card-h + parent.card-gap);
+                width: parent.card-w;
+                height: parent.card-h;
+                border-radius: 11px;
+                background: idx == root.selected-index
+                    ? Palette.bg-nav-active
+                    : Palette.bg-card;
+                border-width: idx == root.selected-index ? 1.5px : 1px;
+                border-color: idx == root.selected-index
+                    ? Palette.accent
+                    : (ta.has-hover ? Palette.border-control : Palette.border);
+
+                ta := TouchArea {
+                    width: parent.width;
+                    height: parent.height;
+                    mouse-cursor: pointer;
+                    clicked => {
+                        root.selected-index = idx;
+                    }
+                    double-clicked => {
+                        root.selected-index = idx;
+                        root.activate-item(idx);
+                    }
+                }
+
+                // 预览区（图片 / 视频缩略图 / 剪切板文本卡片）
+                Rectangle {
+                    x: 8px;
+                    y: 8px;
+                    width: parent.width - 16px;
+                    height: parent.height - 66px;
+                    border-radius: 7px;
+                    background: Palette.bg-row-subtle;
+                    border-width: 1px;
+                    border-color: Palette.border;
+                    clip: true;
+
+                    if item.payload != 2 && item.has-thumb: Image {
+                        x: 2px;
+                        y: 2px;
+                        width: parent.width - 4px;
+                        height: parent.height - 4px;
+                        source: item.thumb;
+                        image-fit: contain;
+                    }
+
+                    if item.payload == 1: Rectangle {
+                        x: (parent.width - 34px) / 2;
+                        y: (parent.height - 34px) / 2;
+                        width: 34px;
+                        height: 34px;
+                        border-radius: 17px;
+                        background: #00000088;
+
+                        Path {
+                            x: 12px;
+                            y: 10px;
+                            width: 11px;
+                            height: 14px;
+                            commands: "M 0 0 L 11 7 L 0 14 Z";
+                            fill: #ffffff;
+                        }
+                    }
+
+                    if item.payload == 0 && !item.has-thumb: Text {
+                        text: "无法加载预览";
+                        font-size: 12px;
+                        color: Palette.text-muted;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+
+                    if item.payload == 2: Text {
+                        x: 10px;
+                        y: 8px;
+                        width: parent.width - 20px;
+                        height: parent.height - 16px;
+                        text: item.preview-text;
+                        font-size: 12px;
+                        color: item.kind == "链接" ? Palette.text-accent : Palette.text-primary;
+                        wrap: word-wrap;
+                        overflow: elide;
+                        vertical-alignment: top;
+                    }
+                }
+
+                // 卡片底部信息行（分类标签 + 时间）
+                HorizontalLayout {
+                    x: 8px;
+                    y: parent.height - 52px;
+                    width: parent.width - 16px;
+                    height: 20px;
+                    spacing: 6px;
+
+                    Tag {
+                        y: (parent.height - self.height) / 2;
+                        text: item.kind;
+                        height: 18px;
+                        bg: idx == root.selected-index ? Palette.accent.with-alpha(0.16) : Palette.bg-tag;
+                        fg: idx == root.selected-index ? Palette.text-accent : Palette.text-secondary;
+                        font-px: 10px;
+                        pad-x: 6px;
+                    }
+
+                    Rectangle {
+                        horizontal-stretch: 1;
+                    }
+
+                    Text {
+                        text: item.time-text;
+                        font-size: 11px;
+                        color: Palette.text-muted;
+                        vertical-alignment: center;
+                    }
+                }
+
+                // 卡片底部操作行（左侧尺寸/字数/时长 + 右侧纯图标按钮）
+                HorizontalLayout {
+                    x: 8px;
+                    y: parent.height - 29px;
+                    width: parent.width - 16px;
+                    height: 24px;
+                    spacing: 2px;
+
+                    Text {
+                        text: item.meta-text;
+                        font-size: 11px;
+                        color: Palette.text-muted;
+                        overflow: elide;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                    }
+
+                    // 图片操作：重新贴图 / 复制 / 另存为 / 删除
+                    if item.payload == 0: CardIconBtn {
+                        icon-src: @image-url("@/assets/icons/pin.svg");
+                        tooltip-text: "重新贴图";
+                        clicked => { root.selected-index = idx; root.pin-item(idx); }
+                    }
+                    if item.payload == 0: CardIconBtn {
+                        icon-src: @image-url("@/assets/icons/copy.svg");
+                        tooltip-text: "复制图片";
+                        clicked => { root.selected-index = idx; root.copy-item(idx); }
+                    }
+                    if item.payload == 0: CardIconBtn {
+                        icon-src: @image-url("@/assets/icons/download.svg");
+                        tooltip-text: "另存为";
+                        clicked => { root.selected-index = idx; root.save-item(idx); }
+                    }
+
+                    // 录屏操作：播放 / 打开文件夹 / 复制文件 / 删除
+                    if item.payload == 1: CardIconBtn {
+                        icon-src: @image-url("@/assets/icons/square-play.svg");
+                        tooltip-text: "播放视频";
+                        clicked => { root.selected-index = idx; root.play-item(idx); }
+                    }
+                    if item.payload == 1: CardIconBtn {
+                        icon-src: @image-url("@/assets/icons/folder.svg");
+                        tooltip-text: "打开文件夹";
+                        clicked => { root.selected-index = idx; root.reveal-item(idx); }
+                    }
+                    if item.payload == 1: CardIconBtn {
+                        icon-src: @image-url("@/assets/icons/copy.svg");
+                        tooltip-text: "复制文件";
+                        clicked => { root.selected-index = idx; root.copy-item(idx); }
+                    }
+
+                    // 剪切板文本操作：复制 / 贴图 / 删除
+                    if item.payload == 2: CardIconBtn {
+                        icon-src: @image-url("@/assets/icons/copy.svg");
+                        tooltip-text: "复制文本";
+                        clicked => { root.selected-index = idx; root.copy-item(idx); }
+                    }
+                    if item.payload == 2: CardIconBtn {
+                        icon-src: @image-url("@/assets/icons/pin.svg");
+                        tooltip-text: "贴图显示";
+                        clicked => { root.selected-index = idx; root.pin-item(idx); }
+                    }
+
+                    // 通用删除按钮
+                    CardIconBtn {
+                        icon-src: @image-url("@/assets/icons/trash-2.svg");
+                        tooltip-text: "删除记录";
+                        danger: true;
+                        clicked => { root.selected-index = idx; root.delete-item(idx); }
+                    }
+                }
+            }
+        }
+    }
+
+    // ===================================================================
+    // 漏斗筛选弹层（带指向漏斗按钮的顶部小三角 + 快捷时间 + 搜索框）
+    // ===================================================================
+    if root.filter-popover-open: Rectangle {
+        x: -24px;
+        y: -72px;
+        width: parent.width + 48px;
+        height: parent.height + 90px;
+        background: transparent;
+        z: 80;
+
+        TouchArea {
+            width: parent.width;
+            height: parent.height;
+            clicked => { root.filter-popover-open = false; }
+        }
+
+        // 浮层主体（基于漏斗按钮实时坐标对齐，箭头精确指向按钮中心）
+        popover-card := Rectangle {
+            property <length> btn-center-x: (filter-btn.absolute-position.x - root.absolute-position.x) + filter-btn.width / 2 + 24px;
+            property <length> pop-w: min(304px, parent.width - 48px);
+            x: max(24px, min(parent.width - 24px - pop-w, btn-center-x - pop-w + 48px));
+            y: 72px + 48px;
+            width: pop-w;
+            height: 152px;
+            border-radius: 12px;
+            background: Palette.bg-card;
+            border-width: 1px;
+            border-color: Palette.border-control;
+
+            // 阻止弹层内部点击关闭浮层
+            TouchArea {
+                width: parent.width;
+                height: parent.height;
+            }
+
+            // 顶部小三角指示箭头（边框层 + 填充层）
+            Path {
+                x: clamp(popover-card.btn-center-x - popover-card.x - 8px, 18px, popover-card.width - 34px);
+                y: -8px;
+                width: 16px;
+                height: 8px;
+                commands: "M 0 8 L 8 0 L 16 8 Z";
+                fill: Palette.border-control;
+            }
+            Path {
+                x: clamp(popover-card.btn-center-x - popover-card.x - 7px, 19px, popover-card.width - 33px);
+                y: -6.5px;
+                width: 14px;
+                height: 7.5px;
+                commands: "M 0 7.5 L 7 0 L 14 7.5 Z";
+                fill: Palette.bg-card;
+            }
+
+            VerticalLayout {
+                padding-left: 14px;
+                padding-right: 14px;
+                padding-top: 12px;
+                padding-bottom: 12px;
+                spacing: 12px;
+
+                // 快捷时间范围横向选项（全部 / 今天 / 近7天 / 近30天）
+                HorizontalLayout {
+                    spacing: 4px;
+                    alignment: space-between;
+
+                    for tlabel[tidx] in root.time-labels: Rectangle {
+                        height: 30px;
+                        width: max(56px, t-lbl.preferred-width + 18px);
+                        border-radius: 7px;
+                        background: tidx == root.time-range-index
+                            ? Palette.accent
+                            : (t-ta.has-hover ? Palette.bg-row-subtle : transparent);
+
+                        t-lbl := Text {
+                            text: tlabel;
+                            font-size: 13px;
+                            font-weight: tidx == root.time-range-index ? 700 : 400;
+                            color: tidx == root.time-range-index
+                                ? #ffffff
+                                : (t-ta.has-hover ? Palette.text-primary : Palette.text-secondary);
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+
+                        t-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                if root.time-range-index != tidx {
+                                    root.time-range-index = tidx;
+                                    root.time-range-changed(tidx);
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 分割线
+                Rectangle {
+                    height: 1px;
+                    background: Palette.border;
+                }
+
+                // 搜索框
+                Rectangle {
+                    height: 34px;
+                    border-radius: 8px;
+                    background: Palette.bg-row-subtle;
+                    border-width: 1px;
+                    border-color: search-ti.has-focus ? Palette.accent : transparent;
+
+                    Image {
+                        x: 10px;
+                        y: (parent.height - self.height) / 2;
+                        width: 14px;
+                        height: 14px;
+                        source: @image-url("@/assets/icons/search.svg");
+                        colorize: Palette.text-muted;
+                        image-fit: contain;
+                    }
+
+                    Rectangle {
+                        x: 30px;
+                        y: 0px;
+                        width: parent.width - (root.search-text != "" ? 58px : 40px);
+                        height: parent.height;
+                        clip: true;
+
+                        if root.search-text == "": Text {
+                            x: 0px;
+                            y: 0px;
+                            width: parent.width;
+                            height: parent.height;
+                            text: "搜索内容、类型或时间";
+                            font-size: 13px;
+                            color: Palette.text-muted;
+                            vertical-alignment: center;
+                        }
+
+                        search-ti := TextInput {
+                            x: 0px;
+                            y: 0px;
+                            width: parent.width;
+                            height: parent.height;
+                            text <=> root.search-text;
+                            font-size: 13px;
+                            color: Palette.text-primary;
+                            single-line: true;
+                            vertical-alignment: center;
+                            edited => { root.search-changed(self.text); }
+                        }
+                    }
+
+                    if root.search-text != "": Rectangle {
+                        x: parent.width - 26px;
+                        y: 5px;
+                        width: 22px;
+                        height: 22px;
+                        border-radius: 5px;
+                        background: clr-s-ta.has-hover ? Palette.bg-tag : transparent;
+
+                        Image {
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                            width: 12px;
+                            height: 12px;
+                            source: @image-url("@/assets/icons/x.svg");
+                            colorize: Palette.text-muted;
+                            image-fit: contain;
+                        }
+
+                        clr-s-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.search-text = "";
+                                root.search-changed("");
+                            }
+                        }
+                    }
+                }
+
+                // 底部状态与重置
+                HorizontalLayout {
+                    height: 20px;
+                    alignment: space-between;
+
+                    Text {
+                        text: root.has-active-filter
+                            ? "已筛选：匹配 " + root.items.length + " 条"
+                            : "当前展示全部时间（" + root.items.length + " 条）";
+                        font-size: 12px;
+                        color: Palette.text-muted;
+                        vertical-alignment: center;
+                    }
+
+                    if root.has-active-filter: Rectangle {
+                        width: rst-lbl.preferred-width + 8px;
+                        height: 20px;
+                        border-radius: 4px;
+                        background: rst-ta.has-hover ? Palette.bg-plain-hover : transparent;
+
+                        rst-lbl := Text {
+                            text: "重置筛选";
+                            font-size: 12px;
+                            color: Palette.text-accent;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+
+                        rst-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.time-range-index = 0;
+                                root.search-text = "";
+                                root.time-range-changed(0);
+                                root.search-changed("");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ===================================================================
+    // 清空全部二次确认弹窗遮罩
+    // ===================================================================
+    if root.clear-confirm-open: Rectangle {
+        x: -24px;
+        y: -72px;
+        width: parent.width + 48px;
+        height: parent.height + 90px;
+        background: #00000066;
+        border-radius: 16px;
+        z: 100;
+
+        TouchArea {
+            width: parent.width;
+            height: parent.height;
+            clicked => { root.clear-confirm-open = false; }
+        }
+
+        Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: min(380px, parent.width - 48px);
+            height: 168px;
+            border-radius: 14px;
+            background: Palette.bg-card;
+            border-width: 1px;
+            border-color: Palette.border-control;
+
+            TouchArea {
+                width: parent.width;
+                height: parent.height;
+            }
+
+            VerticalLayout {
+                padding: 20px;
+                spacing: 12px;
+
+                Text {
+                    text: "确认清空全部历史记录？";
+                    font-size: 16px;
+                    font-weight: 700;
+                    color: Palette.text-primary;
+                }
+
+                Text {
+                    text: "将永久删除全部 " + root.total-count + " 条历史记录及仓库内缓存文件（外部已保存的录屏视频不会受影响），此操作不可撤销。";
+                    font-size: 12px;
+                    color: Palette.text-secondary;
+                    wrap: word-wrap;
+                }
+
+                Rectangle {
+                    vertical-stretch: 1;
+                }
+
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: 10px;
+
+                    ActionButton {
+                        text: "取消";
+                        min-w: 76px;
+                        btn-h: 32px;
+                        clicked => { root.clear-confirm-open = false; }
+                    }
+
+                    Rectangle {
+                        width: 96px;
+                        height: 32px;
+                        border-radius: 7px;
+                        background: confirm-ta.has-hover ? #dc2626 : Palette.danger;
+
+                        Text {
+                            text: "确认清空";
+                            font-size: 13px;
+                            color: #ffffff;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+
+                        confirm-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.clear-confirm-open = false;
+                                root.confirm-clear-all();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

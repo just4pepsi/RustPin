@@ -5,11 +5,11 @@ import { SavePage } from "pages/save_page.slint";
 import { OcrPage } from "pages/ocr_page.slint";
 import { TranslatePage } from "pages/translate_page.slint";
 import { ShortcutsPage } from "pages/shortcuts_page.slint";
+import { HistoryPage, HistoryItem } from "pages/history_page.slint";
 import { AboutPage } from "pages/about_page.slint";
 import { TopBanner } from "components/top_banner.slint";
 import { CountdownOverlay } from "components/countdown.slint";
 import { ToastCard } from "components/toast_card.slint";
-import { HistoryWindow, HistoryItem } from "history_window.slint";
 import { TranslateWindow, TranslateWordBox, TranslateOverlayBox } from "translate_window.slint";
 import { RecordResultWindow } from "record_result_window.slint";
 import { PinWindow } from "pin_window.slint";
@@ -26,7 +26,6 @@ export {
     TopBanner,
     CountdownOverlay,
     ToastCard,
-    HistoryWindow,
     HistoryItem,
     TranslateWindow,
     TranslateWordBox,
@@ -52,8 +51,8 @@ export component SettingsWindow inherits Window {
     icon: @image-url("@/assets/icon.png");
     default-font-family: "Microsoft YaHei UI";
     default-font-size: 13px;
-    preferred-width: 880px;
-    preferred-height: 600px;
+    preferred-width: 940px;
+    preferred-height: 620px;
     min-width: 760px;
     min-height: 520px;
     background: Palette.bg-window;
@@ -62,7 +61,7 @@ export component SettingsWindow inherits Window {
     in-out property <bool> dark-mode: false;
     changed dark-mode => { Palette.dark = self.dark-mode; }
 
-    in-out property <int> active-tab: 0; // 0系统 1保存 2OCR 3翻译 4快捷键 5关于
+    in-out property <int> active-tab: 0; // 0系统 1保存 2OCR 3翻译 4快捷键 5历史记录 6关于
     changed active-tab => { TooltipHost.visible = false; }
     in-out property <string> app-version: "v0.4.1";
     in-out property <string> env-badge-text: "";
@@ -126,6 +125,17 @@ export component SettingsWindow inherits Window {
     in-out property <string> recording-target: "";
     in-out property <string> hotkey-status-hint: "点击「录制」后直接按下组合键（Esc 取消），修改后即时生效。";
 
+    // 历史记录
+    in-out property <[HistoryItem]> history-items: [];
+    in-out property <int> history-category-index: 0;
+    in-out property <int> history-time-range-index: 0;
+    in-out property <string> history-search-text: "";
+    in-out property <int> history-selected-index: -1;
+    in-out property <int> history-total-count: 0;
+    in-out property <string> history-count-text: "共 0 条";
+    in-out property <bool> history-filter-popover-open: false;
+    in-out property <bool> history-clear-confirm-open: false;
+
     // 关于 / 更新
     in-out property <string> update-status-text: "尚未检查更新";
     in-out property <color> update-status-color: #64748b;
@@ -165,6 +175,18 @@ export component SettingsWindow inherits Window {
     callback clear-hotkey(string);
     callback hotkey-key-captured(string, bool, bool, bool);
     callback hotkey-preset-clicked(string);
+    callback history-category-changed(int);
+    callback history-time-range-changed(int);
+    callback history-search-changed(string);
+    callback history-activate-item(int);
+    callback history-pin-item(int);
+    callback history-copy-item(int);
+    callback history-save-item(int);
+    callback history-play-item(int);
+    callback history-reveal-item(int);
+    callback history-delete-item(int);
+    callback history-refresh-clicked();
+    callback history-confirm-clear-all();
 
     // ===================================================================
     // 左侧边栏（固定 196px，扁平无突出 Logo + 居中菜单 Tag + 底部居中版本 Tag）
@@ -255,11 +277,18 @@ export component SettingsWindow inherits Window {
             }
 
             NavItem {
+                label: "历史记录";
+                icon-src: @image-url("@/assets/icons/history.svg");
+                active: active-tab == 5;
+                clicked => { active-tab = 5; tab-changed(5); }
+            }
+
+            NavItem {
                 label: "关于";
                 icon-src: @image-url("@/assets/icons/info.svg");
-                active: active-tab == 5;
+                active: active-tab == 6;
                 show-badge: has-update-badge;
-                clicked => { active-tab = 5; tab-changed(5); }
+                clicked => { active-tab = 6; tab-changed(6); }
             }
 
             Rectangle {
@@ -320,7 +349,7 @@ export component SettingsWindow inherits Window {
 
         // 关于页右上角装饰底纹：无圆角 clip、无 cache-rendering-hint、无渐变遮罩，
         // 四边羽化已预烘焙至图片中，确保 femtovg 仅绘制单个纹理矩形（缩放零离屏 FBO 开销）。
-        if active-tab == 5 && !Palette.dark: Image {
+        if active-tab == 6 && !Palette.dark: Image {
             x: parent.width - self.width - 10px;
             y: 10px;
             width: 320px;
@@ -329,7 +358,7 @@ export component SettingsWindow inherits Window {
             image-fit: fill;
         }
         // 深色模式使用无裁剪轻量半透明光晕（避免亮色 JPG 底框与离屏 FBO）
-        if active-tab == 5 && Palette.dark: Rectangle {
+        if active-tab == 6 && Palette.dark: Rectangle {
             x: parent.width - 220px;
             y: 18px;
             width: 190px;
@@ -353,6 +382,7 @@ export component SettingsWindow inherits Window {
                     : active-tab == 2 ? "文字识别"
                     : active-tab == 3 ? "翻译"
                     : active-tab == 4 ? "快捷键"
+                    : active-tab == 5 ? "历史记录"
                     : "关于";
                 font-size: 20px;
                 font-weight: 700;
@@ -478,7 +508,33 @@ export component SettingsWindow inherits Window {
                 hotkey-preset-clicked(p) => { root.hotkey-preset-clicked(p); }
             }
 
-            if active-tab == 5: AboutPage {
+            if active-tab == 5: HistoryPage {
+                width: parent.width;
+                height: parent.height;
+                items <=> root.history-items;
+                category-index <=> root.history-category-index;
+                time-range-index <=> root.history-time-range-index;
+                search-text <=> root.history-search-text;
+                selected-index <=> root.history-selected-index;
+                total-count <=> root.history-total-count;
+                count-text <=> root.history-count-text;
+                filter-popover-open <=> root.history-filter-popover-open;
+                clear-confirm-open <=> root.history-clear-confirm-open;
+                category-changed(idx) => { root.history-category-changed(idx); }
+                time-range-changed(idx) => { root.history-time-range-changed(idx); }
+                search-changed(s) => { root.history-search-changed(s); }
+                activate-item(idx) => { root.history-activate-item(idx); }
+                pin-item(idx) => { root.history-pin-item(idx); }
+                copy-item(idx) => { root.history-copy-item(idx); }
+                save-item(idx) => { root.history-save-item(idx); }
+                play-item(idx) => { root.history-play-item(idx); }
+                reveal-item(idx) => { root.history-reveal-item(idx); }
+                delete-item(idx) => { root.history-delete-item(idx); }
+                refresh-clicked => { root.history-refresh-clicked(); }
+                confirm-clear-all => { root.history-confirm-clear-all(); }
+            }
+
+            if active-tab == 6: AboutPage {
                 width: parent.width;
                 height: parent.height;
                 app-version <=> root.app-version;

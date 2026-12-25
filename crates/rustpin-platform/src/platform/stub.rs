@@ -77,6 +77,13 @@ impl ClipboardService for StubPlatform {
     fn read_content(&self) -> Result<Option<ClipboardContent>, PlatformError> {
         Err(PlatformError::Unsupported("clipboard read"))
     }
+
+    fn start_clipboard_listener(&self, _owner: WindowHandle) -> Result<(), PlatformError> {
+        // 后续 Linux 通过 X11 / Wayland 剪贴板监听接入。
+        Err(PlatformError::Unsupported("clipboard listener"))
+    }
+
+    fn stop_clipboard_listener(&self, _owner: WindowHandle) {}
 }
 
 impl DialogService for StubPlatform {
@@ -151,6 +158,10 @@ impl SystemService for StubPlatform {
             .unwrap_or_default()
             .as_secs();
         format!("unix-{secs}")
+    }
+
+    fn local_time_offset_secs(&self) -> i64 {
+        0
     }
 
     fn default_app_data_dir(&self) -> PathBuf {

@@ -146,6 +146,26 @@ impl HotKeyRegistration {
     }
 }
 
+/// 跨平台系统剪贴板变更监听守卫（Drop 时自动注销）。
+pub struct ClipboardListener {
+    owner: WindowHandle,
+}
+
+impl ClipboardListener {
+    /// 启动系统剪贴板变更监听。Windows 下会向 `owner` 窗口投递 `WM_CLIPBOARDUPDATE`；
+    /// macOS / Linux 等尚未接入后端的平台返回 [`PlatformError::Unsupported`]。
+    pub fn start(owner: WindowHandle) -> Result<Self, PlatformError> {
+        native().start_clipboard_listener(owner)?;
+        Ok(Self { owner })
+    }
+}
+
+impl Drop for ClipboardListener {
+    fn drop(&mut self) {
+        native().stop_clipboard_listener(self.owner);
+    }
+}
+
 /// 跨平台系统托盘图标与菜单门面（内部直接包装当前目标平台的 [`TrayHandle`] 实现）。
 pub struct TrayIcon(<NativePlatform as Platform>::Tray);
 
@@ -254,6 +274,11 @@ pub fn trim_working_set() {
 #[inline]
 pub fn local_datetime_stamp() -> String {
     native().local_datetime_stamp()
+}
+
+#[inline]
+pub fn local_time_offset_secs() -> i64 {
+    native().local_time_offset_secs()
 }
 
 #[inline]

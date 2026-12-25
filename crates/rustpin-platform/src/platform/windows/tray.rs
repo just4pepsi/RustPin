@@ -120,10 +120,8 @@ impl TrayHandle for TrayIcon {
     fn show_context_menu(owner: WindowHandle, state: &TrayMenuState<'_>) {
         let hwnd = to_hwnd(owner);
         let capture_hotkey = state.capture_hotkey;
-        let pin_hotkey = state.pin_hotkey;
         let toggle_pins_hotkey = state.toggle_pins_hotkey;
         let pins_hidden = state.pins_hidden;
-        let recent_colors = state.recent_colors;
         let available_update = state.available_update;
         unsafe {
             let Ok(menu) = CreatePopupMenu() else {
@@ -169,12 +167,6 @@ impl TrayHandle for TrayIcon {
             let capture_label: Vec<u16> = format!("截图 ({capture_hotkey})\0")
                 .encode_utf16()
                 .collect();
-            let pin_label: Vec<u16> = match pin_hotkey {
-                Some(k) => format!("剪贴板贴图 ({k})\0"),
-                None => "剪贴板贴图\0".into(),
-            }
-            .encode_utf16()
-            .collect();
             let toggle_title = if pins_hidden {
                 "显示全部贴图"
             } else {
@@ -186,12 +178,11 @@ impl TrayHandle for TrayIcon {
             }
             .encode_utf16()
             .collect();
-            let restore_label: Vec<u16> = "恢复上次关闭的贴图\0".encode_utf16().collect();
-            let history_label: Vec<u16> = "截图历史...\0".encode_utf16().collect();
+            let history_label: Vec<u16> = "历史记录\0".encode_utf16().collect();
             let settings_label: Vec<u16> = if available_update.is_some() {
-                "设置中心（有新版本）...\0"
+                "设置中心（有新版本）\0"
             } else {
-                "设置中心...\0"
+                "设置中心\0"
             }
             .encode_utf16()
             .collect();
@@ -215,42 +206,10 @@ impl TrayHandle for TrayIcon {
             let _ = AppendMenuW(
                 menu,
                 MF_STRING,
-                CMD_PIN_CLIPBOARD,
-                PCWSTR(pin_label.as_ptr()),
-            );
-            let _ = AppendMenuW(
-                menu,
-                MF_STRING,
                 CMD_TOGGLE_PINS,
                 PCWSTR(toggle_label.as_ptr()),
             );
-            let _ = AppendMenuW(
-                menu,
-                MF_STRING,
-                CMD_RESTORE_PIN,
-                PCWSTR(restore_label.as_ptr()),
-            );
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-            if !recent_colors.is_empty() {
-                if let Ok(color_menu) = CreatePopupMenu() {
-                    for (idx, color) in recent_colors.iter().take(10).enumerate() {
-                        let item: Vec<u16> = format!("{color}\0").encode_utf16().collect();
-                        let _ = AppendMenuW(
-                            color_menu,
-                            MF_STRING,
-                            CMD_RECENT_COLOR_BASE + idx,
-                            PCWSTR(item.as_ptr()),
-                        );
-                    }
-                    let sub_label: Vec<u16> = "最近取色 (点击复制)\0".encode_utf16().collect();
-                    let _ = AppendMenuW(
-                        menu,
-                        MF_POPUP,
-                        color_menu.0 as usize,
-                        PCWSTR(sub_label.as_ptr()),
-                    );
-                }
-            }
             let _ = AppendMenuW(menu, MF_STRING, CMD_HISTORY, PCWSTR(history_label.as_ptr()));
             let _ = AppendMenuW(
                 menu,

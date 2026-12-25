@@ -135,10 +135,6 @@ pub fn hide_toast_card() {
     slint_bridge::hide_toast_card();
 }
 
-pub fn open_history_window() -> Result<(), PlatformError> {
-    slint_bridge::open_history_window()
-}
-
 pub fn history_is_open() -> bool {
     slint_bridge::history_is_open()
 }
@@ -271,6 +267,15 @@ pub fn open_settings_window(
     slint_bridge::open_window(current, active_hotkeys, 0, on_saved)
 }
 
+/// 打开 Slint 设置中心并直接定位至“历史记录”页。
+pub fn open_settings_history(
+    current: &AppConfig,
+    active_hotkeys: ActiveHotkeys,
+    on_saved: impl Fn(AppConfig) -> (ActiveHotkeys, Option<String>) + 'static,
+) -> Result<(), PlatformError> {
+    slint_bridge::open_window(current, active_hotkeys, 5, on_saved)
+}
+
 /// 打开 Slint 设置中心并直接定位至“关于”页。
 pub fn open_settings_about(
     current: &AppConfig,
@@ -278,5 +283,5 @@ pub fn open_settings_about(
     _auto_start_update: bool,
     on_saved: impl Fn(AppConfig) -> (ActiveHotkeys, Option<String>) + 'static,
 ) -> Result<(), PlatformError> {
-    slint_bridge::open_window(current, active_hotkeys, 5, on_saved)
+    slint_bridge::open_window(current, active_hotkeys, 6, on_saved)
 }

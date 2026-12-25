@@ -54,6 +54,14 @@ impl ClipboardService for WindowsPlatform {
     fn read_content(&self) -> Result<Option<ClipboardContent>, PlatformError> {
         clipboard::read_clipboard_content()
     }
+
+    fn start_clipboard_listener(&self, owner: WindowHandle) -> Result<(), PlatformError> {
+        clipboard::start_clipboard_listener(to_hwnd(owner))
+    }
+
+    fn stop_clipboard_listener(&self, owner: WindowHandle) {
+        clipboard::stop_clipboard_listener(to_hwnd(owner));
+    }
 }
 
 impl DialogService for WindowsPlatform {
@@ -135,6 +143,10 @@ impl SystemService for WindowsPlatform {
 
     fn local_datetime_stamp(&self) -> String {
         save::local_datetime_stamp()
+    }
+
+    fn local_time_offset_secs(&self) -> i64 {
+        system::local_time_offset_secs()
     }
 
     fn default_app_data_dir(&self) -> PathBuf {

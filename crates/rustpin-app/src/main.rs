@@ -37,16 +37,17 @@ use std::time::{Duration, Instant};
 use rustpin_capture::capture_desktop;
 use rustpin_core::{CapturedFrame, PhysicalPoint, PhysicalRect};
 use rustpin_platform::{
-    enable_per_monitor_v2, enumerate_monitors, enumerate_visible_windows, save_png_with_dialog,
-    wait_compositor_frame, write_image_to_clipboard, write_text_to_clipboard, HotKeyRegistration,
-    PlatformError, SingleInstance, TrayIcon, TrayMenuState, WindowHandle,
+    enable_per_monitor_v2, enumerate_monitors, enumerate_visible_windows, read_clipboard_content,
+    save_png_with_dialog, wait_compositor_frame, write_image_to_clipboard, write_text_to_clipboard,
+    ClipboardContent, ClipboardListener, HotKeyRegistration, PlatformError, SingleInstance,
+    TrayIcon, TrayMenuState, WindowHandle,
 };
 use tracing::{error, info, warn};
 
 use crate::app_events::AppEvent;
 use crate::config::AppConfig;
 use crate::controller_bus::ControllerMsg;
-use crate::history::HistoryStore;
+use crate::history::{HistoryCategory, HistoryStore};
 use crate::overlay::{ActiveOverlay, OverlayOptions, PinViewport};
 use crate::session::CaptureOutcome;
 use crate::settings_ui::ActiveHotkeys;
@@ -54,6 +55,7 @@ use crate::settings_ui::ActiveHotkeys;
 const IDLE_MAINTENANCE_INTERVAL: Duration = Duration::from_secs(60);
 const BG_UPDATE_CHECK_INTERVAL: Duration = Duration::from_secs(60 * 60);
 const DELAYED_CAPTURE_TICK: Duration = Duration::from_millis(32);
+const CLIPBOARD_DEBOUNCE_DELAY: Duration = Duration::from_millis(120);
 
 struct AppController {
     owner: WindowHandle,
@@ -67,6 +69,7 @@ struct AppController {
     overlay: Option<ActiveOverlay>,
     delayed_capture_at: Option<Instant>,
     delayed_capture_timer: slint::Timer,
+    clipboard_debounce_timer: slint::Timer,
     _idle_maintenance_timer: slint::Timer,
     bg_update_timer: slint::Timer,
     overlay_quick_copy: bool,
@@ -349,12 +352,17 @@ impl AppController {
         }
     }
 
-    fn archive_capture(&mut self, frame: &CapturedFrame, kind: &str, auto_save: bool) {
-        if let Err(err) = self
-            .history
-            .record_frame(frame, kind, history::DEFAULT_HISTORY_LIMIT)
-        {
+    fn archive_capture(
+        &mut self,
+        frame: &CapturedFrame,
+        category: HistoryCategory,
+        kind: &str,
+        auto_save: bool,
+    ) {
+        if let Err(err) = self.history.record_frame(frame, category, kind) {
             error!("failed to record capture history: {err}");
+        } else {
+            history_ui::refresh_if_open();
         }
         if auto_save && self.config.auto_save {
             let dir = AppConfig::pictures_dir();
@@ -643,7 +651,9 @@ fn handle_capture_outcome(
                 return;
             };
             rustpin_core::apply_corner_radius_mask(&mut cropped, corner_radius);
-            with_controller_mut(|c| c.archive_capture(&cropped, "复制", true));
+            with_controller_mut(|c| {
+                c.archive_capture(&cropped, HistoryCategory::Screenshot, "截图 · 复制", true)
+            });
             match write_image_to_clipboard(&cropped) {
                 Ok(()) => {
                     if quick_copy {
@@ -672,7 +682,9 @@ fn handle_capture_outcome(
                 return;
             };
             rustpin_core::apply_corner_radius_mask(&mut cropped, corner_radius);
-            with_controller_mut(|c| c.archive_capture(&cropped, "保存", false));
+            with_controller_mut(|c| {
+                c.archive_capture(&cropped, HistoryCategory::Screenshot, "截图 · 保存", false)
+            });
             match save_png_with_dialog(owner, &cropped) {
                 Ok(Some(path)) => info!(path = %path.display(), "saved screenshot"),
                 Ok(None) => info!("save dialog dismissed"),
@@ -687,7 +699,9 @@ fn handle_capture_outcome(
                 return;
             };
             rustpin_core::apply_corner_radius_mask(&mut cropped, corner_radius);
-            with_controller_mut(|c| c.archive_capture(&cropped, "贴图", true));
+            with_controller_mut(|c| {
+                c.archive_capture(&cropped, HistoryCategory::Pin, "贴图", true)
+            });
             if let Some(pin_id) = editing_pin {
                 match pin::replace_pin_frame(pin_id, cropped) {
                     Ok(()) => {
@@ -773,6 +787,35 @@ fn on_delayed_capture_timer() {
     }
 }
 
+fn on_clipboard_debounce_timer() {
+    let content = match read_clipboard_content() {
+        Ok(Some(c)) => c,
+        Ok(None) => return,
+        Err(err) => {
+            warn!("failed to read clipboard content for history: {err}");
+            return;
+        }
+    };
+    let recorded = with_controller_mut(|c| {
+        let res = match content {
+            ClipboardContent::Image(ref frame) => c.history.record_clipboard_image(frame),
+            ClipboardContent::Text(ref text) => c.history.record_clipboard_text(text),
+        };
+        match res {
+            Ok(Some(_)) => true,
+            Ok(None) => false,
+            Err(err) => {
+                warn!("failed to archive clipboard history: {err}");
+                false
+            }
+        }
+    })
+    .unwrap_or(false);
+    if recorded {
+        history_ui::refresh_if_open();
+    }
+}
+
 fn on_idle_maintenance_timer() {
     let has_overlay = with_controller(|c| c.overlay.is_some()).unwrap_or(false);
     memory::periodic_idle_maintenance(has_overlay);
@@ -830,9 +873,9 @@ mod win32_bridge {
     use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DefWindowProcW, DestroyWindow, RegisterClassW, WM_COMMAND, WM_HOTKEY,
-        WM_LBUTTONUP, WM_POWERBROADCAST, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMECHANGE, WNDCLASSW,
-        WS_EX_TOOLWINDOW, WS_POPUP,
+        CreateWindowExW, DefWindowProcW, DestroyWindow, RegisterClassW, WM_CLIPBOARDUPDATE,
+        WM_COMMAND, WM_HOTKEY, WM_LBUTTONUP, WM_POWERBROADCAST, WM_RBUTTONUP, WM_SETTINGCHANGE,
+        WM_TIMECHANGE, WNDCLASSW, WS_EX_TOOLWINDOW, WS_POPUP,
     };
 
     use crate::app_events;
@@ -913,6 +956,10 @@ mod win32_bridge {
                 if let Some(event) = app_events::tray_command_to_event(cmd) {
                     controller_bus::send(ControllerMsg::AppEvent(event));
                 }
+                LRESULT(0)
+            }
+            WM_CLIPBOARDUPDATE => {
+                controller_bus::send(ControllerMsg::ClipboardUpdated);
                 LRESULT(0)
             }
             WM_SETTINGCHANGE => {
@@ -1008,6 +1055,17 @@ fn run_app() -> Result<(), PlatformError> {
         None => format!("RustPin ({capture_label})"),
     };
     let tray = TrayIcon::create(owner, &tooltip)?;
+    let _clipboard_listener = match ClipboardListener::start(owner) {
+        Ok(guard) => {
+            info!("system clipboard history listener enabled");
+            Some(guard)
+        }
+        Err(PlatformError::Unsupported(_)) => None,
+        Err(err) => {
+            warn!("failed to start clipboard listener: {err}");
+            None
+        }
+    };
 
     info!(hotkey = %capture_label, "RustPin ready in system tray");
 
@@ -1042,6 +1100,7 @@ fn run_app() -> Result<(), PlatformError> {
         overlay: None,
         delayed_capture_at: None,
         delayed_capture_timer: slint::Timer::default(),
+        clipboard_debounce_timer: slint::Timer::default(),
         _idle_maintenance_timer: idle_maintenance_timer,
         bg_update_timer,
         overlay_quick_copy: false,
@@ -1157,14 +1216,30 @@ fn dispatch_controller_msg(msg: ControllerMsg) {
         ControllerMsg::RecordFinished(mut notice) => {
             toast::hide_pill();
             match notice.saved_path.clone() {
-                Some(path) => record_result::show(record_result::RecordResult {
-                    path,
-                    duration_ms: notice.duration_ms,
-                    bytes: notice.bytes,
-                    frames: notice.frames,
-                    dropped: notice.dropped,
-                    thumbnail: notice.thumbnail.take(),
-                }),
+                Some(path) => {
+                    let thumb = notice.thumbnail.clone();
+                    with_controller_mut(|c| {
+                        if let Err(err) = c.history.record_video(
+                            &path,
+                            notice.duration_ms,
+                            notice.bytes,
+                            notice.frames,
+                            thumb.as_ref(),
+                        ) {
+                            error!("failed to record video history: {err}");
+                        } else {
+                            history_ui::refresh_if_open();
+                        }
+                    });
+                    record_result::show(record_result::RecordResult {
+                        path,
+                        duration_ms: notice.duration_ms,
+                        bytes: notice.bytes,
+                        frames: notice.frames,
+                        dropped: notice.dropped,
+                        thumbnail: notice.thumbnail.take(),
+                    });
+                }
                 // 初始化或保存失败时没有可交互的成品，仍用轻提示说明原因。
                 None => toast::show_toast(notice.title, notice.subtitle, None),
             }
@@ -1178,6 +1253,27 @@ fn dispatch_controller_msg(msg: ControllerMsg) {
             if let Err(err) = pin::spawn_pin_window(frame) {
                 error!("failed to pin history image: {err}");
             }
+        }
+        ControllerMsg::HistoryPinText(text) => {
+            if let Err(err) = pin::spawn_text_pin(&text) {
+                error!("failed to pin history text: {err}");
+            }
+        }
+        ControllerMsg::ArchiveHistory {
+            frame,
+            category,
+            kind,
+        } => {
+            with_controller_mut(|c| c.archive_capture(&frame, category, kind, false));
+        }
+        ControllerMsg::ClipboardUpdated => {
+            with_controller(|c| {
+                c.clipboard_debounce_timer.start(
+                    slint::TimerMode::SingleShot,
+                    CLIPBOARD_DEBOUNCE_DELAY,
+                    on_clipboard_debounce_timer,
+                );
+            });
         }
         ControllerMsg::BgUpdateDone {
             source_key,
@@ -1225,6 +1321,18 @@ fn dispatch_controller_msg(msg: ControllerMsg) {
                 updater::sync_cached_from_check_result(&res);
                 with_controller(AppController::refresh_tray_tooltip);
                 settings_ui::refresh_update_badge();
+            }
+        }
+        ControllerMsg::OpenHistorySettings => {
+            let Some((current, active)) =
+                with_controller(|c| (c.config.clone(), c.active_hotkeys()))
+            else {
+                return;
+            };
+            if let Err(err) = settings_ui::open_settings_history(&current, active, move |next| {
+                with_controller_mut(|c| c.apply_config(next)).unwrap_or_default()
+            }) {
+                error!("failed to open history tab in settings: {err}");
             }
         }
         ControllerMsg::OpenUpdateSettings => {

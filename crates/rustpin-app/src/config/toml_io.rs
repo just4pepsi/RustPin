@@ -1,0 +1,758 @@
+//! 手写零依赖 TOML 序列化与反序列化实现。
+
+use rustpin_core::{PhysicalRect, Rgba};
+use rustpin_platform::MAX_EXTRA_CAPTURE_HOTKEYS;
+
+use super::keys::{
+    arrow_style_key, escape_toml, format_hex_rgb, line_style_key, mosaic_effect_key,
+    normalize_theme_color, parse_arrow_style, parse_line_style, parse_mosaic_effect,
+    parse_shape_kind, parse_step_format, parse_stroke_mode, parse_theme_color, shape_kind_key,
+    step_format_key, stroke_mode_key, unescape_toml,
+};
+use super::{normalize_extra_capture_hotkeys, AppConfig};
+
+impl AppConfig {
+    pub fn to_toml_string(&self) -> String {
+        let mut out = String::new();
+        out.push_str("# RustPin 配置文件\n");
+        out.push_str(&format!("auto_save = {}\n", self.auto_save));
+        out.push_str(&format!("save_dir = \"{}\"\n", escape_toml(&self.save_dir)));
+        out.push_str(&format!(
+            "file_prefix = \"{}\"\n",
+            escape_toml(&self.file_prefix)
+        ));
+        out.push_str(&format!(
+            "save_name_format = \"{}\"\n",
+            escape_toml(&self.save_name_format)
+        ));
+        out.push_str(&format!(
+            "pin_card_style = \"{}\"\n",
+            escape_toml(&self.pin_card_style)
+        ));
+        out.push_str(&format!(
+            "pin_double_click = \"{}\"\n",
+            escape_toml(&self.pin_double_click)
+        ));
+        out.push_str(&format!(
+            "pin_default_topmost = {}\n",
+            self.pin_default_topmost
+        ));
+        out.push_str(&format!(
+            "ocr_engine = \"{}\"\n",
+            escape_toml(&self.ocr_engine)
+        ));
+        out.push_str(&format!(
+            "ocr_fallback_windows = {}\n",
+            self.ocr_fallback_windows
+        ));
+        out.push_str(&format!(
+            "local_ocr_bridge = \"{}\"\n",
+            escape_toml(&self.local_ocr_bridge)
+        ));
+        out.push_str(&format!(
+            "local_ocr_exe = \"{}\"\n",
+            escape_toml(&self.local_ocr_exe)
+        ));
+        out.push_str(&format!(
+            "local_ocr_dir = \"{}\"\n",
+            escape_toml(&self.local_ocr_dir)
+        ));
+        out.push_str(&format!(
+            "pp_ocr_worker = \"{}\"\n",
+            escape_toml(&self.pp_ocr_worker)
+        ));
+        out.push_str(&format!(
+            "pp_ocr_models = \"{}\"\n",
+            escape_toml(&self.pp_ocr_models)
+        ));
+        out.push_str(&format!(
+            "pp_ocr_model_size = \"{}\"\n",
+            escape_toml(&self.pp_ocr_model_size)
+        ));
+        out.push_str(&format!(
+            "ai_ocr_protocol = \"{}\"\n",
+            escape_toml(&self.ai_ocr_protocol)
+        ));
+        out.push_str(&format!(
+            "ai_ocr_endpoint = \"{}\"\n",
+            escape_toml(&self.ai_ocr_endpoint)
+        ));
+        out.push_str(&format!(
+            "ai_ocr_model = \"{}\"\n",
+            escape_toml(&self.ai_ocr_model)
+        ));
+        out.push_str(&format!(
+            "ai_ocr_api_key = \"{}\"\n",
+            escape_toml(&self.ai_ocr_api_key)
+        ));
+        out.push_str(&format!("auto_start = {}\n", self.auto_start));
+        out.push_str(&format!("notify_on_startup = {}\n", self.notify_on_startup));
+        out.push_str(&format!(
+            "theme_mode = \"{}\"\n",
+            escape_toml(&self.theme_mode)
+        ));
+        out.push_str(&format!(
+            "theme_button_color = \"{}\"\n",
+            escape_toml(&self.theme_button_color)
+        ));
+        out.push_str(&format!(
+            "theme_button_hover_color = \"{}\"\n",
+            escape_toml(&self.theme_button_hover_color)
+        ));
+        out.push_str(&format!(
+            "theme_border_color = \"{}\"\n",
+            escape_toml(&self.theme_border_color)
+        ));
+        out.push_str(&format!(
+            "theme_control_border_color = \"{}\"\n",
+            escape_toml(&self.theme_control_border_color)
+        ));
+        out.push_str(&format!(
+            "update_source = \"{}\"\n",
+            escape_toml(&self.update_source)
+        ));
+        out.push_str(&format!("auto_check_update = {}\n", self.auto_check_update));
+        out.push_str(&format!(
+            "update_check_interval = \"{}\"\nlast_check_time = {}\nupdate_retry_at = {}\nupdate_failures = {}\n",
+            self.update_check_interval,
+            self.last_check_time,
+            self.update_retry_at,
+            self.update_failures
+        ));
+        if !self.skipped_version.is_empty() {
+            out.push_str(&format!(
+                "skipped_version = \"{}\"\n",
+                escape_toml(&self.skipped_version)
+            ));
+        }
+        if !self.update_etag.is_empty() {
+            out.push_str(&format!(
+                "update_etag = \"{}\"\n",
+                escape_toml(&self.update_etag)
+            ));
+        }
+        if !self.ignored_update_version.trim().is_empty() {
+            out.push_str(&format!(
+                "ignored_update_version = \"{}\"\n",
+                escape_toml(&self.ignored_update_version)
+            ));
+        }
+        out.push_str(&format!(
+            "show_shortcut_guide = {}\n",
+            self.show_shortcut_guide
+        ));
+        out.push_str(&format!(
+            "default_window_snap = {}\n",
+            self.default_window_snap
+        ));
+        out.push_str(&format!(
+            "record_format = \"{}\"\n",
+            escape_toml(&self.record_format)
+        ));
+        out.push_str(&format!("record_fps = {}\n", self.record_fps));
+        out.push_str(&format!(
+            "hotkey_capture = \"{}\"\n",
+            escape_toml(&self.hotkey_capture)
+        ));
+        if !self.hotkey_capture_extra.is_empty() {
+            out.push_str(&format!(
+                "hotkey_capture_extra = \"{}\"\n",
+                escape_toml(&self.hotkey_capture_extra.join("|"))
+            ));
+        }
+        out.push_str(&format!(
+            "hotkey_quick_copy = \"{}\"\n",
+            escape_toml(&self.hotkey_quick_copy)
+        ));
+        out.push_str(&format!(
+            "hotkey_delayed_capture = \"{}\"\n",
+            escape_toml(&self.hotkey_delayed_capture)
+        ));
+        out.push_str(&format!(
+            "hotkey_pin = \"{}\"\n",
+            escape_toml(&self.hotkey_pin)
+        ));
+        out.push_str(&format!(
+            "hotkey_toggle_pins = \"{}\"\n",
+            escape_toml(&self.hotkey_toggle_pins)
+        ));
+        if !self.recent_colors.is_empty() {
+            out.push_str(&format!(
+                "recent_colors = \"{}\"\n",
+                escape_toml(&self.recent_colors.join("|"))
+            ));
+        }
+        if let Some(r) = self.last_selection {
+            out.push_str(&format!(
+                "last_selection = \"{},{},{},{}\"\n",
+                r.x, r.y, r.width, r.height
+            ));
+        }
+        let a = &self.annotation;
+        let palette_csv = a
+            .palette
+            .iter()
+            .map(|&c| format_hex_rgb(c))
+            .collect::<Vec<_>>()
+            .join(",");
+        out.push_str(&format!("anno_palette = \"{palette_csv}\"\n"));
+        out.push_str(&format!("anno_color = \"{}\"\n", format_hex_rgb(a.color)));
+        out.push_str(&format!("anno_thickness = {}\n", a.thickness));
+        out.push_str(&format!(
+            "anno_shape_kind = \"{}\"\n",
+            shape_kind_key(a.shape_kind)
+        ));
+        out.push_str(&format!("anno_shape_filled = {}\n", a.shape_filled));
+        out.push_str(&format!(
+            "anno_shape_corner_radius = {}\n",
+            a.shape_corner_radius
+        ));
+        out.push_str(&format!(
+            "anno_line_style = \"{}\"\n",
+            line_style_key(a.line_style)
+        ));
+        out.push_str(&format!(
+            "anno_arrow_style = \"{}\"\n",
+            arrow_style_key(a.arrow_style)
+        ));
+        out.push_str(&format!("anno_text_size = {}\n", a.text_size));
+        out.push_str(&format!("anno_text_bold = {}\n", a.text_bold));
+        out.push_str(&format!("anno_text_italic = {}\n", a.text_italic));
+        out.push_str(&format!("anno_text_outline = {}\n", a.text_outline));
+        out.push_str(&format!(
+            "anno_step_format = \"{}\"\n",
+            step_format_key(a.step_format)
+        ));
+        out.push_str(&format!("anno_step_size = {}\n", a.step_size));
+        out.push_str(&format!(
+            "anno_mosaic_mode = \"{}\"\n",
+            stroke_mode_key(a.mosaic_mode)
+        ));
+        out.push_str(&format!(
+            "anno_mosaic_effect = \"{}\"\n",
+            mosaic_effect_key(a.mosaic_effect)
+        ));
+        out.push_str(&format!("anno_mosaic_strength = {}\n", a.mosaic_strength));
+        out.push_str(&format!(
+            "anno_mosaic_brush_size = {}\n",
+            a.mosaic_brush_size
+        ));
+        out.push_str(&format!(
+            "anno_eraser_mode = \"{}\"\n",
+            stroke_mode_key(a.eraser_mode)
+        ));
+        out.push_str(&format!("anno_eraser_size = {}\n", a.eraser_size));
+        out.push_str(&format!(
+            "anno_watermark_text = \"{}\"\n",
+            escape_toml(&a.watermark_text)
+        ));
+        out.push_str(&format!(
+            "anno_watermark_color = \"{}\"\n",
+            format_hex_rgb(a.watermark_color)
+        ));
+        out.push_str(&format!("anno_watermark_size = {}\n", a.watermark_size));
+        out.push_str(&format!(
+            "anno_watermark_opacity = {}\n",
+            a.watermark_opacity
+        ));
+        out.push_str(&format!("anno_watermark_angle = {}\n", a.watermark_angle));
+        out.push_str(&format!(
+            "anno_watermark_spacing = {}\n",
+            a.watermark_spacing
+        ));
+        out.push_str(&format!(
+            "anno_arrow_group_polyline = {}\n",
+            a.arrow_group_polyline
+        ));
+        out.push_str(&format!(
+            "anno_text_group_watermark = {}\n",
+            a.text_group_watermark
+        ));
+        out.push_str(&format!(
+            "\n[translation]\nprovider = \"{}\"\ntarget_lang = \"{}\"\n",
+            escape_toml(&self.translation_provider),
+            escape_toml(&self.translation_target_lang)
+        ));
+        out.push_str(&format!(
+            "\n[translation.ai]\nendpoint = \"{}\"\nmodel = \"{}\"\napi_key = \"{}\"\n",
+            escape_toml(&self.translation_ai_endpoint),
+            escape_toml(&self.translation_ai_model),
+            escape_toml(&self.translation_ai_api_key)
+        ));
+        out.push_str(&format!(
+            "\n[translation.deepl]\nendpoint = \"{}\"\napi_key = \"{}\"\n",
+            escape_toml(&self.translation_deepl_endpoint),
+            escape_toml(&self.translation_deepl_api_key)
+        ));
+        out.push_str(&format!(
+            "\n[translation.baidu]\napp_id = \"{}\"\nsecret_key = \"{}\"\n",
+            escape_toml(&self.translation_baidu_app_id),
+            escape_toml(&self.translation_baidu_secret_key)
+        ));
+        out.push_str(&format!(
+            "\n[translation.tencent]\nsecret_id = \"{}\"\nsecret_key = \"{}\"\nregion = \"{}\"\n",
+            escape_toml(&self.translation_tencent_secret_id),
+            escape_toml(&self.translation_tencent_secret_key),
+            escape_toml(&self.translation_tencent_region)
+        ));
+        out.push_str(&format!(
+            "\n[translation.youdao]\napp_id = \"{}\"\nsecret_key = \"{}\"\n",
+            escape_toml(&self.translation_youdao_app_id),
+            escape_toml(&self.translation_youdao_secret_key)
+        ));
+        out.push_str(&format!(
+            "\n[translation.volcano]\naccess_key = \"{}\"\nsecret_key = \"{}\"\n",
+            escape_toml(&self.translation_volcano_access_key),
+            escape_toml(&self.translation_volcano_secret_key)
+        ));
+        out.push_str(&format!(
+            "\n[translation.microsoft]\napi_key = \"{}\"\nregion = \"{}\"\n",
+            escape_toml(&self.translation_microsoft_key),
+            escape_toml(&self.translation_microsoft_region)
+        ));
+        out
+    }
+
+    pub fn from_toml_str(src: &str) -> Self {
+        let mut cfg = Self::default();
+        let mut has_interval = false;
+        let mut table = String::new();
+        for raw in src.lines() {
+            let line = raw.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            if line.starts_with('[') && line.ends_with(']') {
+                table.clear();
+                table.push_str(&line[1..line.len() - 1]);
+                continue;
+            }
+            let Some((k, v)) = line.split_once('=') else {
+                continue;
+            };
+            let key = k.trim();
+            let val = v.trim();
+            if apply_translation_table_value(&mut cfg, &table, key, val) {
+                continue;
+            }
+            match key {
+                "auto_save" => {
+                    if let Ok(b) = val.parse::<bool>() {
+                        cfg.auto_save = b;
+                    }
+                }
+                "auto_start" => {
+                    if let Ok(b) = val.parse::<bool>() {
+                        cfg.auto_start = b;
+                    }
+                }
+                "notify_on_startup" => {
+                    if let Ok(b) = val.parse::<bool>() {
+                        cfg.notify_on_startup = b;
+                    }
+                }
+                "show_shortcut_guide" => {
+                    if let Ok(b) = val.parse::<bool>() {
+                        cfg.show_shortcut_guide = b;
+                    }
+                }
+                "default_window_snap" => {
+                    if let Ok(b) = val.parse::<bool>() {
+                        cfg.default_window_snap = b;
+                    }
+                }
+                "record_format" => {
+                    let s = unescape_toml(val);
+                    if matches!(s.as_str(), "mp4" | "gif") {
+                        cfg.record_format = s;
+                    }
+                }
+                "record_fps" => {
+                    if let Ok(n) = val.parse::<u32>() {
+                        if matches!(n, 15 | 24 | 30 | 60) {
+                            cfg.record_fps = n;
+                        }
+                    }
+                }
+                "save_dir" => cfg.save_dir = unescape_toml(val),
+                "file_prefix" => {
+                    let s = unescape_toml(val);
+                    if !s.is_empty() {
+                        cfg.file_prefix = s;
+                    }
+                }
+                "save_name_format" => {
+                    let s = unescape_toml(val);
+                    if matches!(s.as_str(), "datetime" | "timestamp") {
+                        cfg.save_name_format = s;
+                    }
+                }
+                "pin_card_style" => {
+                    let s = unescape_toml(val);
+                    if matches!(s.as_str(), "elevated" | "minimal") {
+                        cfg.pin_card_style = s;
+                    }
+                }
+                "pin_double_click" => {
+                    let s = unescape_toml(val);
+                    if matches!(s.as_str(), "close" | "reset" | "none") {
+                        cfg.pin_double_click = s;
+                    }
+                }
+                "pin_default_topmost" => {
+                    if let Ok(b) = val.parse::<bool>() {
+                        cfg.pin_default_topmost = b;
+                    }
+                }
+                "ocr_engine" => {
+                    let s = unescape_toml(val);
+                    if matches!(s.as_str(), "local" | "windows" | "pp_ocr" | "ai") {
+                        cfg.ocr_engine = s;
+                    }
+                }
+                "ocr_fallback_windows" => {
+                    if let Ok(b) = val.parse::<bool>() {
+                        cfg.ocr_fallback_windows = b;
+                    }
+                }
+                "local_ocr_bridge" => cfg.local_ocr_bridge = unescape_toml(val),
+                "local_ocr_exe" => cfg.local_ocr_exe = unescape_toml(val),
+                "local_ocr_dir" => cfg.local_ocr_dir = unescape_toml(val),
+                "pp_ocr_worker" => cfg.pp_ocr_worker = unescape_toml(val),
+                "pp_ocr_models" => cfg.pp_ocr_models = unescape_toml(val),
+                "pp_ocr_model_size" => {
+                    let value = unescape_toml(val);
+                    if value == "tiny" || value == "small" {
+                        cfg.pp_ocr_model_size = value;
+                    } else if value == "medium" || value == "middle" {
+                        // 旧版 medium 体积过大，迁移至平衡档 small
+                        cfg.pp_ocr_model_size = "small".into();
+                    }
+                }
+                "ai_ocr_protocol" => {
+                    let s = unescape_toml(val);
+                    if matches!(s.as_str(), "openai" | "ollama" | "anthropic") {
+                        cfg.ai_ocr_protocol = s;
+                    }
+                }
+                "theme_mode" => {
+                    let s = unescape_toml(val);
+                    if matches!(s.as_str(), "light" | "dark" | "system") {
+                        cfg.theme_mode = s;
+                    }
+                }
+                "theme_button_color" => {
+                    cfg.theme_button_color = normalize_theme_color(val, "#2589FF")
+                }
+                "theme_button_hover_color" => {
+                    cfg.theme_button_hover_color = normalize_theme_color(val, "#1976EB")
+                }
+                "theme_border_color" => {
+                    cfg.theme_border_color = normalize_theme_color(val, "#E2E6ED")
+                }
+                "theme_control_border_color" => {
+                    cfg.theme_control_border_color = normalize_theme_color(val, "#D8DEE8")
+                }
+                "update_source" => {
+                    let s = unescape_toml(val);
+                    if matches!(s.as_str(), "auto" | "cnb" | "github") {
+                        cfg.update_source = if s == "auto" { "cnb".into() } else { s };
+                    }
+                }
+                "auto_check_update" => {
+                    if let Ok(b) = val.parse::<bool>() {
+                        cfg.auto_check_update = b;
+                    }
+                }
+                "ignored_update_version" => cfg.ignored_update_version = unescape_toml(val),
+                "update_check_interval" => {
+                    let value = unescape_toml(val);
+                    if matches!(value.as_str(), "daily" | "weekly" | "manual") {
+                        cfg.update_check_interval = value;
+                        has_interval = true;
+                    }
+                }
+                "last_check_time" => cfg.last_check_time = val.parse().unwrap_or(0),
+                "skipped_version" => cfg.skipped_version = unescape_toml(val),
+                "update_etag" => cfg.update_etag = unescape_toml(val),
+                "update_retry_at" => cfg.update_retry_at = val.parse().unwrap_or(0),
+                "update_failures" => cfg.update_failures = val.parse::<u8>().unwrap_or(0).min(3),
+                "ai_ocr_endpoint" => cfg.ai_ocr_endpoint = unescape_toml(val),
+                "ai_ocr_model" => cfg.ai_ocr_model = unescape_toml(val),
+                "ai_ocr_api_key" => cfg.ai_ocr_api_key = unescape_toml(val),
+                "translation_provider" => {
+                    let s = unescape_toml(val);
+                    if matches!(
+                        s.as_str(),
+                        "ai" | "deepl" | "baidu" | "tencent" | "youdao" | "volcano" | "microsoft"
+                    ) {
+                        cfg.translation_provider = s;
+                    }
+                }
+                "translation_target_lang" => {
+                    let s = unescape_toml(val);
+                    if matches!(s.as_str(), "auto" | "zh-CN" | "en" | "ja" | "ko") {
+                        cfg.translation_target_lang = s;
+                    }
+                }
+                "translation_endpoint" => cfg.translation_endpoint = unescape_toml(val),
+                "translation_api_key" => cfg.translation_api_key = unescape_toml(val),
+                "translation_app_id" => cfg.translation_app_id = unescape_toml(val),
+                "translation_model" => cfg.translation_model = unescape_toml(val),
+                "translation_ai_endpoint" => cfg.translation_ai_endpoint = unescape_toml(val),
+                "translation_ai_model" => cfg.translation_ai_model = unescape_toml(val),
+                "translation_ai_api_key" => cfg.translation_ai_api_key = unescape_toml(val),
+                "translation_deepl_endpoint" => cfg.translation_deepl_endpoint = unescape_toml(val),
+                "translation_deepl_api_key" => cfg.translation_deepl_api_key = unescape_toml(val),
+                "translation_baidu_app_id" => cfg.translation_baidu_app_id = unescape_toml(val),
+                "translation_baidu_secret_key" => {
+                    cfg.translation_baidu_secret_key = unescape_toml(val)
+                }
+                "translation_tencent_secret_id" => {
+                    cfg.translation_tencent_secret_id = unescape_toml(val)
+                }
+                "translation_tencent_secret_key" => {
+                    cfg.translation_tencent_secret_key = unescape_toml(val)
+                }
+                "translation_tencent_region" => cfg.translation_tencent_region = unescape_toml(val),
+                "translation_youdao_app_id" => cfg.translation_youdao_app_id = unescape_toml(val),
+                "translation_youdao_secret_key" => {
+                    cfg.translation_youdao_secret_key = unescape_toml(val)
+                }
+                "translation_volcano_access_key" => {
+                    cfg.translation_volcano_access_key = unescape_toml(val)
+                }
+                "translation_volcano_secret_key" => {
+                    cfg.translation_volcano_secret_key = unescape_toml(val)
+                }
+                "translation_microsoft_key" => cfg.translation_microsoft_key = unescape_toml(val),
+                "translation_microsoft_region" => {
+                    cfg.translation_microsoft_region = unescape_toml(val)
+                }
+                "hotkey_capture" => cfg.hotkey_capture = unescape_toml(val),
+                "hotkey_capture_extra" => {
+                    let s = unescape_toml(val);
+                    cfg.hotkey_capture_extra = s
+                        .split('|')
+                        .map(str::trim)
+                        .filter(|k| !k.is_empty())
+                        .take(MAX_EXTRA_CAPTURE_HOTKEYS)
+                        .map(ToString::to_string)
+                        .collect();
+                }
+                "hotkey_quick_copy" => cfg.hotkey_quick_copy = unescape_toml(val),
+                "hotkey_delayed_capture" => cfg.hotkey_delayed_capture = unescape_toml(val),
+                "hotkey_pin" => cfg.hotkey_pin = unescape_toml(val),
+                "hotkey_toggle_pins" => cfg.hotkey_toggle_pins = unescape_toml(val),
+                "recent_colors" => {
+                    let s = unescape_toml(val);
+                    cfg.recent_colors = s
+                        .split('|')
+                        .map(str::trim)
+                        .filter(|c| !c.is_empty())
+                        .take(10)
+                        .map(ToString::to_string)
+                        .collect();
+                }
+                "last_selection" => {
+                    let s = unescape_toml(val);
+                    let parts: Vec<&str> = s.split(',').collect();
+                    if parts.len() == 4 {
+                        if let (Ok(x), Ok(y), Ok(w), Ok(h)) = (
+                            parts[0].parse::<i32>(),
+                            parts[1].parse::<i32>(),
+                            parts[2].parse::<u32>(),
+                            parts[3].parse::<u32>(),
+                        ) {
+                            if w > 0 && h > 0 {
+                                cfg.last_selection = Some(PhysicalRect::new(x, y, w, h));
+                            }
+                        }
+                    }
+                }
+                "anno_palette" => {
+                    let s = unescape_toml(val);
+                    let parsed: Vec<Rgba> =
+                        s.split(',').filter_map(parse_theme_color).take(6).collect();
+                    if parsed.len() == 6 {
+                        cfg.annotation.palette.copy_from_slice(&parsed);
+                    }
+                }
+                "anno_color" => {
+                    if let Some(c) = parse_theme_color(&unescape_toml(val)) {
+                        cfg.annotation.color = c;
+                    }
+                }
+                "anno_thickness" => {
+                    if let Ok(n) = val.parse::<u32>() {
+                        cfg.annotation.thickness = n.clamp(1, 100);
+                    }
+                }
+                "anno_shape_kind" => {
+                    cfg.annotation.shape_kind = parse_shape_kind(&unescape_toml(val));
+                }
+                "anno_shape_filled" => {
+                    if let Ok(b) = val.parse::<bool>() {
+                        cfg.annotation.shape_filled = b;
+                    }
+                }
+                "anno_shape_corner_radius" => {
+                    if let Ok(n) = val.parse::<u32>() {
+                        cfg.annotation.shape_corner_radius = n.min(100);
+                    }
+                }
+                "anno_line_style" => {
+                    cfg.annotation.line_style = parse_line_style(&unescape_toml(val));
+                }
+                "anno_arrow_style" => {
+                    cfg.annotation.arrow_style = parse_arrow_style(&unescape_toml(val));
+                }
+                "anno_text_size" => {
+                    if let Ok(n) = val.parse::<u32>() {
+                        cfg.annotation.text_size = n.clamp(12, 80);
+                    }
+                }
+                "anno_text_bold" => {
+                    if let Ok(b) = val.parse::<bool>() {
+                        cfg.annotation.text_bold = b;
+                    }
+                }
+                "anno_text_italic" => {
+                    if let Ok(b) = val.parse::<bool>() {
+                        cfg.annotation.text_italic = b;
+                    }
+                }
+                "anno_text_outline" => {
+                    if let Ok(b) = val.parse::<bool>() {
+                        cfg.annotation.text_outline = b;
+                    }
+                }
+                "anno_step_format" => {
+                    cfg.annotation.step_format = parse_step_format(&unescape_toml(val));
+                }
+                "anno_step_size" => {
+                    if let Ok(n) = val.parse::<u32>() {
+                        cfg.annotation.step_size = n.clamp(18, 90);
+                    }
+                }
+                "anno_mosaic_mode" => {
+                    cfg.annotation.mosaic_mode = parse_stroke_mode(&unescape_toml(val));
+                }
+                "anno_mosaic_effect" => {
+                    cfg.annotation.mosaic_effect = parse_mosaic_effect(&unescape_toml(val));
+                }
+                "anno_mosaic_strength" => {
+                    if let Ok(n) = val.parse::<u32>() {
+                        cfg.annotation.mosaic_strength = n.clamp(4, 48);
+                    }
+                }
+                "anno_mosaic_brush_size" => {
+                    if let Ok(n) = val.parse::<u32>() {
+                        cfg.annotation.mosaic_brush_size = n.clamp(6, 100);
+                    }
+                }
+                "anno_eraser_mode" => {
+                    cfg.annotation.eraser_mode = parse_stroke_mode(&unescape_toml(val));
+                }
+                "anno_eraser_size" => {
+                    if let Ok(n) = val.parse::<u32>() {
+                        cfg.annotation.eraser_size = n.clamp(6, 100);
+                    }
+                }
+                "anno_watermark_text" => {
+                    let s = unescape_toml(val);
+                    if !s.trim().is_empty() {
+                        cfg.annotation.watermark_text = s;
+                    }
+                }
+                "anno_watermark_color" => {
+                    if let Some(c) = parse_theme_color(&unescape_toml(val)) {
+                        cfg.annotation.watermark_color = c;
+                    }
+                }
+                "anno_watermark_size" => {
+                    if let Ok(n) = val.parse::<u32>() {
+                        cfg.annotation.watermark_size = n.clamp(12, 64);
+                    }
+                }
+                "anno_watermark_opacity" => {
+                    if let Ok(n) = val.parse::<u8>() {
+                        cfg.annotation.watermark_opacity = n.clamp(5, 100);
+                    }
+                }
+                "anno_watermark_angle" => {
+                    if let Ok(n) = val.parse::<i32>() {
+                        if matches!(n, -45 | -30 | 0 | 30) {
+                            cfg.annotation.watermark_angle = n;
+                        }
+                    }
+                }
+                "anno_watermark_spacing" => {
+                    if let Ok(n) = val.parse::<u32>() {
+                        cfg.annotation.watermark_spacing = n.clamp(36, 240);
+                    }
+                }
+                "anno_arrow_group_polyline" => {
+                    if let Ok(b) = val.parse::<bool>() {
+                        cfg.annotation.arrow_group_polyline = b;
+                    }
+                }
+                "anno_text_group_watermark" => {
+                    if let Ok(b) = val.parse::<bool>() {
+                        cfg.annotation.text_group_watermark = b;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !has_interval && !cfg.auto_check_update {
+            cfg.update_check_interval = "manual".into();
+        }
+        if cfg.skipped_version.is_empty() {
+            cfg.skipped_version.clone_from(&cfg.ignored_update_version);
+        }
+        cfg.ignored_update_version.clone_from(&cfg.skipped_version);
+        cfg.auto_check_update = cfg.update_check_interval != "manual";
+        cfg.hotkey_capture_extra =
+            normalize_extra_capture_hotkeys(&cfg.hotkey_capture, cfg.hotkey_capture_extra);
+        cfg.migrate_legacy_translation_fields();
+        cfg
+    }
+}
+
+fn apply_translation_table_value(cfg: &mut AppConfig, table: &str, key: &str, val: &str) -> bool {
+    let value = unescape_toml(val);
+    match (table, key) {
+        ("translation", "provider") => {
+            if matches!(
+                value.as_str(),
+                "ai" | "deepl" | "baidu" | "tencent" | "youdao" | "volcano" | "microsoft"
+            ) {
+                cfg.translation_provider = value;
+            }
+        }
+        ("translation", "target_lang") => {
+            if matches!(value.as_str(), "auto" | "zh-CN" | "en" | "ja" | "ko") {
+                cfg.translation_target_lang = value;
+            }
+        }
+        ("translation.ai", "endpoint") => cfg.translation_ai_endpoint = value,
+        ("translation.ai", "model") => cfg.translation_ai_model = value,
+        ("translation.ai", "api_key") => cfg.translation_ai_api_key = value,
+        ("translation.deepl", "endpoint") => cfg.translation_deepl_endpoint = value,
+        ("translation.deepl", "api_key") => cfg.translation_deepl_api_key = value,
+        ("translation.baidu", "app_id") => cfg.translation_baidu_app_id = value,
+        ("translation.baidu", "secret_key") => cfg.translation_baidu_secret_key = value,
+        ("translation.tencent", "secret_id") => cfg.translation_tencent_secret_id = value,
+        ("translation.tencent", "secret_key") => cfg.translation_tencent_secret_key = value,
+        ("translation.tencent", "region") => cfg.translation_tencent_region = value,
+        ("translation.youdao", "app_id") => cfg.translation_youdao_app_id = value,
+        ("translation.youdao", "secret_key") => cfg.translation_youdao_secret_key = value,
+        ("translation.volcano", "access_key") => cfg.translation_volcano_access_key = value,
+        ("translation.volcano", "secret_key") => cfg.translation_volcano_secret_key = value,
+        ("translation.microsoft", "api_key") => cfg.translation_microsoft_key = value,
+        ("translation.microsoft", "region") => cfg.translation_microsoft_region = value,
+        _ => return false,
+    }
+    true
+}
