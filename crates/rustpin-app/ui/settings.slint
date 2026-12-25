@@ -4,7 +4,7 @@ import { SystemPage } from "pages/system_page.slint";
 import { SavePage } from "pages/save_page.slint";
 import { OcrPage } from "pages/ocr_page.slint";
 import { TranslatePage } from "pages/translate_page.slint";
-import { ShortcutsPage } from "pages/shortcuts_page.slint";
+import { ShortcutsPage, ShortcutRowData } from "pages/shortcuts_page.slint";
 import { HistoryPage, HistoryItem } from "pages/history_page.slint";
 import { AboutPage } from "pages/about_page.slint";
 import { TopBanner } from "components/top_banner.slint";
@@ -27,6 +27,7 @@ export {
     CountdownOverlay,
     ToastCard,
     HistoryItem,
+    ShortcutRowData,
     TranslateWindow,
     TranslateWordBox,
     TranslateOverlayBox,
@@ -62,7 +63,12 @@ export component SettingsWindow inherits Window {
     changed dark-mode => { Palette.dark = self.dark-mode; }
 
     in-out property <int> active-tab: 0; // 0系统 1保存 2OCR 3翻译 4快捷键 5历史记录 6关于
-    changed active-tab => { TooltipHost.visible = false; }
+    changed active-tab => {
+        TooltipHost.visible = false;
+        if self.active-tab != 4 && self.recording-target != "" {
+            self.cancel-hotkey-record();
+        }
+    }
     in-out property <string> app-version: "v0.4.1";
     in-out property <string> env-badge-text: "";
     in-out property <bool> has-update-badge: false;
@@ -117,14 +123,12 @@ export component SettingsWindow inherits Window {
     in-out property <bool> trans-test-busy: false;
 
     // 快捷键
-    in-out property <string> hotkey-capture: "F1";
-    in-out property <string> hotkey-quick-copy: "";
-    in-out property <string> hotkey-delayed: "";
-    in-out property <string> hotkey-record: "";
-    in-out property <string> hotkey-pin: "F3";
-    in-out property <string> hotkey-toggle-pins: "";
+    in-out property <int> shortcuts-tab-index: 0;
     in-out property <string> recording-target: "";
-    in-out property <string> hotkey-status-hint: "点击「录制」后直接按下组合键（Esc 取消），修改后即时生效。";
+    in-out property <[ShortcutRowData]> global-shortcuts: [];
+    in-out property <[ShortcutRowData]> sys-common-shortcuts: [];
+    in-out property <[ShortcutRowData]> sys-capture-shortcuts: [];
+    in-out property <[ShortcutRowData]> sys-record-shortcuts: [];
 
     // 历史记录
     in-out property <[HistoryItem]> history-items: [];
@@ -176,7 +180,7 @@ export component SettingsWindow inherits Window {
     callback cancel-hotkey-record();
     callback clear-hotkey(string);
     callback hotkey-key-captured(string, bool, bool, bool);
-    callback hotkey-preset-clicked(string);
+    callback reset-shortcuts-tab(int);
     callback history-category-changed(int);
     callback history-time-range-changed(int);
     callback history-search-changed(string);
@@ -496,19 +500,17 @@ export component SettingsWindow inherits Window {
             if active-tab == 4: ShortcutsPage {
                 width: parent.width;
                 height: parent.height;
-                hotkey-capture <=> root.hotkey-capture;
-                hotkey-quick-copy <=> root.hotkey-quick-copy;
-                hotkey-delayed <=> root.hotkey-delayed;
-                hotkey-record <=> root.hotkey-record;
-                hotkey-pin <=> root.hotkey-pin;
-                hotkey-toggle-pins <=> root.hotkey-toggle-pins;
+                tab-index <=> root.shortcuts-tab-index;
                 recording-target <=> root.recording-target;
-                hotkey-status-hint <=> root.hotkey-status-hint;
+                global-shortcuts: root.global-shortcuts;
+                sys-common-shortcuts: root.sys-common-shortcuts;
+                sys-capture-shortcuts: root.sys-capture-shortcuts;
+                sys-record-shortcuts: root.sys-record-shortcuts;
                 start-hotkey-record(t) => { root.start-hotkey-record(t); }
                 cancel-hotkey-record => { root.cancel-hotkey-record(); }
                 clear-hotkey(t) => { root.clear-hotkey(t); }
                 hotkey-key-captured(k, c, a, s) => { root.hotkey-key-captured(k, c, a, s); }
-                hotkey-preset-clicked(p) => { root.hotkey-preset-clicked(p); }
+                reset-shortcuts-tab(idx) => { root.reset-shortcuts-tab(idx); }
             }
 
             if active-tab == 5: HistoryPage {

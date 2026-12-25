@@ -1,7 +1,10 @@
 //! 手写零依赖 TOML 序列化与反序列化实现。
 
 use rustpin_core::{PhysicalPoint, PhysicalRect, Rgba};
-use rustpin_platform::MAX_EXTRA_CAPTURE_HOTKEYS;
+use rustpin_platform::{
+    DEFAULT_CAPTURE_HOTKEY, DEFAULT_PIN_HOTKEY, DEFAULT_QUICK_COPY_HOTKEY,
+    DEFAULT_TOGGLE_PINS_HOTKEY,
+};
 
 use super::keys::{
     arrow_style_key, escape_toml, format_hex_rgb, line_style_key, mosaic_effect_key,
@@ -9,7 +12,7 @@ use super::keys::{
     parse_shape_kind, parse_step_format, parse_stroke_mode, parse_theme_color, shape_kind_key,
     step_format_key, stroke_mode_key, unescape_toml,
 };
-use super::{normalize_extra_capture_hotkeys, AppConfig};
+use super::AppConfig;
 
 impl AppConfig {
     pub fn to_toml_string(&self) -> String {
@@ -160,16 +163,11 @@ impl AppConfig {
             "record_show_input_hud = {}\n",
             self.record_show_input_hud
         ));
+        out.push_str("shortcuts_v2 = true\n");
         out.push_str(&format!(
             "hotkey_capture = \"{}\"\n",
             escape_toml(&self.hotkey_capture)
         ));
-        if !self.hotkey_capture_extra.is_empty() {
-            out.push_str(&format!(
-                "hotkey_capture_extra = \"{}\"\n",
-                escape_toml(&self.hotkey_capture_extra.join("|"))
-            ));
-        }
         out.push_str(&format!(
             "hotkey_quick_copy = \"{}\"\n",
             escape_toml(&self.hotkey_quick_copy)
@@ -179,8 +177,20 @@ impl AppConfig {
             escape_toml(&self.hotkey_delayed_capture)
         ));
         out.push_str(&format!(
+            "hotkey_fullscreen = \"{}\"\n",
+            escape_toml(&self.hotkey_fullscreen)
+        ));
+        out.push_str(&format!(
             "hotkey_record = \"{}\"\n",
             escape_toml(&self.hotkey_record)
+        ));
+        out.push_str(&format!(
+            "hotkey_demo_canvas = \"{}\"\n",
+            escape_toml(&self.hotkey_demo_canvas)
+        ));
+        out.push_str(&format!(
+            "hotkey_image_editor = \"{}\"\n",
+            escape_toml(&self.hotkey_image_editor)
         ));
         out.push_str(&format!(
             "hotkey_pin = \"{}\"\n",
@@ -189,6 +199,14 @@ impl AppConfig {
         out.push_str(&format!(
             "hotkey_toggle_pins = \"{}\"\n",
             escape_toml(&self.hotkey_toggle_pins)
+        ));
+        out.push_str(&format!(
+            "hotkey_restore_pin = \"{}\"\n",
+            escape_toml(&self.hotkey_restore_pin)
+        ));
+        out.push_str(&format!(
+            "hotkey_open_history = \"{}\"\n",
+            escape_toml(&self.hotkey_open_history)
         ));
         if !self.recent_colors.is_empty() {
             out.push_str(&format!(
@@ -285,6 +303,31 @@ impl AppConfig {
             "anno_text_group_watermark = {}\n",
             a.text_group_watermark
         ));
+        let sc = &self.sys_shortcuts;
+        out.push_str(&format!(
+            "\n[system_shortcuts]\ncopy = \"{}\"\nsave = \"{}\"\nundo = \"{}\"\nredo = \"{}\"\npin = \"{}\"\nselect_all = \"{}\"\ntoggle_snap = \"{}\"\nrestore_selection = \"{}\"\nrepeat_selection = \"{}\"\nruler = \"{}\"\ncopy_color = \"{}\"\ntranslate = \"{}\"\nlong_screenshot = \"{}\"\nrecord_selection = \"{}\"\ntoggle_whiteboard = \"{}\"\nrec_toggle = \"{}\"\nrec_pause = \"{}\"\nrec_system_audio = \"{}\"\nrec_mic_audio = \"{}\"\nrec_annotate = \"{}\"\nrec_hud = \"{}\"\n",
+            escape_toml(&sc.copy),
+            escape_toml(&sc.save),
+            escape_toml(&sc.undo),
+            escape_toml(&sc.redo),
+            escape_toml(&sc.pin),
+            escape_toml(&sc.select_all),
+            escape_toml(&sc.toggle_snap),
+            escape_toml(&sc.restore_selection),
+            escape_toml(&sc.repeat_selection),
+            escape_toml(&sc.ruler),
+            escape_toml(&sc.copy_color),
+            escape_toml(&sc.translate),
+            escape_toml(&sc.long_screenshot),
+            escape_toml(&sc.record_selection),
+            escape_toml(&sc.toggle_whiteboard),
+            escape_toml(&sc.rec_toggle),
+            escape_toml(&sc.rec_pause),
+            escape_toml(&sc.rec_system_audio),
+            escape_toml(&sc.rec_mic_audio),
+            escape_toml(&sc.rec_annotate),
+            escape_toml(&sc.rec_hud),
+        ));
         out.push_str(&format!(
             "\n[translation]\nprovider = \"{}\"\ntarget_lang = \"{}\"\n",
             escape_toml(&self.translation_provider),
@@ -333,6 +376,7 @@ impl AppConfig {
     pub fn from_toml_str(src: &str) -> Self {
         let mut cfg = Self::default();
         let mut has_interval = false;
+        let mut shortcuts_v2 = false;
         let mut table = String::new();
         for raw in src.lines() {
             let line = raw.trim();
@@ -349,6 +393,9 @@ impl AppConfig {
             };
             let key = k.trim();
             let val = v.trim();
+            if apply_system_shortcuts_table_value(&mut cfg, &table, key, val) {
+                continue;
+            }
             if apply_translation_table_value(&mut cfg, &table, key, val) {
                 continue;
             }
@@ -568,22 +615,25 @@ impl AppConfig {
                 "translation_microsoft_region" => {
                     cfg.translation_microsoft_region = unescape_toml(val)
                 }
+                "shortcuts_v2" => {
+                    if let Ok(b) = val.parse::<bool>() {
+                        shortcuts_v2 = b;
+                    }
+                }
                 "hotkey_capture" => cfg.hotkey_capture = unescape_toml(val),
                 "hotkey_capture_extra" => {
-                    let s = unescape_toml(val);
-                    cfg.hotkey_capture_extra = s
-                        .split('|')
-                        .map(str::trim)
-                        .filter(|k| !k.is_empty())
-                        .take(MAX_EXTRA_CAPTURE_HOTKEYS)
-                        .map(ToString::to_string)
-                        .collect();
+                    // 旧版多快捷键字段已废弃，读取时平滑忽略
                 }
                 "hotkey_quick_copy" => cfg.hotkey_quick_copy = unescape_toml(val),
                 "hotkey_delayed_capture" => cfg.hotkey_delayed_capture = unescape_toml(val),
+                "hotkey_fullscreen" => cfg.hotkey_fullscreen = unescape_toml(val),
                 "hotkey_record" => cfg.hotkey_record = unescape_toml(val),
+                "hotkey_demo_canvas" => cfg.hotkey_demo_canvas = unescape_toml(val),
+                "hotkey_image_editor" => cfg.hotkey_image_editor = unescape_toml(val),
                 "hotkey_pin" => cfg.hotkey_pin = unescape_toml(val),
                 "hotkey_toggle_pins" => cfg.hotkey_toggle_pins = unescape_toml(val),
+                "hotkey_restore_pin" => cfg.hotkey_restore_pin = unescape_toml(val),
+                "hotkey_open_history" => cfg.hotkey_open_history = unescape_toml(val),
                 "recent_colors" => {
                     let s = unescape_toml(val);
                     cfg.recent_colors = s
@@ -765,11 +815,62 @@ impl AppConfig {
         }
         cfg.ignored_update_version.clone_from(&cfg.skipped_version);
         cfg.auto_check_update = cfg.update_check_interval != "manual";
-        cfg.hotkey_capture_extra =
-            normalize_extra_capture_hotkeys(&cfg.hotkey_capture, cfg.hotkey_capture_extra);
+        // 旧版配置把默认全局快捷键写成空串并由运行时隐式回退；迁移一次以保持升级后原有默认键位不变。
+        if !shortcuts_v2 {
+            if cfg.hotkey_capture.trim().is_empty() {
+                cfg.hotkey_capture = DEFAULT_CAPTURE_HOTKEY.into();
+            }
+            if cfg.hotkey_quick_copy.trim().is_empty() {
+                cfg.hotkey_quick_copy = DEFAULT_QUICK_COPY_HOTKEY.into();
+            }
+            if cfg.hotkey_pin.trim().is_empty() {
+                cfg.hotkey_pin = DEFAULT_PIN_HOTKEY.into();
+            }
+            if cfg.hotkey_toggle_pins.trim().is_empty() {
+                cfg.hotkey_toggle_pins = DEFAULT_TOGGLE_PINS_HOTKEY.into();
+            }
+        }
         cfg.migrate_legacy_translation_fields();
         cfg
     }
+}
+
+fn apply_system_shortcuts_table_value(
+    cfg: &mut AppConfig,
+    table: &str,
+    key: &str,
+    val: &str,
+) -> bool {
+    if table != "system_shortcuts" {
+        return false;
+    }
+    let value = unescape_toml(val);
+    let sc = &mut cfg.sys_shortcuts;
+    match key {
+        "copy" => sc.copy = value,
+        "save" => sc.save = value,
+        "undo" => sc.undo = value,
+        "redo" => sc.redo = value,
+        "pin" => sc.pin = value,
+        "select_all" => sc.select_all = value,
+        "toggle_snap" => sc.toggle_snap = value,
+        "restore_selection" => sc.restore_selection = value,
+        "repeat_selection" => sc.repeat_selection = value,
+        "ruler" => sc.ruler = value,
+        "copy_color" => sc.copy_color = value,
+        "translate" => sc.translate = value,
+        "long_screenshot" => sc.long_screenshot = value,
+        "record_selection" => sc.record_selection = value,
+        "toggle_whiteboard" => sc.toggle_whiteboard = value,
+        "rec_toggle" => sc.rec_toggle = value,
+        "rec_pause" => sc.rec_pause = value,
+        "rec_system_audio" => sc.rec_system_audio = value,
+        "rec_mic_audio" => sc.rec_mic_audio = value,
+        "rec_annotate" => sc.rec_annotate = value,
+        "rec_hud" => sc.rec_hud = value,
+        _ => return false,
+    }
+    true
 }
 
 fn apply_translation_table_value(cfg: &mut AppConfig, table: &str, key: &str, val: &str) -> bool {

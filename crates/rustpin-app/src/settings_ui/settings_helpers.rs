@@ -8,14 +8,14 @@ use std::sync::atomic::Ordering;
 
 use rustpin_core::{PhysicalPoint, PhysicalRect};
 use rustpin_ocr::model_file_names;
-use rustpin_platform::parse_hotkey;
-use slint::{Color, ComponentHandle};
+use rustpin_platform::format_hotkey_display;
+use slint::{Color, ComponentHandle, ModelRc, VecModel};
 
 use crate::config::AppConfig;
 use crate::theme;
 use crate::updater::{cached_available_update, CURRENT_VERSION};
 
-use super::{SettingsWindow, PP_OCR_DOWNLOADING};
+use super::{SettingsWindow, ShortcutRowData, PP_OCR_DOWNLOADING};
 
 pub(super) fn config_prefers_dark(cfg: &AppConfig) -> bool {
     match cfg.theme_mode.as_str() {
@@ -237,13 +237,8 @@ pub(super) fn apply_config_to_ui(win: &SettingsWindow, cfg: &AppConfig) {
     ));
     sync_translation_provider_to_ui(win, cfg);
 
-    // 快捷键
-    win.set_hotkey_capture(cfg.hotkey_capture.clone().into());
-    win.set_hotkey_quick_copy(cfg.hotkey_quick_copy.clone().into());
-    win.set_hotkey_delayed(cfg.hotkey_delayed_capture.clone().into());
-    win.set_hotkey_record(cfg.hotkey_record.clone().into());
-    win.set_hotkey_pin(cfg.hotkey_pin.clone().into());
-    win.set_hotkey_toggle_pins(cfg.hotkey_toggle_pins.clone().into());
+    // 快捷键（全局 + 系统）
+    sync_shortcuts_to_ui(win, cfg);
 
     // 关于 / 更新
     let interval_idx = match cfg.update_check_interval.as_str() {
@@ -264,54 +259,199 @@ pub(super) fn apply_config_to_ui(win: &SettingsWindow, cfg: &AppConfig) {
     }
 }
 
-/// 将 Slint `key-pressed` 传入的 `event.text` 与修饰键转换为标准快捷键字符串。
-pub(super) fn slint_key_to_hotkey_spec(
-    key_text: &str,
-    ctrl: bool,
-    alt: bool,
-    shift: bool,
-) -> Option<String> {
+fn build_shortcut_model(rows: &[(&str, &str, &str, &str)]) -> ModelRc<ShortcutRowData> {
+    let items: Vec<ShortcutRowData> = rows
+        .iter()
+        .map(|&(id, title, tooltip, raw)| ShortcutRowData {
+            id: id.into(),
+            title: title.into(),
+            tooltip: tooltip.into(),
+            display_value: format_hotkey_display(raw).into(),
+        })
+        .collect();
+    ModelRc::new(VecModel::from(items))
+}
+
+/// 将全局与系统快捷键同步至设置中心双 Tab 列表（仅对非显而易见的功能提供悬浮提示说明）。
+pub(super) fn sync_shortcuts_to_ui(win: &SettingsWindow, cfg: &AppConfig) {
+    let sc = &cfg.sys_shortcuts;
+    let global_rows: [(&str, &str, &str, &str); 11] = [
+        ("global_capture", "开始截图", "", &cfg.hotkey_capture),
+        (
+            "global_quick_copy",
+            "快速复制选区",
+            "框选后直接复制到剪贴板，不弹出工具栏",
+            &cfg.hotkey_quick_copy,
+        ),
+        (
+            "global_delayed",
+            "延迟截图",
+            "倒计时 3 秒后截取桌面，适合抓取悬浮菜单",
+            &cfg.hotkey_delayed_capture,
+        ),
+        ("global_fullscreen", "截取全屏", "", &cfg.hotkey_fullscreen),
+        ("global_record", "屏幕录制", "", &cfg.hotkey_record),
+        (
+            "global_demo_canvas",
+            "演示画布",
+            "全屏桌面标注与白板演示",
+            &cfg.hotkey_demo_canvas,
+        ),
+        (
+            "global_image_editor",
+            "图片编辑",
+            "打开独立图像编辑器，支持导入或拖入图片",
+            &cfg.hotkey_image_editor,
+        ),
+        (
+            "global_pin",
+            "剪贴板贴图",
+            "将剪贴板中的图片、文本或色值贴到桌面",
+            &cfg.hotkey_pin,
+        ),
+        (
+            "global_toggle_pins",
+            "显示 / 隐藏所有贴图",
+            "",
+            &cfg.hotkey_toggle_pins,
+        ),
+        (
+            "global_restore_pin",
+            "恢复上次关闭的贴图",
+            "",
+            &cfg.hotkey_restore_pin,
+        ),
+        (
+            "global_open_history",
+            "打开历史记录",
+            "",
+            &cfg.hotkey_open_history,
+        ),
+    ];
+    let sys_common_rows: [(&str, &str, &str, &str); 6] = [
+        ("sys_copy", "复制", "", &sc.copy),
+        ("sys_save", "保存", "", &sc.save),
+        ("sys_undo", "撤销", "", &sc.undo),
+        ("sys_redo", "重做", "", &sc.redo),
+        ("sys_pin", "贴图", "", &sc.pin),
+        ("sys_select_all", "全选", "", &sc.select_all),
+    ];
+    let sys_capture_rows: [(&str, &str, &str, &str); 9] = [
+        (
+            "sys_toggle_snap",
+            "切换窗口吸附",
+            "在窗口级与界面元素级智能吸附之间切换",
+            &sc.toggle_snap,
+        ),
+        (
+            "sys_restore_selection",
+            "恢复上次选区",
+            "",
+            &sc.restore_selection,
+        ),
+        (
+            "sys_repeat_selection",
+            "重复上次选区并复制",
+            "",
+            &sc.repeat_selection,
+        ),
+        (
+            "sys_ruler",
+            "像素标尺",
+            "开启或关闭截图时的屏幕像素测距标尺",
+            &sc.ruler,
+        ),
+        ("sys_copy_color", "复制色值", "", &sc.copy_color),
+        (
+            "sys_translate",
+            "翻译 / OCR 贴字",
+            "识别选区文字并支持行内翻译与贴字",
+            &sc.translate,
+        ),
+        ("sys_long_screenshot", "长截图", "", &sc.long_screenshot),
+        ("sys_record_selection", "录制选区", "", &sc.record_selection),
+        (
+            "sys_toggle_whiteboard",
+            "切换白板",
+            "演示画布中切换桌面底图与纯白板",
+            &sc.toggle_whiteboard,
+        ),
+    ];
+    let sys_record_rows: [(&str, &str, &str, &str); 6] = [
+        (
+            "sys_rec_toggle",
+            "开始 / 停止录屏",
+            "仅在区域录屏开启期间生效",
+            &sc.rec_toggle,
+        ),
+        ("sys_rec_pause", "暂停 / 继续录屏", "", &sc.rec_pause),
+        (
+            "sys_rec_system_audio",
+            "打开 / 关闭系统声音",
+            "开始录制前切换系统内录声音",
+            &sc.rec_system_audio,
+        ),
+        (
+            "sys_rec_mic_audio",
+            "打开 / 关闭麦克风",
+            "开始录制前切换麦克风录音",
+            &sc.rec_mic_audio,
+        ),
+        (
+            "sys_rec_annotate",
+            "开启 / 退出录屏标注",
+            "在绘制标注与鼠标穿透状态间切换",
+            &sc.rec_annotate,
+        ),
+        (
+            "sys_rec_hud",
+            "开启 / 关闭键鼠提示",
+            "切换录屏画面中的实时键鼠按键提示",
+            &sc.rec_hud,
+        ),
+    ];
+
+    win.set_global_shortcuts(build_shortcut_model(&global_rows));
+    win.set_sys_common_shortcuts(build_shortcut_model(&sys_common_rows));
+    win.set_sys_capture_shortcuts(build_shortcut_model(&sys_capture_rows));
+    win.set_sys_record_shortcuts(build_shortcut_model(&sys_record_rows));
+}
+
+/// 将 Slint `key-pressed` 传入的 `event.text` 转换为通用 Win32 风格虚拟键码。
+pub(super) fn slint_key_to_vk(key_text: &str) -> Option<u32> {
     let mut chars = key_text.chars();
     let ch = chars.next()?;
     if chars.next().is_some() {
         return None;
     }
-    let key_name = match ch {
-        // Slint 内部 Private Use Area 功能键与方向键映射
-        '\u{F704}'..='\u{F71B}' => {
-            let n = (ch as u32) - 0xF704 + 1;
-            format!("F{n}")
-        }
-        '\u{F700}' => "Up".to_string(),
-        '\u{F701}' => "Down".to_string(),
-        '\u{F702}' => "Left".to_string(),
-        '\u{F703}' => "Right".to_string(),
-        '\u{F727}' => "Insert".to_string(),
-        '\u{007F}' | '\u{F728}' => "Delete".to_string(),
-        '\u{F729}' => "Home".to_string(),
-        '\u{F72B}' => "End".to_string(),
-        '\u{F72C}' => "PageUp".to_string(),
-        '\u{F72D}' => "PageDown".to_string(),
-        '\t' => "Tab".to_string(),
-        ' ' => "Space".to_string(),
-        c if c.is_ascii_alphanumeric() => c.to_ascii_uppercase().to_string(),
-        '`' | '~' => "~".to_string(),
-        ',' | '.' | '-' | '=' | '[' | ']' | ';' | '\'' | '/' | '\\' => ch.to_string(),
-        _ => return None,
-    };
-    let mut parts = Vec::with_capacity(4);
-    if ctrl {
-        parts.push("Ctrl");
+    match ch {
+        '\u{F704}'..='\u{F71B}' => Some(0x70 + (ch as u32) - 0xF704),
+        '\u{F700}' => Some(0x26),
+        '\u{F701}' => Some(0x28),
+        '\u{F702}' => Some(0x25),
+        '\u{F703}' => Some(0x27),
+        '\u{F727}' => Some(0x2D),
+        '\u{007F}' | '\u{F728}' => Some(0x2E),
+        '\u{F729}' => Some(0x24),
+        '\u{F72B}' => Some(0x23),
+        '\u{F72C}' => Some(0x21),
+        '\u{F72D}' => Some(0x22),
+        '\t' => Some(0x09),
+        ' ' => Some(0x20),
+        c if c.is_ascii_alphanumeric() => Some(c.to_ascii_uppercase() as u32),
+        '`' | '~' => Some(0xC0),
+        ',' => Some(0xBC),
+        '.' => Some(0xBE),
+        '-' => Some(0xBD),
+        '=' => Some(0xBB),
+        '[' => Some(0xDB),
+        ']' => Some(0xDD),
+        ';' => Some(0xBA),
+        '\'' => Some(0xDE),
+        '/' => Some(0xBF),
+        '\\' => Some(0xDC),
+        _ => None,
     }
-    if alt {
-        parts.push("Alt");
-    }
-    if shift {
-        parts.push("Shift");
-    }
-    parts.push(&key_name);
-    let candidate = parts.join("+");
-    parse_hotkey(&candidate).map(|p| p.label)
 }
 
 pub(super) fn format_bytes_mb(bytes: u64) -> String {

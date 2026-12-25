@@ -19,13 +19,18 @@ use tracing::warn;
 pub use error::PlatformError;
 pub use filter::parse_file_filter;
 pub use hotkey_parse::{
-    format_hotkey, format_hotkey_with_meta, is_capture_hotkey_id, parse_hotkey, HotKeyModifiers,
-    ParsedHotKey, DEFAULT_CAPTURE_HOTKEY, DEFAULT_PIN_HOTKEY, DEFAULT_QUICK_COPY_HOTKEY,
-    DEFAULT_TOGGLE_PINS_HOTKEY, HOTKEY_CAPTURE_EXTRA_BASE_ID, HOTKEY_CAPTURE_ID,
-    HOTKEY_DELAYED_CAPTURE_ID, HOTKEY_PIN_ID, HOTKEY_QUICK_COPY_ID, HOTKEY_RECORD_ID,
-    HOTKEY_TOGGLE_PINS_ID, MAX_EXTRA_CAPTURE_HOTKEYS,
+    format_hotkey, format_hotkey_display, format_hotkey_with_meta, format_mouse_hotkey,
+    format_system_hotkey, parse_hotkey, parse_system_hotkey, HotKeyModifiers, HotKeyTrigger,
+    MouseButtonKey, ParsedHotKey, DEFAULT_CAPTURE_HOTKEY, DEFAULT_PIN_HOTKEY,
+    DEFAULT_QUICK_COPY_HOTKEY, DEFAULT_TOGGLE_PINS_HOTKEY, HOTKEY_CAPTURE_ID,
+    HOTKEY_DELAYED_CAPTURE_ID, HOTKEY_DEMO_CANVAS_ID, HOTKEY_FULLSCREEN_ID, HOTKEY_IMAGE_EDITOR_ID,
+    HOTKEY_OPEN_HISTORY_ID, HOTKEY_PIN_ID, HOTKEY_QUICK_COPY_ID, HOTKEY_RECORD_ID,
+    HOTKEY_REC_ANNOTATE_ID, HOTKEY_REC_HUD_ID, HOTKEY_REC_MIC_AUDIO_ID, HOTKEY_REC_PAUSE_ID,
+    HOTKEY_REC_SYS_AUDIO_ID, HOTKEY_REC_TOGGLE_ID, HOTKEY_RESTORE_PIN_ID, HOTKEY_TOGGLE_PINS_ID,
 };
 pub use platform::NativePlatform;
+#[cfg(target_os = "windows")]
+pub use platform::{HotkeyCaptureEvent, HotkeyCaptureGuard};
 pub use traits::{
     ClipboardContent, ClipboardService, DialogService, DisplayService, HotKeyHandle, InstanceLock,
     Platform, SnapWindow, SystemService, TrayHandle, TrayMenuState, WindowHandle, WindowService,
@@ -66,81 +71,26 @@ impl SingleInstance {
 pub struct HotKeyRegistration(<NativePlatform as Platform>::HotKey);
 
 impl HotKeyRegistration {
-    pub fn register_capture(owner: WindowHandle, preferred: &str) -> Result<Self, PlatformError> {
-        Self::register_single(owner, HOTKEY_CAPTURE_ID, preferred, DEFAULT_CAPTURE_HOTKEY)
-    }
-
-    pub fn register_capture_extra(
-        owner: WindowHandle,
-        index: usize,
-        spec: &str,
-    ) -> Result<Self, PlatformError> {
-        if index >= MAX_EXTRA_CAPTURE_HOTKEYS || spec.trim().is_empty() {
-            return Err(PlatformError::HotkeyRegistrationFailed);
-        }
-        Self::register_spec(owner, HOTKEY_CAPTURE_EXTRA_BASE_ID + index as i32, spec)
-    }
-
-    pub fn register_quick_copy(
-        owner: WindowHandle,
-        preferred: &str,
-    ) -> Result<Self, PlatformError> {
-        Self::register_single(
-            owner,
-            HOTKEY_QUICK_COPY_ID,
-            preferred,
-            DEFAULT_QUICK_COPY_HOTKEY,
-        )
-    }
-
-    pub fn register_delayed_capture(
-        owner: WindowHandle,
-        spec: &str,
-    ) -> Result<Self, PlatformError> {
-        Self::register_spec(owner, HOTKEY_DELAYED_CAPTURE_ID, spec)
-    }
-
-    pub fn register_record(owner: WindowHandle, spec: &str) -> Result<Self, PlatformError> {
-        Self::register_spec(owner, HOTKEY_RECORD_ID, spec)
-    }
-
-    pub fn register_pin(owner: WindowHandle, preferred: &str) -> Result<Self, PlatformError> {
-        Self::register_single(owner, HOTKEY_PIN_ID, preferred, DEFAULT_PIN_HOTKEY)
-    }
-
-    pub fn register_toggle_pins(
-        owner: WindowHandle,
-        preferred: &str,
-    ) -> Result<Self, PlatformError> {
-        Self::register_single(
-            owner,
-            HOTKEY_TOGGLE_PINS_ID,
-            preferred,
-            DEFAULT_TOGGLE_PINS_HOTKEY,
-        )
-    }
-
-    fn register_single(
-        owner: WindowHandle,
-        id: i32,
-        preferred: &str,
-        default_spec: &str,
-    ) -> Result<Self, PlatformError> {
-        let target = preferred.trim();
-        let spec = if target.is_empty() {
-            default_spec
-        } else {
-            target
-        };
-        Self::register_spec(owner, id, spec)
-    }
-
-    fn register_spec(owner: WindowHandle, id: i32, spec: &str) -> Result<Self, PlatformError> {
+    /// 按指定 ID 与快捷键文本注册全局热键（文本为空直接返回 `Err`，不静默回退默认值）。
+    pub fn register_by_id(owner: WindowHandle, id: i32, spec: &str) -> Result<Self, PlatformError> {
         let Some(parsed) = parse_hotkey(spec) else {
             warn!("invalid hotkey '{spec}'");
             return Err(PlatformError::HotkeyRegistrationFailed);
         };
         <NativePlatform as Platform>::HotKey::register(owner, id, &parsed).map(Self)
+    }
+
+    /// 若 `spec` 非空则注册，留空返回 `Ok(None)` 表示用户已显式清空解绑。
+    pub fn register_optional(
+        owner: WindowHandle,
+        id: i32,
+        spec: &str,
+    ) -> Result<Option<Self>, PlatformError> {
+        let trimmed = spec.trim();
+        if trimmed.is_empty() {
+            return Ok(None);
+        }
+        Self::register_by_id(owner, id, trimmed).map(Some)
     }
 
     pub fn id(&self) -> i32 {
@@ -150,6 +100,48 @@ impl HotKeyRegistration {
     pub fn label(&self) -> &str {
         self.0.label()
     }
+
+    /// 返回面向 UI / 托盘菜单展示的可读快捷键名称（如 `鼠标中键`、`Ctrl+鼠标侧键1`）。
+    pub fn display_label(&self) -> String {
+        format_hotkey_display(self.0.label())
+    }
+}
+
+/// 非 Windows 平台的快捷键实时捕获占位类型（保持跨平台编译兼容）。
+#[cfg(not(target_os = "windows"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HotkeyCaptureEvent {
+    Key {
+        vk: u16,
+        ctrl: bool,
+        alt: bool,
+        shift: bool,
+    },
+    Mouse {
+        button: MouseButtonKey,
+        ctrl: bool,
+        alt: bool,
+        shift: bool,
+    },
+    Clear,
+    Cancel,
+}
+
+#[cfg(not(target_os = "windows"))]
+pub struct HotkeyCaptureGuard;
+
+#[cfg(not(target_os = "windows"))]
+impl HotkeyCaptureGuard {
+    pub fn start(_callback: impl Fn(HotkeyCaptureEvent) + Send + Sync + 'static) -> Self {
+        Self
+    }
+}
+
+/// 启动底层实时按键/鼠标捕获（用于设置中心快捷键录制，Drop 返回值即停止）。
+pub fn start_hotkey_capture(
+    callback: impl Fn(HotkeyCaptureEvent) + Send + Sync + 'static,
+) -> HotkeyCaptureGuard {
+    HotkeyCaptureGuard::start(callback)
 }
 
 /// 跨平台系统剪贴板变更监听守卫（Drop 时自动注销）。

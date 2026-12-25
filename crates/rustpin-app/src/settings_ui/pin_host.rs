@@ -481,11 +481,26 @@ pub(super) fn spawn_pin_on_slint_thread(
     }
     win.on_shortcut_pressed(move |key, ctrl, shift| {
         let k = key.as_str();
+        if k == "Escape" {
+            execute_pin_action(id, "close");
+            return;
+        }
+        if let Some(vk) = super::settings_helpers::slint_key_to_vk(k) {
+            let sc = crate::config::current_system_shortcuts();
+            if crate::config::matches_system_key(&sc.copy, vk, ctrl, false, shift) {
+                execute_pin_action(id, "copy");
+                return;
+            }
+            if crate::config::matches_system_key(&sc.save, vk, ctrl, false, shift) {
+                execute_pin_action(id, "save");
+                return;
+            }
+            if crate::config::matches_system_key(&sc.translate, vk, ctrl, false, shift) {
+                execute_pin_action(id, "ocr");
+                return;
+            }
+        }
         match (k, ctrl, shift) {
-            ("Escape", _, _) => execute_pin_action(id, "close"),
-            ("c" | "C", true, _) => execute_pin_action(id, "copy"),
-            ("s" | "S", true, _) => execute_pin_action(id, "save"),
-            ("t" | "T", false, _) => execute_pin_action(id, "ocr"),
             ("q" | "Q", false, _) => execute_pin_action(id, "qr"),
             ("e" | "E", false, _) => execute_pin_action(id, "annotate"),
             ("r" | "R", false, true) => execute_pin_action(id, "rotate_ccw"),

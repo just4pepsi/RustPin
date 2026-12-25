@@ -9,12 +9,17 @@ use rustpin_ocr::{
     AiVisionOcrConfig, AiVisionOcrEngine,
 };
 use rustpin_platform::{
-    pick_file_dialog, pick_folder_dialog, save_file_dialog, write_text_to_clipboard, WindowHandle,
+    format_hotkey, format_hotkey_display, format_mouse_hotkey, format_system_hotkey,
+    pick_file_dialog, pick_folder_dialog, save_file_dialog, start_hotkey_capture,
+    write_text_to_clipboard, HotkeyCaptureEvent, WindowHandle,
 };
 use slint::{Color, ComponentHandle};
 use tracing::warn;
 
-use crate::config::{apply_auto_start, AppConfig, DataDirSwitchOutcome};
+use crate::config::{
+    apply_auto_start, find_shortcut_conflict, reset_global_shortcuts, reset_system_shortcuts,
+    set_shortcut_value, shortcut_meta, AppConfig, DataDirSwitchOutcome,
+};
 use crate::updater::{
     cached_available_update, check_latest_release, download_and_install,
     sync_cached_from_check_result, AvailableUpdate, UpdateSourcePref,
@@ -24,7 +29,7 @@ use super::history_host::{bind_history_callbacks, sync_history_page_for_win};
 use super::settings_helpers::{
     apply_config_to_ui, apply_settings_window_position, config_prefers_dark, format_bytes_mb,
     open_folder, open_url, os_env_badge_and_copy_text, pp_ocr_status_summary,
-    read_settings_window_pos, should_skip_pos_save, slint_key_to_hotkey_spec,
+    read_settings_window_pos, should_skip_pos_save, slint_key_to_vk, sync_shortcuts_to_ui,
     sync_translation_provider_to_ui,
 };
 use super::{
@@ -75,9 +80,10 @@ pub(super) fn ensure_settings_window(
         win.window().on_close_requested(move || {
             IS_OPEN.store(false, Ordering::SeqCst);
             HISTORY_OPEN.store(false, Ordering::SeqCst);
-            RECORDING_HOTKEY.store(false, Ordering::SeqCst);
+            stop_hotkey_recording_state();
             *reset_flag.borrow_mut() = false;
             if let Some(w) = win_weak.upgrade() {
+                w.set_recording_target("".into());
                 let current_pos = read_settings_window_pos(&w);
                 let persist_pos = SLINT_CTX.with(|slot| {
                     let mut borrow = slot.borrow_mut();
@@ -295,26 +301,32 @@ pub(super) fn ensure_settings_window(
         });
     }
 
-    // 快捷键快捷预设 / 录制 / 清空
+    // 快捷键录制（支持键盘组合、功能键、鼠标中键/侧键/宏键）/ 清空 / 恢复当前页默认
     {
         let win_weak = win.as_weak();
         win.on_start_hotkey_record(move |target| {
             RECORDING_HOTKEY.store(true, Ordering::SeqCst);
+            let guard = start_hotkey_capture(|ev| {
+                send_ui_cmd(UiCmd::HotkeyCaptured(ev));
+            });
+            SLINT_CTX.with(|slot| {
+                if let Some(ctx) = slot.borrow_mut().as_mut() {
+                    ctx.hotkey_capture_guard = Some(guard);
+                }
+            });
             if let Some(w) = win_weak.upgrade() {
                 w.set_recording_target(target);
-                w.set_hotkey_status_hint("正在录制快捷键：请按下组合键，按 Esc 取消。".into());
+                w.set_notice_text("".into());
+                w.set_notice_is_error(false);
             }
         });
     }
     {
         let win_weak = win.as_weak();
         win.on_cancel_hotkey_record(move || {
-            RECORDING_HOTKEY.store(false, Ordering::SeqCst);
+            stop_hotkey_recording_state();
             if let Some(w) = win_weak.upgrade() {
                 w.set_recording_target("".into());
-                w.set_hotkey_status_hint(
-                    "点击「录制」后直接按下组合键（Esc 取消），修改后即时生效。".into(),
-                );
             }
         });
     }
@@ -323,19 +335,15 @@ pub(super) fn ensure_settings_window(
         let st = state.clone();
         win.on_clear_hotkey(move |target| {
             let mut cfg = st.borrow_mut();
-            match target.as_str() {
-                "quick_copy" => cfg.hotkey_quick_copy.clear(),
-                "delayed" => cfg.hotkey_delayed_capture.clear(),
-                "record" => cfg.hotkey_record.clear(),
-                "toggle_pins" => cfg.hotkey_toggle_pins.clear(),
-                _ => return,
+            if !set_shortcut_value(&mut cfg, target.as_str(), String::new()) {
+                return;
             }
             let cloned = cfg.clone();
             drop(cfg);
             request_save(cloned.clone());
             if let Some(w) = win_weak.upgrade() {
-                apply_config_to_ui(&w, &cloned);
-                w.set_notice_text("已清空快捷键绑定".into());
+                sync_shortcuts_to_ui(&w, &cloned);
+                w.set_notice_text("已清空快捷键".into());
                 w.set_notice_is_error(false);
             }
         });
@@ -344,64 +352,47 @@ pub(super) fn ensure_settings_window(
         let win_weak = win.as_weak();
         let st = state.clone();
         win.on_hotkey_key_captured(move |key_text, ctrl, alt, shift| {
-            let Some(w) = win_weak.upgrade() else {
-                return;
-            };
-            let target = w.get_recording_target().to_string();
-            if target.is_empty() {
+            // Windows 平台由 Raw Input 统一接管键盘与鼠标录制，此处仅作为非 Windows 兜底。
+            if cfg!(target_os = "windows") {
                 return;
             }
-            let Some(combo) = slint_key_to_hotkey_spec(key_text.as_str(), ctrl, alt, shift) else {
-                w.set_hotkey_status_hint(
-                    "不支持单独使用普通字母/数字/空格，请搭配 Ctrl / Alt / Shift，或使用 F1~F24。"
-                        .into(),
+            let Some(vk) = slint_key_to_vk(key_text.as_str()) else {
+                return;
+            };
+            if let Some(w) = win_weak.upgrade() {
+                apply_captured_hotkey_event(
+                    &w,
+                    &st,
+                    HotkeyCaptureEvent::Key {
+                        vk: vk as u16,
+                        ctrl,
+                        alt,
+                        shift,
+                    },
                 );
-                return;
-            };
-            RECORDING_HOTKEY.store(false, Ordering::SeqCst);
-            let mut cfg = st.borrow_mut();
-            match target.as_str() {
-                "capture" => cfg.hotkey_capture = combo.clone(),
-                "pin" => cfg.hotkey_pin = combo.clone(),
-                "quick_copy" => cfg.hotkey_quick_copy = combo.clone(),
-                "delayed" => cfg.hotkey_delayed_capture = combo.clone(),
-                "record" => cfg.hotkey_record = combo.clone(),
-                "toggle_pins" => cfg.hotkey_toggle_pins = combo.clone(),
-                _ => return,
             }
-            let cloned = cfg.clone();
-            drop(cfg);
-            request_save(cloned.clone());
-            w.set_recording_target("".into());
-            apply_config_to_ui(&w, &cloned);
-            w.set_notice_text(format!("已绑定快捷键 {combo}").into());
-            w.set_notice_is_error(false);
-            w.set_hotkey_status_hint(
-                "点击「录制」后直接按下组合键（Esc 取消），修改后即时生效。".into(),
-            );
         });
     }
     {
         let win_weak = win.as_weak();
         let st = state.clone();
-        win.on_hotkey_preset_clicked(move |spec| {
-            let Some((kind, combo)) = spec.split_once(':') else {
-                return;
-            };
-            RECORDING_HOTKEY.store(false, Ordering::SeqCst);
+        win.on_reset_shortcuts_tab(move |tab_idx| {
+            stop_hotkey_recording_state();
             let mut cfg = st.borrow_mut();
-            match kind {
-                "capture" => cfg.hotkey_capture = combo.to_string(),
-                "pin" => cfg.hotkey_pin = combo.to_string(),
-                _ => return,
-            }
+            let label = if tab_idx == 1 {
+                reset_system_shortcuts(&mut cfg);
+                "已恢复系统快捷键默认设置"
+            } else {
+                reset_global_shortcuts(&mut cfg);
+                "已恢复全局快捷键默认设置"
+            };
             let cloned = cfg.clone();
             drop(cfg);
             request_save(cloned.clone());
             if let Some(w) = win_weak.upgrade() {
                 w.set_recording_target("".into());
-                apply_config_to_ui(&w, &cloned);
-                w.set_notice_text(format!("已更新快捷键为 {combo}").into());
+                sync_shortcuts_to_ui(&w, &cloned);
+                w.set_notice_text(label.into());
                 w.set_notice_is_error(false);
             }
         });
@@ -861,4 +852,103 @@ pub(super) fn ensure_settings_window(
         return Err(format!("显示 SettingsWindow 失败: {err}"));
     }
     Ok(win)
+}
+
+/// 停止当前快捷键录制状态并立即释放 Raw Input 捕获监听。
+pub(super) fn stop_hotkey_recording_state() {
+    RECORDING_HOTKEY.store(false, Ordering::SeqCst);
+    SLINT_CTX.with(|slot| {
+        if let Some(ctx) = slot.borrow_mut().as_mut() {
+            ctx.hotkey_capture_guard = None;
+        }
+    });
+}
+
+/// 处理录制期间捕获到的键盘或鼠标事件，完成合法性分级校验、冲突检测与持久化保存。
+pub(super) fn apply_captured_hotkey_event(
+    win: &SettingsWindow,
+    state: &std::rc::Rc<std::cell::RefCell<AppConfig>>,
+    event: HotkeyCaptureEvent,
+) {
+    if !RECORDING_HOTKEY.load(Ordering::SeqCst) {
+        return;
+    }
+    let target = win.get_recording_target().to_string();
+    if target.is_empty() {
+        stop_hotkey_recording_state();
+        return;
+    }
+    let Some(meta) = shortcut_meta(&target) else {
+        stop_hotkey_recording_state();
+        win.set_recording_target("".into());
+        return;
+    };
+
+    let combo = match event {
+        HotkeyCaptureEvent::Cancel => {
+            stop_hotkey_recording_state();
+            win.set_recording_target("".into());
+            return;
+        }
+        HotkeyCaptureEvent::Clear => {
+            stop_hotkey_recording_state();
+            let mut cfg = state.borrow_mut();
+            if set_shortcut_value(&mut cfg, &target, String::new()) {
+                let cloned = cfg.clone();
+                drop(cfg);
+                request_save(cloned.clone());
+                win.set_recording_target("".into());
+                sync_shortcuts_to_ui(win, &cloned);
+                win.set_notice_text("已清空快捷键".into());
+                win.set_notice_is_error(false);
+            } else {
+                win.set_recording_target("".into());
+            }
+            return;
+        }
+        HotkeyCaptureEvent::Mouse {
+            button,
+            ctrl,
+            alt,
+            shift,
+        } => format_mouse_hotkey(ctrl, alt, shift, button),
+        HotkeyCaptureEvent::Key {
+            vk,
+            ctrl,
+            alt,
+            shift,
+        } => {
+            let formatted = if meta.scope.requires_global_safety() {
+                format_hotkey(ctrl, alt, shift, vk)
+            } else {
+                format_system_hotkey(ctrl, alt, shift, vk)
+            };
+            let Some(spec) = formatted else {
+                win.set_notice_text("需搭配 Ctrl/Alt/Shift，或使用功能键 / 鼠标键".into());
+                win.set_notice_is_error(true);
+                return;
+            };
+            spec
+        }
+    };
+
+    if let Some(conflict_label) = find_shortcut_conflict(&state.borrow(), &target, &combo) {
+        win.set_notice_text(format!("与「{conflict_label}」冲突，请更换按键").into());
+        win.set_notice_is_error(true);
+        return;
+    }
+
+    stop_hotkey_recording_state();
+    let mut cfg = state.borrow_mut();
+    if !set_shortcut_value(&mut cfg, &target, combo.clone()) {
+        return;
+    }
+    let cloned = cfg.clone();
+    drop(cfg);
+    request_save(cloned.clone());
+    win.set_recording_target("".into());
+    sync_shortcuts_to_ui(win, &cloned);
+    let display = format_hotkey_display(&combo);
+    win.set_notice_text(format!("已设置为 {display}").into());
+    win.set_notice_is_error(false);
 }

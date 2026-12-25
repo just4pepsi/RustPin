@@ -799,8 +799,8 @@ fn compute_shortcut_guide_rect(
 
 pub(super) struct ShortcutGuideLayout {
     pub(super) panel_rect: PhysicalRect,
-    rows: [(&'static str, &'static str); 13],
-    pill_widths: [i32; 13],
+    rows: Vec<(String, &'static str)>,
+    pill_widths: Vec<i32>,
     pad_x: i32,
     pad_y: i32,
     row_h: i32,
@@ -810,6 +810,17 @@ pub(super) struct ShortcutGuideLayout {
     col_gap: i32,
     key_col_w: i32,
     desc_col_w: i32,
+}
+
+fn join_pair_labels(a: &str, b: &str) -> String {
+    let da = rustpin_platform::format_hotkey_display(a);
+    let db = rustpin_platform::format_hotkey_display(b);
+    match (da.is_empty(), db.is_empty()) {
+        (false, false) => format!("{da} / {db}"),
+        (false, true) => da,
+        (true, false) => db,
+        (true, true) => String::new(),
+    }
 }
 
 pub(super) fn compute_shortcut_guide_layout(
@@ -823,21 +834,48 @@ pub(super) fn compute_shortcut_guide_layout(
     } else {
         "切换检测窗口或元素"
     };
-    let rows: [(&'static str, &'static str); 13] = [
-        ("W / A / S / D", "移动鼠标光标"),
-        ("鼠标滚轮", "选择上层或下层 UI 元素"),
-        ("Tab", tab_desc),
-        (", / .", "查看历史记录"),
-        ("R / Shift+R", "恢复 / 重复上次选区"),
-        ("M", "开关屏幕像素标尺"),
-        ("Shift / C", "切换色值格式 / 复制色值"),
-        ("方向键", "微调选区（Shift 调大小）"),
-        ("Ctrl+A", "全屏选中"),
-        ("L / G", "长截图 / 录制视频"),
-        ("T", "识别翻译区域文字"),
-        ("F2", "贴图"),
-        ("Esc / 右键", "取消选区或退出"),
-    ];
+    let sc = crate::config::current_system_shortcuts();
+    let mut rows: Vec<(String, &'static str)> = Vec::with_capacity(13);
+    rows.push(("W / A / S / D".into(), "移动鼠标光标"));
+    rows.push(("鼠标滚轮".into(), "选择上层或下层 UI 元素"));
+    let snap_lbl = rustpin_platform::format_hotkey_display(&sc.toggle_snap);
+    if !snap_lbl.is_empty() {
+        rows.push((snap_lbl, tab_desc));
+    }
+    rows.push((", / .".into(), "查看历史记录"));
+    let sel_lbl = join_pair_labels(&sc.restore_selection, &sc.repeat_selection);
+    if !sel_lbl.is_empty() {
+        rows.push((sel_lbl, "恢复 / 重复上次选区"));
+    }
+    let ruler_lbl = rustpin_platform::format_hotkey_display(&sc.ruler);
+    if !ruler_lbl.is_empty() {
+        rows.push((ruler_lbl, "开关屏幕像素标尺"));
+    }
+    let color_lbl = rustpin_platform::format_hotkey_display(&sc.copy_color);
+    let color_pair = if color_lbl.is_empty() {
+        "Shift".to_string()
+    } else {
+        format!("Shift / {color_lbl}")
+    };
+    rows.push((color_pair, "切换色值格式 / 复制色值"));
+    rows.push(("方向键".into(), "微调选区（Shift 调大小）"));
+    let all_lbl = rustpin_platform::format_hotkey_display(&sc.select_all);
+    if !all_lbl.is_empty() {
+        rows.push((all_lbl, "全屏选中"));
+    }
+    let lg_lbl = join_pair_labels(&sc.long_screenshot, &sc.record_selection);
+    if !lg_lbl.is_empty() {
+        rows.push((lg_lbl, "长截图 / 录制视频"));
+    }
+    let trans_lbl = rustpin_platform::format_hotkey_display(&sc.translate);
+    if !trans_lbl.is_empty() {
+        rows.push((trans_lbl, "识别翻译区域文字"));
+    }
+    let pin_lbl = rustpin_platform::format_hotkey_display(&sc.pin);
+    if !pin_lbl.is_empty() {
+        rows.push((pin_lbl, "贴图"));
+    }
+    rows.push(("Esc / 右键".into(), "取消选区或退出"));
 
     let pad_x = (16.0 * scale).round() as i32;
     let pad_y = (14.0 * scale).round() as i32;
@@ -849,10 +887,10 @@ pub(super) fn compute_shortcut_guide_layout(
     let pill_radius = 6.0 * scale;
     let col_gap = (12.0 * scale).round() as i32;
 
-    let mut pill_widths = [0i32; 13];
+    let mut pill_widths = vec![0i32; rows.len()];
     let mut key_col_w = 0i32;
     let mut desc_col_w = 0i32;
-    for (i, &(key, desc)) in rows.iter().enumerate() {
+    for (i, (key, desc)) in rows.iter().enumerate() {
         let kw = (measure_text_width(key, TextStyle::UiSemibold, scale).ceil() as i32
             + pill_pad_x * 2)
             .max(pill_min_w);
@@ -949,7 +987,7 @@ pub(super) fn draw_shortcut_guide_with_layout(
     let desc_x = key_col_right + gl.col_gap;
     let mut y = panel_rect.y + gl.pad_y;
 
-    for (i, &(key, desc)) in gl.rows.iter().enumerate() {
+    for (i, (key, desc)) in gl.rows.iter().enumerate() {
         let kw = gl.pill_widths[i];
         let pill_rect = PhysicalRect::new(
             key_col_right - kw,
@@ -964,7 +1002,7 @@ pub(super) fn draw_shortcut_guide_with_layout(
             y: pill_rect.y,
             width: kw,
             height: gl.pill_h,
-            text: key.into(),
+            text: key.clone(),
             style: TextStyle::UiSemibold,
             align: TextAlign::Center,
             color: TOOLBAR_ICON,
@@ -974,7 +1012,7 @@ pub(super) fn draw_shortcut_guide_with_layout(
             y,
             width: gl.desc_col_w,
             height: gl.row_h,
-            text: desc.into(),
+            text: (*desc).into(),
             style: TextStyle::UiRegular,
             align: TextAlign::Left,
             color: TEXT_PRIMARY,

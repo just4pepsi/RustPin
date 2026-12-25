@@ -8,11 +8,17 @@
 
 mod keys;
 mod migrate;
+mod shortcuts;
 mod toml_io;
 
 #[allow(unused_imports)]
 pub use keys::{normalize_theme_color, parse_theme_color};
 pub use migrate::DataDirSwitchOutcome;
+pub use shortcuts::{
+    current_system_shortcuts, find_shortcut_conflict, matches_system_key, matches_system_mouse,
+    reset_global_shortcuts, reset_system_shortcuts, set_shortcut_value, shortcut_meta,
+    sync_runtime_system_shortcuts, SystemShortcuts,
+};
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -25,8 +31,9 @@ use rustpin_ocr::{
     TranslationConfig, TranslationProviderKind, WindowsOcrConfig,
 };
 use rustpin_platform::{
-    atomic_write_file, default_app_data_dir, local_datetime_stamp, parse_hotkey, set_auto_start,
-    DEFAULT_CAPTURE_HOTKEY, MAX_EXTRA_CAPTURE_HOTKEYS,
+    atomic_write_file, default_app_data_dir, local_datetime_stamp, set_auto_start,
+    DEFAULT_CAPTURE_HOTKEY, DEFAULT_PIN_HOTKEY, DEFAULT_QUICK_COPY_HOTKEY,
+    DEFAULT_TOGGLE_PINS_HOTKEY,
 };
 
 use crate::canvas::{
@@ -205,14 +212,25 @@ pub struct AppConfig {
     pub show_shortcut_guide: bool,
     pub default_window_snap: bool,
     pub hotkey_capture: String,
-    pub hotkey_capture_extra: Vec<String>,
     pub hotkey_quick_copy: String,
     /// 延迟截图的全局快捷键，留空表示未绑定。
     pub hotkey_delayed_capture: String,
+    /// 截取全屏的全局快捷键，留空表示未绑定。
+    pub hotkey_fullscreen: String,
     /// 屏幕录制的全局快捷键，留空表示未绑定。
     pub hotkey_record: String,
+    /// 演示画布的全局快捷键，留空表示未绑定。
+    pub hotkey_demo_canvas: String,
+    /// 图片编辑器的全局快捷键，留空表示未绑定。
+    pub hotkey_image_editor: String,
     pub hotkey_pin: String,
     pub hotkey_toggle_pins: String,
+    /// 恢复上次关闭贴图的全局快捷键，留空表示未绑定。
+    pub hotkey_restore_pin: String,
+    /// 打开历史记录的全局快捷键，留空表示未绑定。
+    pub hotkey_open_history: String,
+    /// 应用内系统快捷键配置（通用操作 / 截图与标注 / 录屏控制）。
+    pub sys_shortcuts: SystemShortcuts,
     pub recent_colors: Vec<String>,
     pub last_selection: Option<PhysicalRect>,
     /// 设置中心窗口上次拖动后的物理坐标（左上角）；`None` 表示首次打开时按主屏工作区居中。
@@ -306,13 +324,18 @@ impl Default for AppConfig {
             update_failures: 0,
             show_shortcut_guide: true,
             default_window_snap: false,
-            hotkey_capture: String::new(),
-            hotkey_capture_extra: Vec::new(),
-            hotkey_quick_copy: String::new(),
+            hotkey_capture: DEFAULT_CAPTURE_HOTKEY.into(),
+            hotkey_quick_copy: DEFAULT_QUICK_COPY_HOTKEY.into(),
             hotkey_delayed_capture: String::new(),
+            hotkey_fullscreen: String::new(),
             hotkey_record: String::new(),
-            hotkey_pin: String::new(),
-            hotkey_toggle_pins: String::new(),
+            hotkey_demo_canvas: String::new(),
+            hotkey_image_editor: String::new(),
+            hotkey_pin: DEFAULT_PIN_HOTKEY.into(),
+            hotkey_toggle_pins: DEFAULT_TOGGLE_PINS_HOTKEY.into(),
+            hotkey_restore_pin: String::new(),
+            hotkey_open_history: String::new(),
+            sys_shortcuts: SystemShortcuts::default(),
             recent_colors: Vec::new(),
             last_selection: None,
             settings_window_pos: None,
@@ -592,36 +615,6 @@ impl AppConfig {
             format!("{prefix}_{}.png", local_datetime_stamp())
         }
     }
-}
-
-pub fn normalize_extra_capture_hotkeys(primary: &str, extras: Vec<String>) -> Vec<String> {
-    let primary_effective = if primary.trim().is_empty() {
-        DEFAULT_CAPTURE_HOTKEY
-    } else {
-        primary.trim()
-    };
-    let primary_label = parse_hotkey(primary_effective)
-        .map(|p| p.label)
-        .unwrap_or_else(|| primary_effective.to_string());
-
-    let mut out = Vec::with_capacity(MAX_EXTRA_CAPTURE_HOTKEYS);
-    for raw in extras {
-        let Some(parsed) = parse_hotkey(&raw) else {
-            continue;
-        };
-        if parsed.label.eq_ignore_ascii_case(&primary_label)
-            || out
-                .iter()
-                .any(|e: &String| e.eq_ignore_ascii_case(&parsed.label))
-        {
-            continue;
-        }
-        out.push(parsed.label);
-        if out.len() >= MAX_EXTRA_CAPTURE_HOTKEYS {
-            break;
-        }
-    }
-    out
 }
 
 /// 同步当前平台开机自启设置。

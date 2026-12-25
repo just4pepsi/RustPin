@@ -40,7 +40,10 @@ use rustpin_platform::{
     enable_per_monitor_v2, enumerate_monitors, enumerate_visible_windows, read_clipboard_content,
     save_png_with_dialog, wait_compositor_frame, write_image_to_clipboard, write_text_to_clipboard,
     ClipboardContent, ClipboardListener, HotKeyRegistration, PlatformError, SingleInstance,
-    TrayIcon, TrayMenuState, WindowHandle,
+    TrayIcon, TrayMenuState, WindowHandle, HOTKEY_CAPTURE_ID, HOTKEY_DELAYED_CAPTURE_ID,
+    HOTKEY_DEMO_CANVAS_ID, HOTKEY_FULLSCREEN_ID, HOTKEY_IMAGE_EDITOR_ID, HOTKEY_OPEN_HISTORY_ID,
+    HOTKEY_PIN_ID, HOTKEY_QUICK_COPY_ID, HOTKEY_RECORD_ID, HOTKEY_RESTORE_PIN_ID,
+    HOTKEY_TOGGLE_PINS_ID,
 };
 use tracing::{error, info, warn};
 
@@ -57,16 +60,52 @@ const BG_UPDATE_CHECK_INTERVAL: Duration = Duration::from_secs(60 * 60);
 const DELAYED_CAPTURE_TICK: Duration = Duration::from_millis(32);
 const CLIPBOARD_DEBOUNCE_DELAY: Duration = Duration::from_millis(120);
 
+struct GlobalHotkeySet {
+    regs: Vec<HotKeyRegistration>,
+}
+
+impl GlobalHotkeySet {
+    fn register_all(owner: WindowHandle, cfg: &AppConfig) -> (Self, bool) {
+        let entries: [(i32, &str); 11] = [
+            (HOTKEY_CAPTURE_ID, &cfg.hotkey_capture),
+            (HOTKEY_QUICK_COPY_ID, &cfg.hotkey_quick_copy),
+            (HOTKEY_DELAYED_CAPTURE_ID, &cfg.hotkey_delayed_capture),
+            (HOTKEY_FULLSCREEN_ID, &cfg.hotkey_fullscreen),
+            (HOTKEY_RECORD_ID, &cfg.hotkey_record),
+            (HOTKEY_DEMO_CANVAS_ID, &cfg.hotkey_demo_canvas),
+            (HOTKEY_IMAGE_EDITOR_ID, &cfg.hotkey_image_editor),
+            (HOTKEY_PIN_ID, &cfg.hotkey_pin),
+            (HOTKEY_TOGGLE_PINS_ID, &cfg.hotkey_toggle_pins),
+            (HOTKEY_RESTORE_PIN_ID, &cfg.hotkey_restore_pin),
+            (HOTKEY_OPEN_HISTORY_ID, &cfg.hotkey_open_history),
+        ];
+        let mut regs = Vec::with_capacity(entries.len());
+        let mut any_conflict = false;
+        for (id, spec) in entries {
+            match HotKeyRegistration::register_optional(owner, id, spec) {
+                Ok(Some(reg)) => regs.push(reg),
+                Ok(None) => {}
+                Err(err) => {
+                    warn!(id, spec = %spec, "failed to bind global hotkey: {err}");
+                    any_conflict = true;
+                }
+            }
+        }
+        (Self { regs }, any_conflict)
+    }
+
+    fn display_for(&self, id: i32) -> Option<String> {
+        self.regs
+            .iter()
+            .find(|r| r.id() == id)
+            .map(HotKeyRegistration::display_label)
+    }
+}
+
 struct AppController {
     owner: WindowHandle,
     tray: TrayIcon,
-    capture_hotkey: Option<HotKeyRegistration>,
-    capture_extra_hotkeys: Vec<Option<HotKeyRegistration>>,
-    quick_copy_hotkey: Option<HotKeyRegistration>,
-    delayed_capture_hotkey: Option<HotKeyRegistration>,
-    record_hotkey: Option<HotKeyRegistration>,
-    pin_hotkey: Option<HotKeyRegistration>,
-    toggle_pins_hotkey: Option<HotKeyRegistration>,
+    global_hotkeys: GlobalHotkeySet,
     overlay: Option<ActiveOverlay>,
     delayed_capture_at: Option<Instant>,
     delayed_capture_timer: slint::Timer,
@@ -129,76 +168,27 @@ fn maybe_notify_cached_update() {
     }
 }
 
-fn register_extra_capture_hotkeys(
-    owner: WindowHandle,
-    specs: &[String],
-) -> (Vec<Option<HotKeyRegistration>>, bool) {
-    let mut regs = Vec::with_capacity(specs.len());
-    let mut conflict = false;
-    for (idx, spec) in specs.iter().enumerate() {
-        match HotKeyRegistration::register_capture_extra(owner, idx, spec) {
-            Ok(reg) => regs.push(Some(reg)),
-            Err(err) => {
-                warn!(index = idx, spec = %spec, "failed to bind extra capture hotkey: {err}");
-                regs.push(None);
-                conflict = true;
-            }
-        }
-    }
-    (regs, conflict)
-}
-
-fn format_capture_hotkey_summary(
-    primary: Option<&HotKeyRegistration>,
-    extras: &[Option<HotKeyRegistration>],
-) -> String {
-    let mut labels: Vec<&str> = Vec::with_capacity(1 + extras.len());
-    if let Some(p) = primary {
-        labels.push(p.label());
-    }
-    for reg in extras.iter().flatten() {
-        labels.push(reg.label());
-    }
-    match labels.as_slice() {
-        [] => "未绑定".to_string(),
-        [only] => (*only).to_string(),
-        [first, second] => format!("{first} / {second}"),
-        [first, rest @ ..] => format!("{first} (+{})", rest.len()),
-    }
-}
-
 impl AppController {
     fn active_hotkeys(&self) -> ActiveHotkeys {
         ActiveHotkeys {
-            capture: self
-                .capture_hotkey
-                .as_ref()
-                .map(|h| h.label().to_string())
-                .unwrap_or_else(|| "未绑定".into()),
-            capture_extra: self
-                .capture_extra_hotkeys
-                .iter()
-                .map(|reg| reg.as_ref().map(|h| h.label().to_string()))
-                .collect(),
-            quick_copy: self
-                .quick_copy_hotkey
-                .as_ref()
-                .map(|h| h.label().to_string()),
-            pin: self.pin_hotkey.as_ref().map(|h| h.label().to_string()),
-            delayed_capture: self
-                .delayed_capture_hotkey
-                .as_ref()
-                .map(|h| h.label().to_string()),
-            record: self.record_hotkey.as_ref().map(|h| h.label().to_string()),
-            toggle_pins: self
-                .toggle_pins_hotkey
-                .as_ref()
-                .map(|h| h.label().to_string()),
+            capture: self.global_hotkeys.display_for(HOTKEY_CAPTURE_ID),
+            quick_copy: self.global_hotkeys.display_for(HOTKEY_QUICK_COPY_ID),
+            delayed_capture: self.global_hotkeys.display_for(HOTKEY_DELAYED_CAPTURE_ID),
+            fullscreen: self.global_hotkeys.display_for(HOTKEY_FULLSCREEN_ID),
+            record: self.global_hotkeys.display_for(HOTKEY_RECORD_ID),
+            demo_canvas: self.global_hotkeys.display_for(HOTKEY_DEMO_CANVAS_ID),
+            image_editor: self.global_hotkeys.display_for(HOTKEY_IMAGE_EDITOR_ID),
+            pin: self.global_hotkeys.display_for(HOTKEY_PIN_ID),
+            toggle_pins: self.global_hotkeys.display_for(HOTKEY_TOGGLE_PINS_ID),
+            restore_pin: self.global_hotkeys.display_for(HOTKEY_RESTORE_PIN_ID),
+            open_history: self.global_hotkeys.display_for(HOTKEY_OPEN_HISTORY_ID),
         }
     }
 
     fn capture_summary_label(&self) -> String {
-        format_capture_hotkey_summary(self.capture_hotkey.as_ref(), &self.capture_extra_hotkeys)
+        self.global_hotkeys
+            .display_for(HOTKEY_CAPTURE_ID)
+            .unwrap_or_default()
     }
 
     fn visible_available_update(&self) -> Option<String> {
@@ -214,9 +204,12 @@ impl AppController {
 
     fn build_tray_tooltip(&self) -> String {
         let cap = self.capture_summary_label();
-        let base = match self.pin_hotkey.as_ref().map(|h| h.label()) {
-            Some(p) => format!("RustPin ({cap} / {p})"),
-            None => format!("RustPin ({cap})"),
+        let pin = self.global_hotkeys.display_for(HOTKEY_PIN_ID);
+        let base = match (cap.is_empty(), pin) {
+            (false, Some(p)) => format!("RustPin ({cap} / {p})"),
+            (false, None) => format!("RustPin ({cap})"),
+            (true, Some(p)) => format!("RustPin ({p})"),
+            (true, None) => "RustPin".to_string(),
         };
         match self.visible_available_update() {
             Some(latest) => format!("{base} · 有新版本 {latest}"),
@@ -234,72 +227,11 @@ impl AppController {
             .start(slint::TimerMode::SingleShot, delay, on_bg_update_timer);
     }
 
-    /// 释放旧热键并按当前配置重新注册全局热键，返回冲突提示（如有）。
+    /// 释放旧热键并按当前配置重新注册全部全局热键，返回冲突提示（如有）。
     fn rebind_hotkeys(&mut self) -> Option<String> {
-        self.capture_hotkey = None;
-        self.capture_extra_hotkeys.clear();
-        self.quick_copy_hotkey = None;
-        self.delayed_capture_hotkey = None;
-        self.record_hotkey = None;
-        self.pin_hotkey = None;
-        self.toggle_pins_hotkey = None;
-
-        let owner = self.owner;
-        let mut any_conflict = false;
-        match HotKeyRegistration::register_capture(owner, &self.config.hotkey_capture) {
-            Ok(reg) => self.capture_hotkey = Some(reg),
-            Err(err) => {
-                warn!("failed to bind capture hotkey: {err}");
-                any_conflict = true;
-            }
-        }
-        let (extra_regs, extra_conflict) =
-            register_extra_capture_hotkeys(owner, &self.config.hotkey_capture_extra);
-        self.capture_extra_hotkeys = extra_regs;
-        any_conflict |= extra_conflict;
-
-        match HotKeyRegistration::register_quick_copy(owner, &self.config.hotkey_quick_copy) {
-            Ok(reg) => self.quick_copy_hotkey = Some(reg),
-            Err(err) => {
-                warn!("failed to bind quick-copy hotkey: {err}");
-                any_conflict = true;
-            }
-        }
-        if !self.config.hotkey_delayed_capture.trim().is_empty() {
-            match HotKeyRegistration::register_delayed_capture(
-                owner,
-                &self.config.hotkey_delayed_capture,
-            ) {
-                Ok(reg) => self.delayed_capture_hotkey = Some(reg),
-                Err(err) => {
-                    warn!("failed to bind delayed-capture hotkey: {err}");
-                    any_conflict = true;
-                }
-            }
-        }
-        if !self.config.hotkey_record.trim().is_empty() {
-            match HotKeyRegistration::register_record(owner, &self.config.hotkey_record) {
-                Ok(reg) => self.record_hotkey = Some(reg),
-                Err(err) => {
-                    warn!("failed to bind record hotkey: {err}");
-                    any_conflict = true;
-                }
-            }
-        }
-        match HotKeyRegistration::register_pin(owner, &self.config.hotkey_pin) {
-            Ok(reg) => self.pin_hotkey = Some(reg),
-            Err(err) => {
-                warn!("failed to bind pin hotkey: {err}");
-                any_conflict = true;
-            }
-        }
-        match HotKeyRegistration::register_toggle_pins(owner, &self.config.hotkey_toggle_pins) {
-            Ok(reg) => self.toggle_pins_hotkey = Some(reg),
-            Err(err) => {
-                warn!("failed to bind toggle-pins hotkey: {err}");
-                any_conflict = true;
-            }
-        }
+        self.global_hotkeys.regs.clear();
+        let (next_set, any_conflict) = GlobalHotkeySet::register_all(self.owner, &self.config);
+        self.global_hotkeys = next_set;
 
         let tooltip = self.build_tray_tooltip();
         self.tray.update_tooltip(&tooltip);
@@ -309,12 +241,17 @@ impl AppController {
 
     fn apply_config(&mut self, next: AppConfig) -> (ActiveHotkeys, Option<String>) {
         let hotkeys_changed = self.config.hotkey_capture != next.hotkey_capture
-            || self.config.hotkey_capture_extra != next.hotkey_capture_extra
             || self.config.hotkey_quick_copy != next.hotkey_quick_copy
             || self.config.hotkey_delayed_capture != next.hotkey_delayed_capture
+            || self.config.hotkey_fullscreen != next.hotkey_fullscreen
             || self.config.hotkey_record != next.hotkey_record
+            || self.config.hotkey_demo_canvas != next.hotkey_demo_canvas
+            || self.config.hotkey_image_editor != next.hotkey_image_editor
             || self.config.hotkey_pin != next.hotkey_pin
-            || self.config.hotkey_toggle_pins != next.hotkey_toggle_pins;
+            || self.config.hotkey_toggle_pins != next.hotkey_toggle_pins
+            || self.config.hotkey_restore_pin != next.hotkey_restore_pin
+            || self.config.hotkey_open_history != next.hotkey_open_history;
+        let sys_shortcuts_changed = self.config.sys_shortcuts != next.sys_shortcuts;
         let auto_check_changed = self.config.update_check_interval != next.update_check_interval;
         let update_source_changed = self.config.update_source != next.update_source;
         let expected_history_dir = AppConfig::app_data_dir().join("history");
@@ -329,6 +266,12 @@ impl AppController {
         );
         let theme_changed = theme::apply_theme_mode(&next.theme_mode);
         self.config = next;
+        if sys_shortcuts_changed {
+            config::sync_runtime_system_shortcuts(&self.config.sys_shortcuts);
+            if record_ui::is_active() {
+                record_ui::rebind_session_hotkeys(self.owner);
+            }
+        }
         if theme_changed {
             history_ui::refresh_theme_if_open();
             translate_ui::refresh_theme_if_open();
@@ -1139,6 +1082,7 @@ fn run_app() -> Result<(), PlatformError> {
     let owner = bridge.handle();
 
     let config = AppConfig::load();
+    config::sync_runtime_system_shortcuts(&config.sys_shortcuts);
     theme::apply_theme_mode(&config.theme_mode);
     pin::apply_pin_preferences(
         &config.pin_card_style,
@@ -1146,28 +1090,18 @@ fn run_app() -> Result<(), PlatformError> {
         config.pin_default_topmost,
     );
 
-    let capture_hotkey = HotKeyRegistration::register_capture(owner, &config.hotkey_capture).ok();
-    let (capture_extra_hotkeys, _) =
-        register_extra_capture_hotkeys(owner, &config.hotkey_capture_extra);
-    let quick_copy_hotkey =
-        HotKeyRegistration::register_quick_copy(owner, &config.hotkey_quick_copy).ok();
-    let delayed_capture_hotkey = (!config.hotkey_delayed_capture.trim().is_empty())
-        .then(|| {
-            HotKeyRegistration::register_delayed_capture(owner, &config.hotkey_delayed_capture).ok()
-        })
-        .flatten();
-    let record_hotkey = (!config.hotkey_record.trim().is_empty())
-        .then(|| HotKeyRegistration::register_record(owner, &config.hotkey_record).ok())
-        .flatten();
-    let pin_hotkey = HotKeyRegistration::register_pin(owner, &config.hotkey_pin).ok();
-    let toggle_pins_hotkey =
-        HotKeyRegistration::register_toggle_pins(owner, &config.hotkey_toggle_pins).ok();
-
-    let capture_label =
-        format_capture_hotkey_summary(capture_hotkey.as_ref(), &capture_extra_hotkeys);
-    let tooltip = match pin_hotkey.as_ref().map(|h| h.label()) {
-        Some(p) => format!("RustPin ({capture_label} / {p})"),
-        None => format!("RustPin ({capture_label})"),
+    let (global_hotkeys, _) = GlobalHotkeySet::register_all(owner, &config);
+    let capture_label = global_hotkeys
+        .display_for(HOTKEY_CAPTURE_ID)
+        .unwrap_or_default();
+    let tooltip = match (
+        capture_label.is_empty(),
+        global_hotkeys.display_for(HOTKEY_PIN_ID),
+    ) {
+        (false, Some(p)) => format!("RustPin ({capture_label} / {p})"),
+        (false, None) => format!("RustPin ({capture_label})"),
+        (true, Some(p)) => format!("RustPin ({p})"),
+        (true, None) => "RustPin".to_string(),
     };
     let tray = TrayIcon::create(owner, &tooltip)?;
     let _clipboard_listener = match ClipboardListener::start(owner) {
@@ -1206,13 +1140,7 @@ fn run_app() -> Result<(), PlatformError> {
     let controller = AppController {
         owner,
         tray,
-        capture_hotkey,
-        capture_extra_hotkeys,
-        quick_copy_hotkey,
-        delayed_capture_hotkey,
-        record_hotkey,
-        pin_hotkey,
-        toggle_pins_hotkey,
+        global_hotkeys,
         overlay: None,
         delayed_capture_at: None,
         delayed_capture_timer: slint::Timer::default(),
@@ -1298,6 +1226,9 @@ fn dispatch_controller_msg(msg: ControllerMsg) {
             }
             if id == record_ui::HOTKEY_ESC_RECORD && record_ui::is_active() {
                 record_ui::handle_esc_hotkey();
+                return;
+            }
+            if record_ui::is_active() && record_ui::handle_session_hotkey(id) {
                 return;
             }
             if id == stitch_ui::HOTKEY_ESC_STITCH && stitch_ui::is_active() {

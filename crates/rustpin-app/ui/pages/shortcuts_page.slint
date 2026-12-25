@@ -1,50 +1,116 @@
 import { ScrollView } from "std-widgets.slint";
-import { Palette } from "../theme.slint";
+import { Palette, TooltipHost } from "../theme.slint";
 import {
-    ActionButton,
+    PlainTextButton,
     SectionCard,
     SettingRow,
 } from "../components/common.slint";
+
+export struct ShortcutRowData {
+    id: string,
+    title: string,
+    tooltip: string,
+    display-value: string,
+}
 
 component HotkeyRow inherits SettingRow {
     in property <string> hotkey-value;
     in property <bool> recording: false;
     callback record-toggle-clicked();
+    callback clear-clicked();
 
-    description: root.recording
-        ? "请按下新的组合键…（Esc 取消）"
-        : "当前：" + (root.hotkey-value == "" ? "未绑定" : root.hotkey-value);
+    // 使用 VerticalLayout 居中包裹，避免在 HorizontalLayout 中直接设置 y 导致控件下移贴底线
+    VerticalLayout {
+        alignment: center;
+        horizontal-stretch: 0;
 
-    ActionButton {
-        text: root.recording ? "取消" : "录制";
-        primary: root.recording;
-        min-w: 56px;
-        clicked => { root.record-toggle-clicked(); }
+        Rectangle {
+            height: 30px;
+            width: max(116px, round((slot-row.preferred-width + 24px) / 1px) * 1px);
+            border-radius: 7px;
+            border-width: 1px;
+            border-color: root.recording
+                ? Palette.accent
+                : (slot-ta.has-hover ? Palette.accent.with-alpha(0.55) : Palette.border-control);
+            background: root.recording
+                ? Palette.bg-nav-active
+                : (slot-ta.has-hover ? Palette.bg-btn-hover : Palette.bg-btn);
+
+            slot-row := HorizontalLayout {
+                alignment: center;
+                spacing: 6px;
+                padding-left: 10px;
+                padding-right: 10px;
+
+                if root.recording: VerticalLayout {
+                    alignment: center;
+                    horizontal-stretch: 0;
+
+                    Image {
+                        width: 13px;
+                        height: 13px;
+                        source: @image-url("@/assets/icons/refresh-cw.svg");
+                        transform-rotation: mod(animation-tick(), 1s) / 1s * 360deg;
+                        colorize: Palette.text-accent;
+                        image-fit: contain;
+                    }
+                }
+
+                Text {
+                    text: root.recording
+                        ? "等待按键…"
+                        : (root.hotkey-value == "" ? "点击设置" : root.hotkey-value);
+                    font-size: 12px;
+                    font-weight: root.recording || root.hotkey-value != "" ? 600 : 400;
+                    color: root.recording
+                        ? Palette.text-accent
+                        : (root.hotkey-value == "" ? Palette.text-muted : Palette.text-primary);
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+
+            slot-ta := TouchArea {
+                mouse-cursor: pointer;
+                pointer-event(event) => {
+                    if event.kind == PointerEventKind.up && event.button == PointerEventButton.right {
+                        if !root.recording && root.hotkey-value != "" {
+                            root.clear-clicked();
+                        }
+                    }
+                }
+                clicked => { root.record-toggle-clicked(); }
+            }
+        }
     }
-
-    @children
 }
 
-// Tab 3: 快捷键
+// Tab 4: 快捷键（参考历史记录页的下划线双 Tab：全局 / 系统）
 export component ShortcutsPage inherits FocusScope {
-    in-out property <string> hotkey-capture: "F1";
-    in-out property <string> hotkey-quick-copy: "";
-    in-out property <string> hotkey-delayed: "";
-    in-out property <string> hotkey-record: "";
-    in-out property <string> hotkey-pin: "F3";
-    in-out property <string> hotkey-toggle-pins: "";
+    in-out property <int> tab-index: 0; // 0 全局 1 系统
     in-out property <string> recording-target: "";
-    in-out property <string> hotkey-status-hint: "点击「录制」后直接按下组合键（Esc 取消），修改后即时生效。";
+    in property <[ShortcutRowData]> global-shortcuts: [];
+    in property <[ShortcutRowData]> sys-common-shortcuts: [];
+    in property <[ShortcutRowData]> sys-capture-shortcuts: [];
+    in property <[ShortcutRowData]> sys-record-shortcuts: [];
 
     callback start-hotkey-record(string);
     callback cancel-hotkey-record();
     callback clear-hotkey(string);
     callback hotkey-key-captured(string, bool, bool, bool);
-    callback hotkey-preset-clicked(string);
+    callback reset-shortcuts-tab(int);
+
+    property <[string]> tab-labels: ["全局", "系统"];
 
     key-pressed(event) => {
         if (root.recording-target != "") {
             if (event.text == Key.Escape) {
+                root.cancel-hotkey-record();
+            } else if (event.text == Key.Backspace
+                && !event.modifiers.control
+                && !event.modifiers.alt
+                && !event.modifiers.shift) {
+                root.clear-hotkey(root.recording-target);
                 root.cancel-hotkey-record();
             } else {
                 root.hotkey-key-captured(
@@ -59,9 +125,117 @@ export component ShortcutsPage inherits FocusScope {
         }
     }
 
+    // 顶部栏：下划线双 Tab（样式对齐历史记录页）+ 恢复默认
+    top-bar := Rectangle {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: 42px;
+
+        Rectangle {
+            x: 0px;
+            y: parent.height - 1px;
+            width: parent.width;
+            height: 1px;
+            background: Palette.border;
+        }
+
+        HorizontalLayout {
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: parent.height;
+            spacing: 8px;
+
+            HorizontalLayout {
+                width: self.preferred-width;
+                height: parent.height;
+                spacing: 4px;
+                alignment: start;
+                horizontal-stretch: 0;
+
+                for label[idx] in root.tab-labels: Rectangle {
+                    width: max(52px, tab-lbl.preferred-width + 20px);
+                    height: parent.height;
+                    border-radius: 6px;
+                    background: idx != root.tab-index && tab-ta.has-hover
+                        ? Palette.bg-row-subtle
+                        : transparent;
+
+                    tab-lbl := Text {
+                        x: 0px;
+                        y: 0px;
+                        width: parent.width;
+                        height: parent.height - 3px;
+                        text: label;
+                        font-size: 14px;
+                        font-weight: idx == root.tab-index ? 700 : 400;
+                        color: idx == root.tab-index
+                            ? Palette.text-accent
+                            : (tab-ta.has-hover ? Palette.text-primary : Palette.text-secondary);
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+
+                    if idx == root.tab-index: Rectangle {
+                        x: (parent.width - 28px) / 2;
+                        y: parent.height - 3px;
+                        width: 28px;
+                        height: 3px;
+                        border-radius: 2px;
+                        background: Palette.accent;
+                    }
+
+                    tab-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            TooltipHost.visible = false;
+                            if root.tab-index != idx {
+                                if root.recording-target != "" {
+                                    root.cancel-hotkey-record();
+                                }
+                                root.tab-index = idx;
+                            }
+                        }
+                    }
+                }
+            }
+
+            Rectangle {
+                horizontal-stretch: 1;
+            }
+
+            HorizontalLayout {
+                width: self.preferred-width;
+                height: parent.height;
+                alignment: end;
+                horizontal-stretch: 0;
+
+                VerticalLayout {
+                    alignment: center;
+
+                    PlainTextButton {
+                        text: "恢复默认";
+                        has-icon: true;
+                        icon-src: @image-url("@/assets/icons/rotate-ccw.svg");
+                        clicked => {
+                            if root.recording-target != "" {
+                                root.cancel-hotkey-record();
+                            }
+                            root.reset-shortcuts-tab(root.tab-index);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 列表滚动区
     ScrollView {
+        x: 0px;
+        y: top-bar.height + 12px;
         width: root.width;
-        height: root.height;
+        height: root.height - top-bar.height - 12px;
 
         VerticalLayout {
             width: root.width - 14px;
@@ -69,144 +243,86 @@ export component ShortcutsPage inherits FocusScope {
             spacing: 12px;
             padding-bottom: 12px;
 
-            SectionCard {
-                title: "全局快捷键";
-
-                HotkeyRow {
-                    title: "开始截图";
-                    hotkey-value: root.hotkey-capture;
-                    recording: root.recording-target == "capture";
+            if root.tab-index == 0: SectionCard {
+                for item[idx] in root.global-shortcuts: HotkeyRow {
+                    title: item.title;
+                    title-tooltip: item.tooltip;
+                    hotkey-value: item.display-value;
+                    recording: root.recording-target == item.id;
+                    divider: idx + 1 < root.global-shortcuts.length;
                     record-toggle-clicked => {
-                        if (root.recording-target == "capture") {
+                        if (root.recording-target == item.id) {
                             root.cancel-hotkey-record();
                         } else {
-                            root.start-hotkey-record("capture");
+                            root.start-hotkey-record(item.id);
                             root.focus();
                         }
                     }
-
-                    ActionButton {
-                        text: "F1";
-                        min-w: 48px;
-                        clicked => { root.hotkey-preset-clicked("capture:F1"); }
-                    }
-
-                    ActionButton {
-                        text: "Ctrl+Shift+A";
-                        min-w: 94px;
-                        clicked => { root.hotkey-preset-clicked("capture:Ctrl+Shift+A"); }
-                    }
-                }
-
-                HotkeyRow {
-                    title: "贴图（剪贴板）";
-                    hotkey-value: root.hotkey-pin;
-                    recording: root.recording-target == "pin";
-                    record-toggle-clicked => {
-                        if (root.recording-target == "pin") {
-                            root.cancel-hotkey-record();
-                        } else {
-                            root.start-hotkey-record("pin");
-                            root.focus();
-                        }
-                    }
-
-                    ActionButton {
-                        text: "F3";
-                        min-w: 48px;
-                        clicked => { root.hotkey-preset-clicked("pin:F3"); }
-                    }
-
-                    ActionButton {
-                        text: "Ctrl+Shift+T";
-                        min-w: 94px;
-                        clicked => { root.hotkey-preset-clicked("pin:Ctrl+Shift+T"); }
-                    }
-                }
-
-                HotkeyRow {
-                    title: "快速复制上次选区";
-                    hotkey-value: root.hotkey-quick-copy;
-                    recording: root.recording-target == "quick_copy";
-                    record-toggle-clicked => {
-                        if (root.recording-target == "quick_copy") {
-                            root.cancel-hotkey-record();
-                        } else {
-                            root.start-hotkey-record("quick_copy");
-                            root.focus();
-                        }
-                    }
-                    if root.hotkey-quick-copy != "": ActionButton {
-                        text: "清空";
-                        min-w: 52px;
-                        clicked => { root.clear-hotkey("quick_copy"); }
-                    }
-                }
-
-                HotkeyRow {
-                    title: "延迟截图";
-                    hotkey-value: root.hotkey-delayed;
-                    recording: root.recording-target == "delayed";
-                    record-toggle-clicked => {
-                        if (root.recording-target == "delayed") {
-                            root.cancel-hotkey-record();
-                        } else {
-                            root.start-hotkey-record("delayed");
-                            root.focus();
-                        }
-                    }
-                    if root.hotkey-delayed != "": ActionButton {
-                        text: "清空";
-                        min-w: 52px;
-                        clicked => { root.clear-hotkey("delayed"); }
-                    }
-                }
-
-                HotkeyRow {
-                    title: "屏幕录制";
-                    hotkey-value: root.hotkey-record;
-                    recording: root.recording-target == "record";
-                    record-toggle-clicked => {
-                        if (root.recording-target == "record") {
-                            root.cancel-hotkey-record();
-                        } else {
-                            root.start-hotkey-record("record");
-                            root.focus();
-                        }
-                    }
-                    if root.hotkey-record != "": ActionButton {
-                        text: "清空";
-                        min-w: 52px;
-                        clicked => { root.clear-hotkey("record"); }
-                    }
-                }
-
-                HotkeyRow {
-                    title: "显示 / 隐藏所有贴图";
-                    hotkey-value: root.hotkey-toggle-pins;
-                    recording: root.recording-target == "toggle_pins";
-                    divider: false;
-                    record-toggle-clicked => {
-                        if (root.recording-target == "toggle_pins") {
-                            root.cancel-hotkey-record();
-                        } else {
-                            root.start-hotkey-record("toggle_pins");
-                            root.focus();
-                        }
-                    }
-                    if root.hotkey-toggle-pins != "": ActionButton {
-                        text: "清空";
-                        min-w: 52px;
-                        clicked => { root.clear-hotkey("toggle_pins"); }
-                    }
+                    clear-clicked => { root.clear-hotkey(item.id); }
                 }
             }
 
-            Text {
-                text: root.hotkey-status-hint;
-                font-size: 12px;
-                color: Palette.text-muted;
-                wrap: word-wrap;
+            if root.tab-index == 1: SectionCard {
+                title: "通用操作";
+
+                for item[idx] in root.sys-common-shortcuts: HotkeyRow {
+                    title: item.title;
+                    title-tooltip: item.tooltip;
+                    hotkey-value: item.display-value;
+                    recording: root.recording-target == item.id;
+                    divider: idx + 1 < root.sys-common-shortcuts.length;
+                    record-toggle-clicked => {
+                        if (root.recording-target == item.id) {
+                            root.cancel-hotkey-record();
+                        } else {
+                            root.start-hotkey-record(item.id);
+                            root.focus();
+                        }
+                    }
+                    clear-clicked => { root.clear-hotkey(item.id); }
+                }
+            }
+
+            if root.tab-index == 1: SectionCard {
+                title: "截图与标注";
+
+                for item[idx] in root.sys-capture-shortcuts: HotkeyRow {
+                    title: item.title;
+                    title-tooltip: item.tooltip;
+                    hotkey-value: item.display-value;
+                    recording: root.recording-target == item.id;
+                    divider: idx + 1 < root.sys-capture-shortcuts.length;
+                    record-toggle-clicked => {
+                        if (root.recording-target == item.id) {
+                            root.cancel-hotkey-record();
+                        } else {
+                            root.start-hotkey-record(item.id);
+                            root.focus();
+                        }
+                    }
+                    clear-clicked => { root.clear-hotkey(item.id); }
+                }
+            }
+
+            if root.tab-index == 1: SectionCard {
+                title: "录屏控制";
+
+                for item[idx] in root.sys-record-shortcuts: HotkeyRow {
+                    title: item.title;
+                    title-tooltip: item.tooltip;
+                    hotkey-value: item.display-value;
+                    recording: root.recording-target == item.id;
+                    divider: idx + 1 < root.sys-record-shortcuts.length;
+                    record-toggle-clicked => {
+                        if (root.recording-target == item.id) {
+                            root.cancel-hotkey-record();
+                        } else {
+                            root.start-hotkey-record(item.id);
+                            root.focus();
+                        }
+                    }
+                    clear-clicked => { root.clear-hotkey(item.id); }
+                }
             }
         }
     }

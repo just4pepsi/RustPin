@@ -130,9 +130,10 @@ pub(super) fn collect_toolbar_bounds(
                 })
         };
         if let Some(btn_local) = anchor_local {
-            let (label, keys) = hovered_action.tooltip_parts();
+            let (label, keys) = hovered_action.dynamic_tooltip_parts();
             if !label.is_empty() {
-                let (tip_w, tip_h, _, _) = measure_tooltip(label, keys, scale);
+                let key_refs: Vec<&str> = keys.iter().map(String::as_str).collect();
+                let (tip_w, tip_h, _, _) = measure_tooltip(label, &key_refs, scale);
                 let tip_rect = compute_toolbar_tooltip_rect(
                     session,
                     layout,
@@ -585,9 +586,10 @@ pub(super) fn draw_toolbar(
     }
 
     if let Some((action, btn_local)) = hovered_btn {
-        let (label, keys) = action.tooltip_parts();
+        let (label, keys) = action.dynamic_tooltip_parts();
         if !label.is_empty() {
-            let (tip_w, tip_h, _, _) = measure_tooltip(label, keys, scale);
+            let key_refs: Vec<&str> = keys.iter().map(String::as_str).collect();
+            let (tip_w, tip_h, _, _) = measure_tooltip(label, &key_refs, scale);
             let tip_rect = compute_toolbar_tooltip_rect(
                 session,
                 &layout,
@@ -597,7 +599,7 @@ pub(super) fn draw_toolbar(
                 scale,
                 (tip_w, tip_h),
             );
-            draw_tooltip_card(surface, tip_rect, label, keys, scale, true, texts);
+            draw_tooltip_card(surface, tip_rect, label, &key_refs, scale, true, texts);
         }
     }
 }

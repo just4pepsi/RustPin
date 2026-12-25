@@ -85,7 +85,7 @@ use settings_helpers::{
     apply_config_to_ui, apply_settings_window_position, config_prefers_dark, format_bytes_mb,
     open_url, read_settings_window_pos, should_skip_pos_save,
 };
-use settings_window::ensure_settings_window;
+use settings_window::{apply_captured_hotkey_event, ensure_settings_window};
 use toast_host::{
     hide_toast_on_slint_thread, show_record_result_on_slint_thread, show_toast_on_slint_thread,
 };
@@ -129,6 +129,7 @@ struct SlintUiCtx {
     settings_unchanged_pos: Option<rustpin_core::PhysicalPoint>,
     state: std::rc::Rc<RefCell<AppConfig>>,
     reset_confirm: std::rc::Rc<RefCell<bool>>,
+    hotkey_capture_guard: Option<rustpin_platform::HotkeyCaptureGuard>,
     banner: Option<slint::Weak<TopBanner>>,
     banner_timer: slint::Timer,
     banner_delay: Option<(std::time::Instant, std::time::Duration)>,
@@ -264,6 +265,7 @@ enum UiCmd {
         text: String,
         is_error: bool,
     },
+    HotkeyCaptured(rustpin_platform::HotkeyCaptureEvent),
     UpdateChecked(UpdateCheckResult),
     UpdateDownloadProgress(DownloadProgress),
     UpdateInstallDone(Result<(), String>),
@@ -864,6 +866,7 @@ fn init_slint_ctx_on_current_thread() {
             settings_unchanged_pos: None,
             state: std::rc::Rc::new(RefCell::new(AppConfig::default())),
             reset_confirm: std::rc::Rc::new(RefCell::new(false)),
+            hotkey_capture_guard: None,
             banner: None,
             banner_timer: slint::Timer::default(),
             banner_delay: None,
@@ -1124,6 +1127,8 @@ fn drain_ui_cmds() {
                     w.set_active_tab(tab);
                     w.set_notice_text("".into());
                     w.set_reset_confirming(false);
+                    RECORDING_HOTKEY.store(false, Ordering::SeqCst);
+                    ctx.hotkey_capture_guard = None;
                     w.set_recording_target("".into());
                     w.set_history_clear_confirm_open(false);
                     w.set_history_filter_popover_open(false);
@@ -1143,6 +1148,18 @@ fn drain_ui_cmds() {
                     ctx.settings_visible = true;
                     IS_OPEN.store(true, Ordering::SeqCst);
                 });
+                continue;
+            }
+            UiCmd::HotkeyCaptured(ev) => {
+                let target_and_state = SLINT_CTX.with(|slot| {
+                    let borrow = slot.borrow();
+                    let ctx = borrow.as_ref()?;
+                    let w = ctx.win.as_ref()?.upgrade()?;
+                    Some((w, ctx.state.clone()))
+                });
+                if let Some((w, st)) = target_and_state {
+                    apply_captured_hotkey_event(&w, &st, ev);
+                }
                 continue;
             }
             other => {
@@ -1215,7 +1232,8 @@ fn dispatch_settings_cmd(cmd: UiCmd) {
             | UiCmd::HideHollowFrame(_)
             | UiCmd::ShowHudOverlay { .. }
             | UiCmd::HideHudOverlay
-            | UiCmd::HideStitchBar => {}
+            | UiCmd::HideStitchBar
+            | UiCmd::HotkeyCaptured(_) => {}
             UiCmd::RefreshTheme => {
                 let dark = config_prefers_dark(&st_timer.borrow());
                 w.set_dark_mode(dark);

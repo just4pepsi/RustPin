@@ -613,59 +613,81 @@ impl EditorSession {
             } else {
                 action = EditorAction::Close;
             }
-        } else if ctrl {
-            let lower = text.to_ascii_lowercase();
-            if lower == "z" && shift {
-                if self.doc.redo() {
-                    self.relayout();
-                    dirty = true;
-                }
-            } else if lower == "z" {
-                if self.doc.undo() {
-                    self.relayout();
-                    dirty = true;
-                }
-            } else if lower == "y" {
-                if self.doc.redo() {
-                    self.relayout();
-                    dirty = true;
-                }
-            } else if lower == "c" && !self.empty_mode {
-                action = EditorAction::Copy(self.doc.export_frame());
-            } else if lower == "s" && !self.empty_mode {
-                action = EditorAction::Save(self.doc.export_frame());
-            } else if lower == "o" {
-                action = EditorAction::ImportImage;
-            } else if lower == "0" {
-                self.fit_to_canvas();
-                self.relayout();
-                dirty = true;
-            } else if lower == "1" {
-                self.doc.viewport.reset_actual_size();
-                self.relayout();
-                dirty = true;
-            } else if lower == "=" || lower == "+" {
-                let rc = self.layout.canvas_rect;
-                let c = PhysicalPoint::new(rc.x + rc.width as i32 / 2, rc.y + rc.height as i32 / 2);
-                let (iw, ih) = (self.doc.width(), self.doc.height());
-                if self.doc.viewport.zoom_around_point(1.2, c, rc, iw, ih) {
-                    self.relayout();
-                    dirty = true;
-                }
-            } else if lower == "-" {
-                let rc = self.layout.canvas_rect;
-                let c = PhysicalPoint::new(rc.x + rc.width as i32 / 2, rc.y + rc.height as i32 / 2);
-                let (iw, ih) = (self.doc.width(), self.doc.height());
-                if self
-                    .doc
-                    .viewport
-                    .zoom_around_point(1.0 / 1.2, c, rc, iw, ih)
+        } else if !self.doc.canvas.is_editing_text() {
+            let mut handled = false;
+            if let Some(vk) = editor_slint_key_to_vk(text) {
+                let sc = crate::config::current_system_shortcuts();
+                if crate::config::matches_system_key(&sc.undo, vk, ctrl, false, shift) {
+                    if self.doc.undo() {
+                        self.relayout();
+                        dirty = true;
+                    }
+                    handled = true;
+                } else if crate::config::matches_system_key(&sc.redo, vk, ctrl, false, shift) {
+                    if self.doc.redo() {
+                        self.relayout();
+                        dirty = true;
+                    }
+                    handled = true;
+                } else if !self.empty_mode
+                    && crate::config::matches_system_key(&sc.copy, vk, ctrl, false, shift)
                 {
-                    self.relayout();
-                    dirty = true;
+                    action = EditorAction::Copy(self.doc.export_frame());
+                    handled = true;
+                } else if !self.empty_mode
+                    && crate::config::matches_system_key(&sc.save, vk, ctrl, false, shift)
+                {
+                    action = EditorAction::Save(self.doc.export_frame());
+                    handled = true;
+                } else if !self.empty_mode
+                    && crate::config::matches_system_key(&sc.pin, vk, ctrl, false, shift)
+                {
+                    action = EditorAction::Pin(self.doc.export_frame());
+                    handled = true;
                 }
             }
-        } else if self.doc.canvas.is_editing_text() {
+            if !handled && ctrl {
+                let lower = text.to_ascii_lowercase();
+                if lower == "z" && shift {
+                    if self.doc.redo() {
+                        self.relayout();
+                        dirty = true;
+                    }
+                } else if lower == "o" {
+                    action = EditorAction::ImportImage;
+                } else if lower == "0" {
+                    self.fit_to_canvas();
+                    self.relayout();
+                    dirty = true;
+                } else if lower == "1" {
+                    self.doc.viewport.reset_actual_size();
+                    self.relayout();
+                    dirty = true;
+                } else if lower == "=" || lower == "+" {
+                    let rc = self.layout.canvas_rect;
+                    let c =
+                        PhysicalPoint::new(rc.x + rc.width as i32 / 2, rc.y + rc.height as i32 / 2);
+                    let (iw, ih) = (self.doc.width(), self.doc.height());
+                    if self.doc.viewport.zoom_around_point(1.2, c, rc, iw, ih) {
+                        self.relayout();
+                        dirty = true;
+                    }
+                } else if lower == "-" {
+                    let rc = self.layout.canvas_rect;
+                    let c =
+                        PhysicalPoint::new(rc.x + rc.width as i32 / 2, rc.y + rc.height as i32 / 2);
+                    let (iw, ih) = (self.doc.width(), self.doc.height());
+                    if self
+                        .doc
+                        .viewport
+                        .zoom_around_point(1.0 / 1.2, c, rc, iw, ih)
+                    {
+                        self.relayout();
+                        dirty = true;
+                    }
+                }
+            }
+        } else {
             for ch in text.chars() {
                 if self.doc.canvas.push_text_char(ch) {
                     dirty = true;
@@ -1071,6 +1093,42 @@ impl EditorSession {
         };
         self.drag = DragAction::Idle;
         scope
+    }
+}
+
+fn editor_slint_key_to_vk(key_text: &str) -> Option<u32> {
+    let mut chars = key_text.chars();
+    let ch = chars.next()?;
+    if chars.next().is_some() {
+        return None;
+    }
+    match ch {
+        '\u{F704}'..='\u{F71B}' => Some(0x70 + (ch as u32) - 0xF704),
+        '\u{F700}' => Some(0x26),
+        '\u{F701}' => Some(0x28),
+        '\u{F702}' => Some(0x25),
+        '\u{F703}' => Some(0x27),
+        '\u{F727}' => Some(0x2D),
+        '\u{007F}' | '\u{F728}' => Some(0x2E),
+        '\u{F729}' => Some(0x24),
+        '\u{F72B}' => Some(0x23),
+        '\u{F72C}' => Some(0x21),
+        '\u{F72D}' => Some(0x22),
+        '\t' => Some(0x09),
+        ' ' => Some(0x20),
+        c if c.is_ascii_alphanumeric() => Some(c.to_ascii_uppercase() as u32),
+        '`' | '~' => Some(0xC0),
+        ',' => Some(0xBC),
+        '.' => Some(0xBE),
+        '-' => Some(0xBD),
+        '=' => Some(0xBB),
+        '[' => Some(0xDB),
+        ']' => Some(0xDD),
+        ';' => Some(0xBA),
+        '\'' => Some(0xDE),
+        '/' => Some(0xBF),
+        '\\' => Some(0xDC),
+        _ => None,
     }
 }
 

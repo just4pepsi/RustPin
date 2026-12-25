@@ -25,8 +25,8 @@ use windows::Win32::UI::Input::Ime::{
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetCapture, GetKeyState, RegisterHotKey, ReleaseCapture, SetCapture, SetFocus,
     UnregisterHotKey, HOT_KEY_MODIFIERS, VK_BACK, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END,
-    VK_ESCAPE, VK_F2, VK_HOME, VK_LEFT, VK_NEXT, VK_OEM_COMMA, VK_OEM_MINUS, VK_OEM_PERIOD,
-    VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_TAB, VK_UP,
+    VK_ESCAPE, VK_F2, VK_HOME, VK_LEFT, VK_MENU, VK_NEXT, VK_OEM_COMMA, VK_OEM_MINUS,
+    VK_OEM_PERIOD, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_TAB, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, LoadCursorW, RegisterClassW, SetCursor,
@@ -36,8 +36,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WM_CAPTURECHANGED, WM_CHAR, WM_ERASEBKGND, WM_HOTKEY,
     WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
     WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL,
-    WM_PAINT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WNDCLASSW, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_POPUP,
+    WM_PAINT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SYSKEYDOWN, WM_XBUTTONDOWN, WNDCLASSW,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 use super::super::*;
@@ -902,19 +902,52 @@ unsafe extern "system" fn overlay_wnd_proc(
             if msg == WM_LBUTTONDOWN {
                 SetCapture(hwnd);
             }
-            let button = match msg {
-                WM_LBUTTONDOWN => 0,
-                WM_RBUTTONDOWN => 1,
-                _ => 2,
-            };
-            let pt = point_from_lparam(bounds, lparam);
             let shift = GetKeyState(VK_SHIFT.0 as i32) < 0;
+            if msg == WM_MBUTTONDOWN {
+                let ctrl = GetKeyState(VK_CONTROL.0 as i32) < 0;
+                let alt = GetKeyState(VK_MENU.0 as i32) < 0;
+                let effects = match shared.lock() {
+                    Ok(mut g) if !g.is_finished() => g.dispatch_system_mouse(
+                        rustpin_platform::MouseButtonKey::Middle,
+                        ctrl,
+                        alt,
+                        shift,
+                    ),
+                    _ => return LRESULT(0),
+                };
+                apply_overlay_effects(id, effects);
+                return LRESULT(0);
+            }
+            let button = if msg == WM_LBUTTONDOWN { 0 } else { 1 };
+            let pt = point_from_lparam(bounds, lparam);
             let effects = match shared.lock() {
                 Ok(mut g) if !g.is_finished() => g.pointer_down(monitor_index, pt, button, shift),
                 _ => return LRESULT(0),
             };
             apply_overlay_effects(id, effects);
             LRESULT(0)
+        }
+        WM_XBUTTONDOWN => {
+            let Some((id, _, _, shared)) = lookup_hwnd_context(hwnd) else {
+                return LRESULT(0);
+            };
+            let xbtn = ((wparam.0 >> 16) & 0xFFFF) as u16;
+            let mouse_btn = match xbtn {
+                1 => rustpin_platform::MouseButtonKey::X1,
+                2 => rustpin_platform::MouseButtonKey::X2,
+                _ => return LRESULT(0),
+            };
+            let ctrl = GetKeyState(VK_CONTROL.0 as i32) < 0;
+            let alt = GetKeyState(VK_MENU.0 as i32) < 0;
+            let shift = GetKeyState(VK_SHIFT.0 as i32) < 0;
+            let effects = match shared.lock() {
+                Ok(mut g) if !g.is_finished() => {
+                    g.dispatch_system_mouse(mouse_btn, ctrl, alt, shift)
+                }
+                _ => return LRESULT(0),
+            };
+            apply_overlay_effects(id, effects);
+            LRESULT(1)
         }
         WM_LBUTTONUP | WM_RBUTTONUP | WM_MBUTTONUP => {
             if msg == WM_LBUTTONUP && GetCapture() == hwnd {
@@ -1027,21 +1060,28 @@ unsafe extern "system" fn overlay_wnd_proc(
             apply_overlay_effects(id, effects);
             LRESULT(0)
         }
-        WM_KEYDOWN => {
+        WM_KEYDOWN | WM_SYSKEYDOWN => {
             let Some((id, _, _, shared)) = lookup_hwnd_context(hwnd) else {
                 return LRESULT(0);
             };
             let ctrl = GetKeyState(VK_CONTROL.0 as i32) < 0;
+            let alt = GetKeyState(VK_MENU.0 as i32) < 0;
             let shift = GetKeyState(VK_SHIFT.0 as i32) < 0;
             let vk = wparam.0 as u16;
             let effects = match shared.lock() {
                 Ok(mut g) if !g.is_finished() => {
-                    // 文字输入态下仅在按下 Ctrl 时拦截字母/数字键，其余可打印字符交由 WM_CHAR 上屏（兼容中文输入法与 Shift 符号）。
-                    let allow_printable = ctrl || !g.is_text_input_active();
-                    let Some(key) = map_vk_key(vk, allow_printable) else {
+                    if let Some(sys_eff) = g.dispatch_system_key(u32::from(vk), ctrl, alt, shift) {
+                        sys_eff
+                    } else if msg == WM_SYSKEYDOWN {
                         return LRESULT(0);
-                    };
-                    g.key_down(key, ctrl, shift)
+                    } else {
+                        // 文字输入态下仅在按下 Ctrl 时拦截字母/数字键，其余可打印字符交由 WM_CHAR 上屏（兼容中文输入法与 Shift 符号）。
+                        let allow_printable = ctrl || !g.is_text_input_active();
+                        let Some(key) = map_vk_key(vk, allow_printable) else {
+                            return LRESULT(0);
+                        };
+                        g.key_down(key, ctrl, shift)
+                    }
                 }
                 _ => return LRESULT(0),
             };

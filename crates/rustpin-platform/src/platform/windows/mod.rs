@@ -24,7 +24,7 @@ use crate::traits::{
     SystemService, WindowHandle, WindowService,
 };
 
-pub use hotkey::WinHotKey;
+pub use hotkey::{HotkeyCaptureEvent, HotkeyCaptureGuard, WinHotKey};
 pub use instance::SingleInstance as WinInstance;
 pub use tray::{
     TrayIcon as WinTrayIcon, CAPTURE_DELAY_SECONDS, CMD_CAPTURE, CMD_DELAYED_CAPTURE_BASE,

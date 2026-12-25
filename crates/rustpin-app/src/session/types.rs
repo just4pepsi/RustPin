@@ -255,33 +255,44 @@ impl ToolbarAction {
         Self::Cancel,
     ];
 
-    pub const fn tooltip_parts(&self) -> (&'static str, &'static [&'static str]) {
+    /// 动态读取当前用户自定义的系统快捷键，返回 `(按钮文案, 键帽切片)` 供工具栏悬浮提示使用。
+    pub fn dynamic_tooltip_parts(&self) -> (&'static str, Vec<String>) {
+        let sc = crate::config::current_system_shortcuts();
+        let keycaps = |spec: &str| -> Vec<String> {
+            rustpin_platform::format_hotkey_display(spec)
+                .split('+')
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string)
+                .collect()
+        };
+        let static_caps =
+            |arr: &[&str]| -> Vec<String> { arr.iter().map(|s| (*s).to_string()).collect() };
         match self {
-            Self::Tool(ToolKind::Shape) => ("形状", &[]),
-            Self::Tool(ToolKind::Pen) => ("画笔", &[]),
-            Self::Tool(ToolKind::Arrow) => ("箭头", &["Shift", "3"]),
-            Self::Tool(ToolKind::Polyline) => ("折线", &["Shift", "2"]),
-            Self::Tool(ToolKind::Text) => ("文本", &["Shift", "8"]),
-            Self::Tool(ToolKind::Watermark) => ("水印", &["Shift", "-"]),
-            Self::Tool(ToolKind::Step) => ("序列号", &[]),
-            Self::Tool(ToolKind::Mosaic) => ("马赛克", &[]),
-            Self::Tool(ToolKind::Eraser) => ("橡皮擦", &[]),
-            Self::ToggleArrowMenu => ("切换箭头 / 折线", &[]),
-            Self::ToggleTextMenu => ("切换文本 / 水印", &[]),
-            Self::SelectArrowGroupTool(_) | Self::SelectTextGroupTool(_) => ("", &[]),
-            Self::Undo => ("撤销", &["Ctrl", "Z"]),
-            Self::ToggleWhiteboard => ("切换白板 / 桌面画布", &["B"]),
-            Self::ClearCanvas => ("清空画布", &[]),
-            Self::LongScreenshot => ("长截图", &["L"]),
-            Self::RecordScreen => ("录屏", &["G"]),
-            Self::CopyText => ("复制识别文字", &["Ctrl", "C"]),
-            Self::Translate => ("翻译 / 贴字", &["T"]),
-            Self::QrCode => ("识别到二维码", &[]),
-            Self::QrCopy | Self::QrOpenUrl | Self::QrPrev | Self::QrNext => ("", &[]),
-            Self::Pin => ("贴图", &["F2"]),
-            Self::Save => ("保存", &["Ctrl", "S"]),
-            Self::Cancel => ("取消", &["Esc"]),
-            Self::Copy => ("复制", &["Enter"]),
+            Self::Tool(ToolKind::Shape) => ("形状", Vec::new()),
+            Self::Tool(ToolKind::Pen) => ("画笔", Vec::new()),
+            Self::Tool(ToolKind::Arrow) => ("箭头", static_caps(&["Shift", "3"])),
+            Self::Tool(ToolKind::Polyline) => ("折线", static_caps(&["Shift", "2"])),
+            Self::Tool(ToolKind::Text) => ("文本", static_caps(&["Shift", "8"])),
+            Self::Tool(ToolKind::Watermark) => ("水印", static_caps(&["Shift", "-"])),
+            Self::Tool(ToolKind::Step) => ("序列号", Vec::new()),
+            Self::Tool(ToolKind::Mosaic) => ("马赛克", Vec::new()),
+            Self::Tool(ToolKind::Eraser) => ("橡皮擦", Vec::new()),
+            Self::ToggleArrowMenu => ("切换箭头 / 折线", Vec::new()),
+            Self::ToggleTextMenu => ("切换文本 / 水印", Vec::new()),
+            Self::SelectArrowGroupTool(_) | Self::SelectTextGroupTool(_) => ("", Vec::new()),
+            Self::Undo => ("撤销", keycaps(&sc.undo)),
+            Self::ToggleWhiteboard => ("切换白板 / 桌面画布", keycaps(&sc.toggle_whiteboard)),
+            Self::ClearCanvas => ("清空画布", Vec::new()),
+            Self::LongScreenshot => ("长截图", keycaps(&sc.long_screenshot)),
+            Self::RecordScreen => ("录屏", keycaps(&sc.record_selection)),
+            Self::CopyText => ("复制识别文字", keycaps(&sc.copy)),
+            Self::Translate => ("翻译 / 贴字", keycaps(&sc.translate)),
+            Self::QrCode => ("识别到二维码", Vec::new()),
+            Self::QrCopy | Self::QrOpenUrl | Self::QrPrev | Self::QrNext => ("", Vec::new()),
+            Self::Pin => ("贴图", keycaps(&sc.pin)),
+            Self::Save => ("保存", keycaps(&sc.save)),
+            Self::Cancel => ("取消", static_caps(&["Esc"])),
+            Self::Copy => ("复制", static_caps(&["Enter"])),
         }
     }
 }

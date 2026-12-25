@@ -109,7 +109,7 @@ mod win_impl {
     };
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         GetCapture, GetKeyState, ReleaseCapture, SetCapture, SetFocus, VK_BACK, VK_CONTROL,
-        VK_DOWN, VK_ESCAPE, VK_OEM_MINUS, VK_RETURN, VK_SHIFT, VK_UP,
+        VK_DOWN, VK_ESCAPE, VK_MENU, VK_OEM_MINUS, VK_RETURN, VK_SHIFT, VK_UP,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DestroyWindow, GetWindowLongW, LoadCursorW,
@@ -118,9 +118,9 @@ mod win_impl {
         IDC_HAND, IDC_IBEAM, IDC_SIZEALL, IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE,
         SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_HIDE, SW_SHOW, SW_SHOWNOACTIVATE, ULW_ALPHA,
         WM_CHAR, WM_ERASEBKGND, WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDBLCLK,
-        WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONUP, WM_SETCURSOR,
-        WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-        WS_EX_TRANSPARENT, WS_POPUP,
+        WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONUP,
+        WM_SETCURSOR, WM_SYSKEYDOWN, WM_XBUTTONDOWN, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+        WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
     };
 
     use crate::canvas::ToolKind;
@@ -885,8 +885,50 @@ mod win_impl {
                 });
                 LRESULT(0)
             }
-            WM_KEYDOWN => {
+            WM_MBUTTONDOWN | WM_XBUTTONDOWN => {
+                let mouse_btn = if msg == WM_MBUTTONDOWN {
+                    Some(rustpin_platform::MouseButtonKey::Middle)
+                } else {
+                    match ((wparam.0 >> 16) & 0xFFFF) as u16 {
+                        1 => Some(rustpin_platform::MouseButtonKey::X1),
+                        2 => Some(rustpin_platform::MouseButtonKey::X2),
+                        _ => None,
+                    }
+                };
+                if let Some(btn) = mouse_btn {
+                    let ctrl = GetKeyState(VK_CONTROL.0 as i32) < 0;
+                    let alt = GetKeyState(VK_MENU.0 as i32) < 0;
+                    let shift = GetKeyState(VK_SHIFT.0 as i32) < 0;
+                    let sc = crate::config::current_system_shortcuts();
+                    ACTIVE_ANNOT.with(|slot| {
+                        let Ok(mut b) = slot.try_borrow_mut() else {
+                            return;
+                        };
+                        let Some(st) = b.as_mut() else { return };
+                        if st.hwnd != hwnd
+                            || !st.interactive
+                            || st.session.color_picker.is_some()
+                            || st.session.canvas.is_editing_text()
+                        {
+                            return;
+                        }
+                        if crate::config::matches_system_mouse(&sc.undo, btn, ctrl, alt, shift) {
+                            if st.session.canvas.undo() {
+                                st.present();
+                            }
+                        } else if crate::config::matches_system_mouse(
+                            &sc.redo, btn, ctrl, alt, shift,
+                        ) && st.session.canvas.redo()
+                        {
+                            st.present();
+                        }
+                    });
+                }
+                LRESULT(if msg == WM_XBUTTONDOWN { 1 } else { 0 })
+            }
+            WM_KEYDOWN | WM_SYSKEYDOWN => {
                 let ctrl = GetKeyState(VK_CONTROL.0 as i32) < 0;
+                let alt = GetKeyState(VK_MENU.0 as i32) < 0;
                 let shift = GetKeyState(VK_SHIFT.0 as i32) < 0;
                 let vk = wparam.0 as u16;
                 ACTIVE_ANNOT.with(|slot| {
@@ -969,21 +1011,23 @@ mod win_impl {
                         }
                         return;
                     }
-                    if ctrl && vk == b'Z' as u16 {
-                        let changed = if shift {
-                            st.session.canvas.redo()
-                        } else {
-                            st.session.canvas.undo()
-                        };
-                        if changed {
+                    let sc = crate::config::current_system_shortcuts();
+                    if crate::config::matches_system_key(&sc.undo, u32::from(vk), ctrl, alt, shift)
+                    {
+                        if st.session.canvas.undo() {
                             st.present();
                         }
                         return;
                     }
-                    if ctrl && vk == b'Y' as u16 {
+                    if crate::config::matches_system_key(&sc.redo, u32::from(vk), ctrl, alt, shift)
+                        || (ctrl && shift && !alt && vk == b'Z' as u16)
+                    {
                         if st.session.canvas.redo() {
                             st.present();
                         }
+                        return;
+                    }
+                    if msg == WM_SYSKEYDOWN {
                         return;
                     }
                     if vk == VK_RETURN.0 && st.session.canvas.is_drawing_polyline() {

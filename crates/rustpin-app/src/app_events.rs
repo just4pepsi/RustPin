@@ -4,12 +4,13 @@
 //! 统一收敛为 [`AppEvent`]，以便阶段 3 切换至 Slint/`winit` 统一事件循环时直接复用主控分发逻辑。
 
 use rustpin_platform::{
-    is_capture_hotkey_id, CAPTURE_DELAY_SECONDS, CMD_CAPTURE, CMD_DELAYED_CAPTURE_BASE,
-    CMD_DEMO_CANVAS, CMD_DISABLE_UPDATE_NOTIFY, CMD_EXIT, CMD_FULLSCREEN_CAPTURE, CMD_HISTORY,
-    CMD_IGNORE_UPDATE, CMD_IMAGE_EDITOR, CMD_OPEN_SAVE_DIR, CMD_PIN_CLIPBOARD,
-    CMD_RECENT_COLOR_BASE, CMD_RECORD_SCREEN, CMD_RESTORE_PIN, CMD_SETTINGS, CMD_TOGGLE_PINS,
-    CMD_UPDATE, HOTKEY_DELAYED_CAPTURE_ID, HOTKEY_PIN_ID, HOTKEY_QUICK_COPY_ID, HOTKEY_RECORD_ID,
-    HOTKEY_TOGGLE_PINS_ID,
+    CAPTURE_DELAY_SECONDS, CMD_CAPTURE, CMD_DELAYED_CAPTURE_BASE, CMD_DEMO_CANVAS,
+    CMD_DISABLE_UPDATE_NOTIFY, CMD_EXIT, CMD_FULLSCREEN_CAPTURE, CMD_HISTORY, CMD_IGNORE_UPDATE,
+    CMD_IMAGE_EDITOR, CMD_OPEN_SAVE_DIR, CMD_PIN_CLIPBOARD, CMD_RECENT_COLOR_BASE,
+    CMD_RECORD_SCREEN, CMD_RESTORE_PIN, CMD_SETTINGS, CMD_TOGGLE_PINS, CMD_UPDATE,
+    HOTKEY_CAPTURE_ID, HOTKEY_DELAYED_CAPTURE_ID, HOTKEY_DEMO_CANVAS_ID, HOTKEY_FULLSCREEN_ID,
+    HOTKEY_IMAGE_EDITOR_ID, HOTKEY_OPEN_HISTORY_ID, HOTKEY_PIN_ID, HOTKEY_QUICK_COPY_ID,
+    HOTKEY_RECORD_ID, HOTKEY_RESTORE_PIN_ID, HOTKEY_TOGGLE_PINS_ID,
 };
 
 /// 跨平台主控制器事件枚举。
@@ -37,15 +38,18 @@ pub enum AppEvent {
 
 /// 将全局快捷键 ID 映射为平台无关的 [`AppEvent`]。
 pub fn hotkey_id_to_event(id: i32) -> Option<AppEvent> {
-    if is_capture_hotkey_id(id) {
-        return Some(AppEvent::StartCapture);
-    }
     match id {
+        HOTKEY_CAPTURE_ID => Some(AppEvent::StartCapture),
         HOTKEY_QUICK_COPY_ID => Some(AppEvent::QuickCopyCapture),
         HOTKEY_DELAYED_CAPTURE_ID => Some(AppEvent::DelayedCapture(CAPTURE_DELAY_SECONDS[0])),
+        HOTKEY_FULLSCREEN_ID => Some(AppEvent::CaptureFullscreen),
         HOTKEY_RECORD_ID => Some(AppEvent::RecordScreen),
+        HOTKEY_DEMO_CANVAS_ID => Some(AppEvent::DemoCanvas),
+        HOTKEY_IMAGE_EDITOR_ID => Some(AppEvent::OpenImageEditor),
         HOTKEY_PIN_ID => Some(AppEvent::PinClipboard),
         HOTKEY_TOGGLE_PINS_ID => Some(AppEvent::TogglePinsVisibility),
+        HOTKEY_RESTORE_PIN_ID => Some(AppEvent::RestoreLastPin),
+        HOTKEY_OPEN_HISTORY_ID => Some(AppEvent::OpenHistory),
         _ => None,
     }
 }

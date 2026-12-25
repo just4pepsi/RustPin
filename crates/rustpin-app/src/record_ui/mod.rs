@@ -20,7 +20,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use rustpin_core::{PhysicalPoint, PhysicalRect};
-use rustpin_platform::{PlatformError, WindowHandle};
+use rustpin_platform::{
+    HotKeyRegistration, PlatformError, WindowHandle, HOTKEY_REC_ANNOTATE_ID, HOTKEY_REC_HUD_ID,
+    HOTKEY_REC_MIC_AUDIO_ID, HOTKEY_REC_PAUSE_ID, HOTKEY_REC_SYS_AUDIO_ID, HOTKEY_REC_TOGGLE_ID,
+};
 use rustpin_recorder::RecordFormat;
 use tracing::info;
 
@@ -97,6 +100,7 @@ struct RecordSessionState {
     scale: f32,
     frame: HollowFrameWindow,
     esc_guard: GlobalEscGuard,
+    session_hotkeys: Vec<HotKeyRegistration>,
     phase: RecordPhase,
     delay_idx: usize,
     format_idx: usize,
@@ -222,11 +226,13 @@ pub fn spawn_record_session(owner: WindowHandle, rect: PhysicalRect) -> Result<(
 
     // 工具栏冷启动时先将蓝框保持 DWM 遮蔽，待工具栏完成首帧准备后同帧齐现；热缓存态直接瞬间同步显现。
     let wait_for_bar = !crate::settings_ui::is_record_bar_warm();
+    let session_hotkeys = register_record_session_hotkeys(owner);
     let mut state = RecordSessionState {
         rect,
         scale,
         frame: HollowFrameWindow::empty(),
         esc_guard,
+        session_hotkeys,
         phase: RecordPhase::Idle,
         delay_idx: saved_delay_idx,
         format_idx: saved_format_idx,
@@ -396,6 +402,50 @@ pub fn handle_esc_hotkey() {
     if is_active() {
         close_active_record();
     }
+}
+
+fn register_record_session_hotkeys(owner: WindowHandle) -> Vec<HotKeyRegistration> {
+    let sc = crate::config::current_system_shortcuts();
+    let specs: [(i32, &str); 6] = [
+        (HOTKEY_REC_TOGGLE_ID, &sc.rec_toggle),
+        (HOTKEY_REC_PAUSE_ID, &sc.rec_pause),
+        (HOTKEY_REC_SYS_AUDIO_ID, &sc.rec_system_audio),
+        (HOTKEY_REC_MIC_AUDIO_ID, &sc.rec_mic_audio),
+        (HOTKEY_REC_ANNOTATE_ID, &sc.rec_annotate),
+        (HOTKEY_REC_HUD_ID, &sc.rec_hud),
+    ];
+    let mut regs = Vec::new();
+    for (id, spec) in specs {
+        if let Ok(Some(reg)) = HotKeyRegistration::register_optional(owner, id, spec) {
+            regs.push(reg);
+        }
+    }
+    regs
+}
+
+/// 当用户在录屏期间修改了系统录屏快捷键时，即时热重载会话级热键绑定。
+pub fn rebind_session_hotkeys(owner: WindowHandle) {
+    ACTIVE_RECORD.with(|slot| {
+        if let Some(state) = slot.borrow_mut().as_mut() {
+            state.session_hotkeys.clear();
+            state.session_hotkeys = register_record_session_hotkeys(owner);
+        }
+    });
+}
+
+/// 处理录屏会话期临时全局热键（开始/停止、暂停/继续、系统声音、麦克风、实时标注、键鼠提示）。
+pub fn handle_session_hotkey(id: i32) -> bool {
+    let kind = match id {
+        HOTKEY_REC_TOGGLE_ID => "record",
+        HOTKEY_REC_PAUSE_ID => "pause",
+        HOTKEY_REC_SYS_AUDIO_ID => "audio_system",
+        HOTKEY_REC_MIC_AUDIO_ID => "audio_mic",
+        HOTKEY_REC_ANNOTATE_ID => "annotate",
+        HOTKEY_REC_HUD_ID => "hud",
+        _ => return false,
+    };
+    handle_bar_button(kind, 0.0);
+    true
 }
 
 /// 处理来自 Slint 录屏工具栏与实时标注层的交互事件（由主控制器消息总线转发）。

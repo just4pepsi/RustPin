@@ -1,9 +1,12 @@
 //! 蒙层指针输入、滚轮与键盘事件分发逻辑。
 
 use rustpin_core::PhysicalPoint;
-use rustpin_platform::{read_clipboard_content, write_text_to_clipboard, ClipboardContent};
+use rustpin_platform::{
+    read_clipboard_content, write_text_to_clipboard, ClipboardContent, MouseButtonKey,
+};
 
 use crate::canvas::ToolKind;
+use crate::config::{current_system_shortcuts, matches_system_key, matches_system_mouse};
 use crate::session::{
     CaptureOutcome, DragMode, OcrChipAction, OcrOverlayMode, SizeEditorClickResult, StylePopover,
     ToolbarMenu, TopBadgeButton,
@@ -351,6 +354,171 @@ impl OverlayShared {
         self.take_effects()
     }
 
+    /// 尝试按用户配置的「系统快捷键」处理键盘事件（支持任意组合键与单键）；未命中返回 `None`。
+    pub fn dispatch_system_key(
+        &mut self,
+        vk: u32,
+        ctrl: bool,
+        alt: bool,
+        shift: bool,
+    ) -> Option<OverlayEffects> {
+        let can_dispatch = self.core.as_ref().is_some_and(|core| {
+            core.session.color_picker.is_none()
+                && core.session.size_editor.is_none()
+                && !core.session.dragging_corner_slider
+                && !core.session.refresh_held
+                && !core.session.canvas.is_editing_text()
+                && !core.session.canvas.is_drawing_polyline()
+        });
+        if !can_dispatch {
+            return None;
+        }
+        let sc = current_system_shortcuts();
+        let hit = |spec: &str| matches_system_key(spec, vk, ctrl, alt, shift);
+        if self.execute_matched_system_shortcut(&sc, hit) {
+            Some(self.take_effects())
+        } else {
+            None
+        }
+    }
+
+    /// 尝试按用户配置的「系统快捷键」处理鼠标中键/侧键/扩展宏键事件。
+    pub fn dispatch_system_mouse(
+        &mut self,
+        button: MouseButtonKey,
+        ctrl: bool,
+        alt: bool,
+        shift: bool,
+    ) -> OverlayEffects {
+        let can_dispatch = self.core.as_ref().is_some_and(|core| {
+            core.session.color_picker.is_none()
+                && core.session.size_editor.is_none()
+                && !core.session.dragging_corner_slider
+                && !core.session.refresh_held
+                && !core.session.canvas.is_editing_text()
+                && !core.session.canvas.is_drawing_polyline()
+        });
+        if can_dispatch {
+            let sc = current_system_shortcuts();
+            let hit = |spec: &str| matches_system_mouse(spec, button, ctrl, alt, shift);
+            let _ = self.execute_matched_system_shortcut(&sc, hit);
+        }
+        self.take_effects()
+    }
+
+    fn execute_matched_system_shortcut(
+        &mut self,
+        sc: &crate::config::SystemShortcuts,
+        hit: impl Fn(&str) -> bool,
+    ) -> bool {
+        let Some(core) = &mut self.core else {
+            return false;
+        };
+        if hit(&sc.undo) {
+            if core.session.canvas.undo() {
+                self.mark_dirty();
+            }
+            return true;
+        }
+        if hit(&sc.redo) {
+            if core.session.canvas.redo() {
+                self.mark_dirty();
+            }
+            return true;
+        }
+        if hit(&sc.copy) {
+            if core.session.ocr_overlay.is_ready() {
+                self.copy_ocr_overlay_text();
+            } else if let Some(outcome) = core.session.confirm_copy_text() {
+                self.finish(outcome);
+            }
+            return true;
+        }
+        if hit(&sc.save) {
+            if let Some(outcome) = core.session.confirm_save() {
+                self.finish(outcome);
+            }
+            return true;
+        }
+        if hit(&sc.pin) {
+            if let Some(outcome) = core.session.confirm_pin() {
+                self.finish(outcome);
+            }
+            return true;
+        }
+        if hit(&sc.select_all) {
+            if core.session.ocr_overlay.is_ready() {
+                core.session.ocr_overlay.select_all();
+                self.mark_dirty();
+            } else {
+                core.session.select_all();
+                if let Some(outcome) = core.session.finish_quick_copy_if_ready() {
+                    self.finish(outcome);
+                    return true;
+                }
+                self.schedule_qr_scan();
+                self.mark_dirty();
+            }
+            return true;
+        }
+        if hit(&sc.toggle_snap) {
+            if core.session.toggle_snap_mode() {
+                self.mark_dirty();
+            }
+            return true;
+        }
+        if hit(&sc.repeat_selection) {
+            if let Some(outcome) = core.session.repeat_last_selection() {
+                self.finish(outcome);
+            }
+            return true;
+        }
+        if hit(&sc.restore_selection) {
+            if core.session.restore_last_selection().is_some() {
+                if let Some(outcome) = core.session.finish_quick_copy_if_ready() {
+                    self.finish(outcome);
+                    return true;
+                }
+                self.schedule_qr_scan();
+                self.mark_dirty();
+            }
+            return true;
+        }
+        if hit(&sc.ruler) {
+            core.session.toggle_ruler();
+            self.mark_dirty();
+            return true;
+        }
+        if hit(&sc.copy_color) {
+            if let Some(outcome) = core.session.confirm_copy_color() {
+                self.finish(outcome);
+            }
+            return true;
+        }
+        if hit(&sc.translate) {
+            self.toggle_inline_ocr_translate();
+            return true;
+        }
+        if hit(&sc.long_screenshot) {
+            if let Some(outcome) = core.session.confirm_long_screenshot() {
+                self.finish(outcome);
+            }
+            return true;
+        }
+        if hit(&sc.record_selection) {
+            if let Some(outcome) = core.session.confirm_record_screen() {
+                self.finish(outcome);
+            }
+            return true;
+        }
+        if core.session.demo_canvas_mode && hit(&sc.toggle_whiteboard) {
+            core.session.toggle_whiteboard();
+            self.mark_dirty();
+            return true;
+        }
+        false
+    }
+
     pub fn key_down(
         &mut self,
         key: OverlayKey,
@@ -683,6 +851,18 @@ impl OverlayShared {
             }
         }
 
+        // 非 Windows 平台经由 Slint `key_down` 进入时，同步优先匹配用户自定义系统快捷键。
+        #[cfg(not(target_os = "windows"))]
+        if let Some(vk) = overlay_key_to_vk(key) {
+            if let Some(effects) = self.dispatch_system_key(vk, ctrl_down, false, shift_down) {
+                return effects;
+            }
+        }
+
+        let Some(core) = &mut self.core else {
+            return self.take_effects();
+        };
+
         match key {
             OverlayKey::Escape => {
                 if core.session.ocr_overlay.is_active() {
@@ -727,99 +907,12 @@ impl OverlayShared {
                     self.finish(outcome);
                 }
             }
-            OverlayKey::F2 => {
-                if let Some(outcome) = core.session.confirm_pin() {
-                    self.finish(outcome);
-                }
-            }
-            OverlayKey::Char(ch) if !ctrl_down && ch.eq_ignore_ascii_case(&'t') => {
-                self.toggle_inline_ocr_translate();
-            }
-            OverlayKey::Char(ch) if !ctrl_down && ch.eq_ignore_ascii_case(&'l') => {
-                if let Some(outcome) = core.session.confirm_long_screenshot() {
-                    self.finish(outcome);
-                }
-            }
-            OverlayKey::Char(ch) if !ctrl_down && ch.eq_ignore_ascii_case(&'g') => {
-                if let Some(outcome) = core.session.confirm_record_screen() {
-                    self.finish(outcome);
-                }
-            }
-            OverlayKey::Tab if !ctrl_down => {
-                if core.session.toggle_snap_mode() {
-                    self.mark_dirty();
-                }
-            }
-            OverlayKey::Char(ch) if ctrl_down && ch.eq_ignore_ascii_case(&'z') => {
-                if core.session.canvas.undo() {
-                    self.mark_dirty();
-                }
-            }
-            OverlayKey::Char(ch) if ctrl_down && ch.eq_ignore_ascii_case(&'y') => {
-                if core.session.canvas.redo() {
-                    self.mark_dirty();
-                }
-            }
             OverlayKey::Shift => {
                 core.session.toggle_color_format();
                 self.mark_dirty();
             }
-            OverlayKey::Char(ch) if ch.eq_ignore_ascii_case(&'c') => {
-                if ctrl_down {
-                    if core.session.ocr_overlay.is_ready() {
-                        self.copy_ocr_overlay_text();
-                    } else if let Some(outcome) = core.session.confirm_copy_text() {
-                        self.finish(outcome);
-                    }
-                } else if let Some(outcome) = core.session.confirm_copy_color() {
-                    self.finish(outcome);
-                }
-            }
-            OverlayKey::Char(ch) if ctrl_down && ch.eq_ignore_ascii_case(&'s') => {
-                if let Some(outcome) = core.session.confirm_save() {
-                    self.finish(outcome);
-                }
-            }
-            OverlayKey::Char(ch) if ctrl_down && ch.eq_ignore_ascii_case(&'a') => {
-                if core.session.ocr_overlay.is_ready() {
-                    core.session.ocr_overlay.select_all();
-                    self.mark_dirty();
-                } else {
-                    core.session.select_all();
-                    if let Some(outcome) = core.session.finish_quick_copy_if_ready() {
-                        self.finish(outcome);
-                        return self.take_effects();
-                    }
-                    self.schedule_qr_scan();
-                    self.mark_dirty();
-                }
-            }
-            OverlayKey::Char(ch) if !ctrl_down && ch.eq_ignore_ascii_case(&'r') => {
-                if shift_down {
-                    if let Some(outcome) = core.session.repeat_last_selection() {
-                        self.finish(outcome);
-                    }
-                } else if core.session.restore_last_selection().is_some() {
-                    if let Some(outcome) = core.session.finish_quick_copy_if_ready() {
-                        self.finish(outcome);
-                        return self.take_effects();
-                    }
-                    self.schedule_qr_scan();
-                    self.mark_dirty();
-                }
-            }
             OverlayKey::Char(',' | '.') if !ctrl_down => {
                 self.finish(CaptureOutcome::OpenHistory);
-            }
-            OverlayKey::Char(ch) if !ctrl_down && ch.eq_ignore_ascii_case(&'m') => {
-                core.session.toggle_ruler();
-                self.mark_dirty();
-            }
-            OverlayKey::Char(ch)
-                if !ctrl_down && core.session.demo_canvas_mode && ch.eq_ignore_ascii_case(&'b') =>
-            {
-                core.session.toggle_whiteboard();
-                self.mark_dirty();
             }
             // WASD 逐像素微调光标位置，便于精准取色与对齐。
             OverlayKey::Char(ch) if !ctrl_down && ch.eq_ignore_ascii_case(&'w') => {
@@ -891,5 +984,44 @@ impl OverlayShared {
         } else {
             self.nudge_cursor(dx * step, dy * step);
         }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn overlay_key_to_vk(key: OverlayKey) -> Option<u32> {
+    match key {
+        OverlayKey::Tab => Some(0x09),
+        OverlayKey::F2 => Some(0x71),
+        OverlayKey::Delete => Some(0x2E),
+        OverlayKey::Home => Some(0x24),
+        OverlayKey::End => Some(0x23),
+        OverlayKey::PageUp => Some(0x21),
+        OverlayKey::PageDown => Some(0x22),
+        OverlayKey::Left => Some(0x25),
+        OverlayKey::Up => Some(0x26),
+        OverlayKey::Right => Some(0x27),
+        OverlayKey::Down => Some(0x28),
+        OverlayKey::Char(ch) => {
+            if ch.is_ascii_alphanumeric() {
+                Some(ch.to_ascii_uppercase() as u32)
+            } else {
+                match ch {
+                    ' ' => Some(0x20),
+                    ',' => Some(0xBC),
+                    '.' => Some(0xBE),
+                    '-' => Some(0xBD),
+                    '=' => Some(0xBB),
+                    '[' => Some(0xDB),
+                    ']' => Some(0xDD),
+                    ';' => Some(0xBA),
+                    '\'' => Some(0xDE),
+                    '`' | '~' => Some(0xC0),
+                    '/' => Some(0xBF),
+                    '\\' => Some(0xDC),
+                    _ => None,
+                }
+            }
+        }
+        _ => None,
     }
 }

@@ -13,13 +13,17 @@ use crate::config::AppConfig;
 #[allow(dead_code)]
 #[derive(Debug, Clone, Default)]
 pub struct ActiveHotkeys {
-    pub capture: String,
-    pub capture_extra: Vec<Option<String>>,
+    pub capture: Option<String>,
     pub quick_copy: Option<String>,
     pub delayed_capture: Option<String>,
+    pub fullscreen: Option<String>,
     pub record: Option<String>,
+    pub demo_canvas: Option<String>,
+    pub image_editor: Option<String>,
     pub pin: Option<String>,
     pub toggle_pins: Option<String>,
+    pub restore_pin: Option<String>,
+    pub open_history: Option<String>,
 }
 
 /// 在进程主线程初始化 Slint 上下文与后端（必须在主事件循环与 `slint::Timer` 启动前调用）。
