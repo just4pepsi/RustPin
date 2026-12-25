@@ -102,6 +102,11 @@ export component SettingsWindow inherits Window {
     // 系统
     in-out property <int> theme-mode-index: 0;
     in-out property <bool> auto-start: false;
+    in-out property <string> auto-start-desc: "";
+    in-out property <bool> run-as-admin: false;
+    in-out property <bool> run-as-admin-locked: false;
+    in-out property <bool> run-as-admin-elevated: false;
+    in-out property <string> run-as-admin-desc: "";
     in-out property <bool> notify-on-startup: true;
     in-out property <bool> show-shortcut-guide: true;
     in-out property <string> data-dir-display: "";
@@ -491,8 +496,14 @@ export component SettingsWindow inherits Window {
             if active-tab == 0: SystemPage {
                 width: parent.width;
                 height: parent.height;
+                is-windows: root.is-windows;
                 theme-mode-index <=> root.theme-mode-index;
                 auto-start <=> root.auto-start;
+                auto-start-desc <=> root.auto-start-desc;
+                run-as-admin <=> root.run-as-admin;
+                run-as-admin-locked <=> root.run-as-admin-locked;
+                run-as-admin-elevated <=> root.run-as-admin-elevated;
+                run-as-admin-desc <=> root.run-as-admin-desc;
                 notify-on-startup <=> root.notify-on-startup;
                 show-shortcut-guide <=> root.show-shortcut-guide;
                 config-bool-changed(k, v) => { root.config-bool-changed(k, v); }

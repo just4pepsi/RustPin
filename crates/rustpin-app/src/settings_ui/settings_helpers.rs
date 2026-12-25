@@ -174,6 +174,44 @@ pub(super) fn sync_translation_provider_to_ui(win: &SettingsWindow, cfg: &AppCon
     win.set_trans_region(region.into());
 }
 
+/// 将开机自启与管理员运行状态同步到系统设置页 UI。
+pub(super) fn sync_startup_status_to_ui(win: &SettingsWindow, cfg: &AppConfig) {
+    let builtin = rustpin_platform::is_builtin_admin_account();
+    let elevated = rustpin_platform::is_process_elevated();
+    let effective_admin = builtin || cfg.run_as_admin;
+
+    win.set_auto_start(cfg.auto_start);
+    win.set_run_as_admin(effective_admin);
+    win.set_run_as_admin_locked(builtin);
+    win.set_run_as_admin_elevated(elevated);
+
+    let auto_start_desc = if !cfg.auto_start {
+        ""
+    } else if cfg!(target_os = "windows") {
+        if cfg.run_as_admin && !builtin {
+            "已启用：通过任务计划程序免 UAC 管理员自启"
+        } else {
+            "已启用：通过系统启动文件夹快捷方式自启（不写注册表）"
+        }
+    } else {
+        "已启用：通过系统登录项自启"
+    };
+    win.set_auto_start_desc(auto_start_desc.into());
+
+    let run_as_admin_desc = if builtin {
+        "当前为内置 Administrator 账户，默认始终以管理员身份运行"
+    } else if elevated && cfg.run_as_admin {
+        "当前已以管理员身份运行"
+    } else if elevated {
+        "当前为管理员权限（下次启动恢复普通权限）"
+    } else if cfg.run_as_admin {
+        "已开启，下次启动将请求管理员权限"
+    } else {
+        "普通权限运行；开启后将通过 UAC 提权重启"
+    };
+    win.set_run_as_admin_desc(run_as_admin_desc.into());
+}
+
 pub(super) fn apply_config_to_ui(win: &SettingsWindow, cfg: &AppConfig) {
     let dark = config_prefers_dark(cfg);
     win.set_dark_mode(dark);
@@ -189,7 +227,7 @@ pub(super) fn apply_config_to_ui(win: &SettingsWindow, cfg: &AppConfig) {
         _ => 0,
     };
     win.set_theme_mode_index(theme_idx);
-    win.set_auto_start(cfg.auto_start);
+    sync_startup_status_to_ui(win, cfg);
     win.set_notify_on_startup(cfg.notify_on_startup);
     win.set_show_shortcut_guide(cfg.show_shortcut_guide);
     win.set_data_dir_display(AppConfig::app_data_dir().to_string_lossy().as_ref().into());

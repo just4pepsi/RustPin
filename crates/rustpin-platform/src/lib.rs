@@ -34,8 +34,9 @@ pub use platform::NativePlatform;
 #[cfg(target_os = "windows")]
 pub use platform::{HotkeyCaptureEvent, HotkeyCaptureGuard};
 pub use traits::{
-    ClipboardContent, ClipboardService, DialogService, DisplayService, HotKeyHandle, InstanceLock,
-    Platform, SnapWindow, SystemService, TrayHandle, TrayMenuState, WindowHandle, WindowService,
+    AutoStartMode, ClipboardContent, ClipboardService, DialogService, DisplayService, HotKeyHandle,
+    InstanceLock, Platform, SnapWindow, SystemService, TrayHandle, TrayMenuState, WindowHandle,
+    WindowService,
 };
 
 #[cfg(target_os = "windows")]
@@ -308,8 +309,28 @@ pub fn system_prefers_dark() -> bool {
 }
 
 #[inline]
-pub fn set_auto_start(enabled: bool) -> std::io::Result<()> {
-    native().set_auto_start(enabled)
+pub fn set_auto_start(mode: AutoStartMode) -> std::io::Result<()> {
+    native().set_auto_start(mode)
+}
+
+#[inline]
+pub fn auto_start_needs_sync(expected_mode: AutoStartMode, recorded_exe: &str) -> bool {
+    native().auto_start_needs_sync(expected_mode, recorded_exe)
+}
+
+#[inline]
+pub fn is_process_elevated() -> bool {
+    native().is_process_elevated()
+}
+
+#[inline]
+pub fn is_builtin_admin_account() -> bool {
+    native().is_builtin_admin_account()
+}
+
+#[inline]
+pub fn spawn_elevated(args: &str) -> std::io::Result<bool> {
+    native().spawn_elevated(args)
 }
 
 #[inline]

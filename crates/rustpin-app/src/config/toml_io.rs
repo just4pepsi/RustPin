@@ -89,6 +89,13 @@ impl AppConfig {
             escape_toml(&self.ai_ocr_api_key)
         ));
         out.push_str(&format!("auto_start = {}\n", self.auto_start));
+        out.push_str(&format!("run_as_admin = {}\n", self.run_as_admin));
+        if !self.auto_start_exe.is_empty() {
+            out.push_str(&format!(
+                "auto_start_exe = \"{}\"\n",
+                escape_toml(&self.auto_start_exe)
+            ));
+        }
         out.push_str(&format!("notify_on_startup = {}\n", self.notify_on_startup));
         out.push_str(&format!(
             "theme_mode = \"{}\"\n",
@@ -417,6 +424,14 @@ impl AppConfig {
                     if let Ok(b) = val.parse::<bool>() {
                         cfg.auto_start = b;
                     }
+                }
+                "run_as_admin" => {
+                    if let Ok(b) = val.parse::<bool>() {
+                        cfg.run_as_admin = b;
+                    }
+                }
+                "auto_start_exe" => {
+                    cfg.auto_start_exe = unescape_toml(val);
                 }
                 "notify_on_startup" => {
                     if let Ok(b) = val.parse::<bool>() {
@@ -918,4 +933,29 @@ fn apply_translation_table_value(cfg: &mut AppConfig, table: &str, key: &str, va
         _ => return false,
     }
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::AppConfig;
+
+    #[test]
+    fn round_trips_dual_track_startup_fields() {
+        let cfg = AppConfig {
+            auto_start: true,
+            run_as_admin: true,
+            auto_start_exe: r"D:\Tools\RustPin\rustpin.exe".into(),
+            ..AppConfig::default()
+        };
+
+        let toml = cfg.to_toml_string();
+        assert!(toml.contains("auto_start = true"));
+        assert!(toml.contains("run_as_admin = true"));
+        assert!(toml.contains("auto_start_exe = "));
+
+        let parsed = AppConfig::from_toml_str(&toml);
+        assert!(parsed.auto_start);
+        assert!(parsed.run_as_admin);
+        assert_eq!(parsed.auto_start_exe, cfg.auto_start_exe);
+    }
 }

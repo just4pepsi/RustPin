@@ -11,8 +11,9 @@ use rustpin_core::{CapturedFrame, MonitorInfo, PhysicalRect};
 use crate::error::PlatformError;
 use crate::hotkey_parse::ParsedHotKey;
 use crate::traits::{
-    ClipboardContent, ClipboardService, DialogService, DisplayService, HotKeyHandle, InstanceLock,
-    Platform, SnapWindow, SystemService, TrayHandle, TrayMenuState, WindowHandle, WindowService,
+    AutoStartMode, ClipboardContent, ClipboardService, DialogService, DisplayService, HotKeyHandle,
+    InstanceLock, Platform, SnapWindow, SystemService, TrayHandle, TrayMenuState, WindowHandle,
+    WindowService,
 };
 
 pub struct StubInstance;
@@ -184,7 +185,7 @@ impl SystemService for StubPlatform {
         false
     }
 
-    fn set_auto_start(&self, _enabled: bool) -> std::io::Result<()> {
+    fn set_auto_start(&self, _mode: AutoStartMode) -> std::io::Result<()> {
         Err(std::io::Error::new(
             std::io::ErrorKind::Unsupported,
             "auto-start is not implemented on this platform",

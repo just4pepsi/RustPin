@@ -10,12 +10,14 @@ use rustpin_ocr::{
 };
 use rustpin_platform::{
     format_hotkey, format_hotkey_display, format_mouse_hotkey, format_system_hotkey,
-    pick_file_dialog, pick_folder_dialog, save_file_dialog, start_hotkey_capture,
-    write_text_to_clipboard, HotkeyCaptureEvent, WindowHandle,
+    is_builtin_admin_account, is_process_elevated, pick_file_dialog, pick_folder_dialog,
+    save_file_dialog, spawn_elevated, start_hotkey_capture, write_text_to_clipboard,
+    HotkeyCaptureEvent, WindowHandle,
 };
 use slint::{Color, ComponentHandle};
 use tracing::warn;
 
+use crate::app_events::AppEvent;
 use crate::config::{
     apply_auto_start, find_shortcut_conflict, reset_global_shortcuts, reset_system_shortcuts,
     set_shortcut_value, shortcut_meta, AppConfig, DataDirSwitchOutcome,
@@ -33,7 +35,7 @@ use super::settings_helpers::{
     apply_config_to_ui, apply_settings_window_position, build_lang_options_model,
     config_prefers_dark, format_bytes_mb, open_folder, open_url, os_env_badge_and_copy_text,
     pp_ocr_status_summary, read_settings_window_pos, should_skip_pos_save, slint_key_to_vk,
-    sync_shortcuts_to_ui, sync_translation_provider_to_ui,
+    sync_shortcuts_to_ui, sync_startup_status_to_ui, sync_translation_provider_to_ui,
 };
 use super::{
     controller_bus, request_save, send_ui_cmd, ControllerMsg, SettingsWindow, UiCmd,
@@ -132,25 +134,151 @@ pub(super) fn ensure_settings_window(
         let win_weak = win.as_weak();
         let st = state.clone();
         win.on_config_bool_changed(move |key, val| {
-            let mut cfg = st.borrow_mut();
-            match key.as_str() {
-                "auto_start" => {
-                    cfg.auto_start = val;
-                    if let Err(err) = apply_auto_start(val) {
-                        warn!("apply_auto_start failed: {err}");
+            let mut notice_msg: Option<&str> = None;
+            {
+                let mut cfg = st.borrow_mut();
+                match key.as_str() {
+                    "auto_start" => {
+                        let needs_admin_now = val
+                            && cfg.run_as_admin
+                            && !is_builtin_admin_account()
+                            && !is_process_elevated();
+                        if needs_admin_now {
+                            if let Some(w) = win_weak.upgrade() {
+                                sync_startup_status_to_ui(&w, &cfg);
+                                w.set_notice_text(
+                                    "当前未处于管理员权限，请先重新开启「以管理员身份运行」".into(),
+                                );
+                                w.set_notice_is_error(true);
+                            }
+                            return;
+                        }
+                        match apply_auto_start(val, cfg.run_as_admin) {
+                            Ok(exe_path) => {
+                                cfg.auto_start = val;
+                                cfg.auto_start_exe = exe_path;
+                                if let Some(w) = win_weak.upgrade() {
+                                    sync_startup_status_to_ui(&w, &cfg);
+                                }
+                            }
+                            Err(err) => {
+                                warn!("apply_auto_start failed: {err}");
+                                if let Some(w) = win_weak.upgrade() {
+                                    sync_startup_status_to_ui(&w, &cfg);
+                                    w.set_notice_text(format!("设置开机自启失败：{err}").into());
+                                    w.set_notice_is_error(true);
+                                }
+                                return;
+                            }
+                        }
                     }
+                    "run_as_admin" => {
+                        if is_builtin_admin_account() {
+                            if let Some(w) = win_weak.upgrade() {
+                                sync_startup_status_to_ui(&w, &cfg);
+                                w.set_notice_text(
+                                    "当前为内置 Administrator 账户，默认始终以管理员身份运行"
+                                        .into(),
+                                );
+                                w.set_notice_is_error(false);
+                            }
+                            return;
+                        }
+                        if val {
+                            if is_process_elevated() {
+                                if cfg.auto_start {
+                                    match apply_auto_start(true, true) {
+                                        Ok(exe_path) => cfg.auto_start_exe = exe_path,
+                                        Err(err) => {
+                                            warn!("switch to elevated auto_start failed: {err}");
+                                            if let Some(w) = win_weak.upgrade() {
+                                                sync_startup_status_to_ui(&w, &cfg);
+                                                w.set_notice_text(
+                                                    format!("切换管理员自启失败：{err}").into(),
+                                                );
+                                                w.set_notice_is_error(true);
+                                            }
+                                            return;
+                                        }
+                                    }
+                                }
+                                cfg.run_as_admin = true;
+                                if let Some(w) = win_weak.upgrade() {
+                                    sync_startup_status_to_ui(&w, &cfg);
+                                }
+                            } else {
+                                // 先释放 RefCell 借用再调用可能触发 UAC 模态对话框的 ShellExecuteExW。
+                                drop(cfg);
+                                match spawn_elevated(
+                                    "--relaunch --open-settings --apply-admin --no-elevate",
+                                ) {
+                                    Ok(true) => {
+                                        if let Some(w) = win_weak.upgrade() {
+                                            w.set_notice_text("正在以管理员身份重启…".into());
+                                            w.set_notice_is_error(false);
+                                        }
+                                        controller_bus::send(ControllerMsg::AppEvent(
+                                            AppEvent::Exit,
+                                        ));
+                                    }
+                                    Ok(false) => {
+                                        let cfg = st.borrow();
+                                        if let Some(w) = win_weak.upgrade() {
+                                            sync_startup_status_to_ui(&w, &cfg);
+                                            w.set_notice_text("已取消管理员权限授权".into());
+                                            w.set_notice_is_error(false);
+                                        }
+                                    }
+                                    Err(err) => {
+                                        warn!("spawn_elevated failed: {err}");
+                                        let cfg = st.borrow();
+                                        if let Some(w) = win_weak.upgrade() {
+                                            sync_startup_status_to_ui(&w, &cfg);
+                                            w.set_notice_text(
+                                                format!("请求管理员权限失败：{err}").into(),
+                                            );
+                                            w.set_notice_is_error(true);
+                                        }
+                                    }
+                                }
+                                return;
+                            }
+                        } else {
+                            if cfg.auto_start {
+                                match apply_auto_start(true, false) {
+                                    Ok(exe_path) => cfg.auto_start_exe = exe_path,
+                                    Err(err) => {
+                                        warn!("switch to standard auto_start failed: {err}");
+                                        if let Some(w) = win_weak.upgrade() {
+                                            sync_startup_status_to_ui(&w, &cfg);
+                                            w.set_notice_text(
+                                                format!("切换普通自启失败：{err}").into(),
+                                            );
+                                            w.set_notice_is_error(true);
+                                        }
+                                        return;
+                                    }
+                                }
+                            }
+                            cfg.run_as_admin = false;
+                            if let Some(w) = win_weak.upgrade() {
+                                sync_startup_status_to_ui(&w, &cfg);
+                            }
+                            notice_msg = Some("已关闭，下次启动恢复普通权限");
+                        }
+                    }
+                    "notify_on_startup" => cfg.notify_on_startup = val,
+                    "show_shortcut_guide" => cfg.show_shortcut_guide = val,
+                    "auto_save" => cfg.auto_save = val,
+                    "ocr_fallback_windows" => cfg.ocr_fallback_windows = val,
+                    _ => return,
                 }
-                "notify_on_startup" => cfg.notify_on_startup = val,
-                "show_shortcut_guide" => cfg.show_shortcut_guide = val,
-                "auto_save" => cfg.auto_save = val,
-                "ocr_fallback_windows" => cfg.ocr_fallback_windows = val,
-                _ => return,
+                let cloned = cfg.clone();
+                drop(cfg);
+                request_save(cloned);
             }
-            let cloned = cfg.clone();
-            drop(cfg);
-            request_save(cloned);
             if let Some(w) = win_weak.upgrade() {
-                w.set_notice_text("已保存".into());
+                w.set_notice_text(notice_msg.unwrap_or("已保存").into());
                 w.set_notice_is_error(false);
             }
         });
@@ -824,7 +952,13 @@ pub(super) fn ensure_settings_window(
                 return;
             }
             *flag = false;
+            let had_auto_start = st.borrow().auto_start;
             let defaults = AppConfig::default();
+            if had_auto_start {
+                if let Err(err) = apply_auto_start(false, false) {
+                    warn!("failed to clear auto-start while resetting defaults: {err}");
+                }
+            }
             *st.borrow_mut() = defaults.clone();
             request_save(defaults.clone());
             // 记录点击恢复默认时的窗口位置：若用户未再手动拖动就关闭，不覆写已清空的默认居中设置。

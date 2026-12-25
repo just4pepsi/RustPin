@@ -31,7 +31,8 @@ use rustpin_ocr::{
     TranslationConfig, TranslationProviderKind, WindowsOcrConfig,
 };
 use rustpin_platform::{
-    atomic_write_file, default_app_data_dir, local_datetime_stamp, set_auto_start,
+    atomic_write_file, auto_start_needs_sync, default_app_data_dir, is_builtin_admin_account,
+    is_process_elevated, local_datetime_stamp, set_auto_start, AutoStartMode,
     DEFAULT_CAPTURE_HOTKEY, DEFAULT_CLIPBOARD_POPUP_HOTKEY, DEFAULT_PIN_HOTKEY,
     DEFAULT_QUICK_COPY_HOTKEY, DEFAULT_QUICK_TRANSLATE_HOTKEY, DEFAULT_TOGGLE_PINS_HOTKEY,
 };
@@ -180,6 +181,10 @@ pub struct AppConfig {
     /// 微软翻译资源地域。
     pub translation_microsoft_region: String,
     pub auto_start: bool,
+    /// 是否以管理员权限运行（Windows 开启后配合自启自动走免 UAC 任务计划程序）。
+    pub run_as_admin: bool,
+    /// 最近一次登记开机自启时的可执行文件路径（用于便携版移动目录后自动接管）。
+    pub auto_start_exe: String,
     /// 是否在启动进入系统托盘后显示提示通知。
     pub notify_on_startup: bool,
     /// 界面主题模式：`light` / `dark` / `system`。
@@ -311,6 +316,8 @@ impl Default for AppConfig {
             translation_microsoft_key: String::new(),
             translation_microsoft_region: String::new(),
             auto_start: false,
+            run_as_admin: false,
+            auto_start_exe: String::new(),
             notify_on_startup: true,
             theme_mode: "system".into(),
             theme_button_color: "#2589FF".into(),
@@ -621,11 +628,62 @@ impl AppConfig {
             format!("{prefix}_{}.png", local_datetime_stamp())
         }
     }
+    /// 计算当前配置对应的开机自启模式。
+    pub fn effective_auto_start_mode(&self) -> AutoStartMode {
+        resolve_auto_start_mode(self.auto_start, self.run_as_admin)
+    }
 }
 
-/// 同步当前平台开机自启设置。
-pub fn apply_auto_start(enabled: bool) -> std::io::Result<()> {
-    set_auto_start(enabled)
+/// 根据开关状态推导平台开机自启模式。
+pub const fn resolve_auto_start_mode(enabled: bool, run_as_admin: bool) -> AutoStartMode {
+    if !enabled {
+        AutoStartMode::Disabled
+    } else if run_as_admin {
+        AutoStartMode::Elevated
+    } else {
+        AutoStartMode::Standard
+    }
+}
+
+/// 按双轨策略同步当前平台开机自启设置，返回本次登记的可执行文件路径（关闭时为空串）。
+pub fn apply_auto_start(enabled: bool, run_as_admin: bool) -> std::io::Result<String> {
+    let mode = resolve_auto_start_mode(enabled, run_as_admin);
+    set_auto_start(mode)?;
+    if enabled {
+        Ok(std::env::current_exe()
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default())
+    } else {
+        Ok(String::new())
+    }
+}
+
+/// 启动期自动校准自启项：便携版换目录时自动接管，老版本注册表自启项自动迁移为 `.lnk` 或计划任务。
+pub fn sync_auto_start_on_launch(cfg: &mut AppConfig) {
+    if !cfg.auto_start {
+        return;
+    }
+    let mode = cfg.effective_auto_start_mode();
+    if mode == AutoStartMode::Elevated && !is_builtin_admin_account() && !is_process_elevated() {
+        // 未处于提权状态时不覆写，避免误删高权限计划任务或反复报错。
+        return;
+    }
+    if !auto_start_needs_sync(mode, &cfg.auto_start_exe) {
+        return;
+    }
+    match apply_auto_start(true, cfg.run_as_admin) {
+        Ok(exe_path) => {
+            if cfg.auto_start_exe != exe_path {
+                cfg.auto_start_exe = exe_path;
+                if let Err(err) = cfg.save() {
+                    tracing::warn!("failed to persist auto_start_exe after launch sync: {err}");
+                }
+            }
+        }
+        Err(err) => {
+            tracing::warn!("failed to sync auto-start on launch: {err}");
+        }
+    }
 }
 
 fn default_save_dir() -> PathBuf {

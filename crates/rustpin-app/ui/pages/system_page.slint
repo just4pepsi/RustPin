@@ -8,8 +8,14 @@ import { FlatComboBox } from "../components/inputs.slint";
 
 // Tab 0: 系统
 export component SystemPage inherits ScrollView {
+    in property <bool> is-windows: true;
     in-out property <int> theme-mode-index: 0;
     in-out property <bool> auto-start: false;
+    in-out property <string> auto-start-desc: "";
+    in-out property <bool> run-as-admin: false;
+    in-out property <bool> run-as-admin-locked: false;
+    in-out property <bool> run-as-admin-elevated: false;
+    in-out property <string> run-as-admin-desc: "";
     in-out property <bool> notify-on-startup: true;
     in-out property <bool> show-shortcut-guide: true;
 
@@ -38,10 +44,25 @@ export component SystemPage inherits ScrollView {
 
             SettingRow {
                 title: "开机自动启动";
+                title-tooltip: "普通模式通过系统启动文件夹快捷方式自启（不写注册表）；开启管理员运行后自动切换为计划任务免 UAC 自启";
+                description: root.auto-start-desc;
 
                 ToggleSwitch {
                     checked <=> root.auto-start;
                     toggled(v) => { root.config-bool-changed("auto_start", v); }
+                }
+            }
+
+            if root.is-windows: SettingRow {
+                title: "以管理员身份运行";
+                title-tooltip: "开启后可在任务管理器、管理员终端等高权限窗口上正常截图与触发热键；配合开机自启可免 UAC 静默提权启动";
+                description: root.run-as-admin-desc;
+                description-dot: root.run-as-admin-elevated;
+
+                ToggleSwitch {
+                    checked <=> root.run-as-admin;
+                    enabled: !root.run-as-admin-locked;
+                    toggled(v) => { root.config-bool-changed("run_as_admin", v); }
                 }
             }
 

@@ -19,8 +19,8 @@ use rustpin_core::{CapturedFrame, MonitorInfo, PhysicalRect};
 
 use crate::error::PlatformError;
 use crate::traits::{
-    ClipboardContent, ClipboardService, DialogService, DisplayService, Platform, SnapWindow,
-    SystemService, WindowHandle, WindowService,
+    AutoStartMode, ClipboardContent, ClipboardService, DialogService, DisplayService, Platform,
+    SnapWindow, SystemService, WindowHandle, WindowService,
 };
 
 pub use hotkey::MacosHotKey;
@@ -169,7 +169,8 @@ impl SystemService for MacosPlatform {
             .unwrap_or(false)
     }
 
-    fn set_auto_start(&self, enabled: bool) -> std::io::Result<()> {
+    fn set_auto_start(&self, mode: AutoStartMode) -> std::io::Result<()> {
+        let enabled = mode != AutoStartMode::Disabled;
         let Some(home) = std::env::var_os("HOME") else {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::NotFound,
@@ -192,6 +193,7 @@ impl SystemService for MacosPlatform {
     <key>ProgramArguments</key>
     <array>
         <string>{}</string>
+        <string>--auto-start</string>
     </array>
     <key>RunAtLoad</key>
     <true/>

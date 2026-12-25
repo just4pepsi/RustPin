@@ -38,13 +38,14 @@ use std::time::{Duration, Instant};
 use rustpin_capture::capture_desktop;
 use rustpin_core::{CapturedFrame, PhysicalPoint, PhysicalRect};
 use rustpin_platform::{
-    enable_per_monitor_v2, enumerate_monitors, enumerate_visible_windows, read_clipboard_content,
-    save_png_with_dialog, wait_compositor_frame, write_image_to_clipboard, write_text_to_clipboard,
-    ClipboardContent, ClipboardListener, HotKeyRegistration, PlatformError, SingleInstance,
-    TrayIcon, TrayMenuState, WindowHandle, HOTKEY_CAPTURE_ID, HOTKEY_CLIPBOARD_POPUP_ID,
-    HOTKEY_DELAYED_CAPTURE_ID, HOTKEY_DEMO_CANVAS_ID, HOTKEY_FULLSCREEN_ID, HOTKEY_IMAGE_EDITOR_ID,
-    HOTKEY_OPEN_HISTORY_ID, HOTKEY_PIN_ID, HOTKEY_QUICK_COPY_ID, HOTKEY_QUICK_TRANSLATE_ID,
-    HOTKEY_RECORD_ID, HOTKEY_RESTORE_PIN_ID, HOTKEY_TOGGLE_PINS_ID,
+    enable_per_monitor_v2, enumerate_monitors, enumerate_visible_windows, is_builtin_admin_account,
+    is_process_elevated, read_clipboard_content, save_png_with_dialog, spawn_elevated,
+    wait_compositor_frame, write_image_to_clipboard, write_text_to_clipboard, ClipboardContent,
+    ClipboardListener, HotKeyRegistration, PlatformError, SingleInstance, TrayIcon, TrayMenuState,
+    WindowHandle, HOTKEY_CAPTURE_ID, HOTKEY_CLIPBOARD_POPUP_ID, HOTKEY_DELAYED_CAPTURE_ID,
+    HOTKEY_DEMO_CANVAS_ID, HOTKEY_FULLSCREEN_ID, HOTKEY_IMAGE_EDITOR_ID, HOTKEY_OPEN_HISTORY_ID,
+    HOTKEY_PIN_ID, HOTKEY_QUICK_COPY_ID, HOTKEY_QUICK_TRANSLATE_ID, HOTKEY_RECORD_ID,
+    HOTKEY_RESTORE_PIN_ID, HOTKEY_TOGGLE_PINS_ID,
 };
 use tracing::{error, info, warn};
 
@@ -1076,11 +1077,76 @@ mod win32_bridge {
     }
 }
 
+/// 进程启动命令行选项（区分系统自启、管理员提权交接与手动启动）。
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct LaunchArgs {
+    /// 由系统开机自启（启动文件夹 `.lnk` 或计划任务）拉起。
+    auto_start: bool,
+    /// 由旧实例移交启动（如 UAC 提权重启），等待旧实例释放单实例锁。
+    relaunch: bool,
+    /// 启动就绪后自动打开设置中心（用于提权重启后无缝回到系统设置页）。
+    open_settings: bool,
+    /// 提权重启接管后将 `run_as_admin` 落盘并切换至管理员自启轨。
+    apply_admin: bool,
+    /// 禁止再次触发自动提权，防止异常环境下的循环重启。
+    no_elevate: bool,
+}
+
+impl LaunchArgs {
+    fn parse<I, S>(args: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        let mut out = Self::default();
+        for raw in args {
+            match raw.as_ref() {
+                "--auto-start" => out.auto_start = true,
+                "--relaunch" => out.relaunch = true,
+                "--open-settings" => out.open_settings = true,
+                "--apply-admin" => out.apply_admin = true,
+                "--no-elevate" => out.no_elevate = true,
+                _ => {}
+            }
+        }
+        out
+    }
+
+    fn build_elevation_handoff_args(&self) -> String {
+        let mut parts = vec!["--relaunch", "--no-elevate"];
+        if self.auto_start {
+            parts.push("--auto-start");
+        }
+        if self.open_settings {
+            parts.push("--open-settings");
+        }
+        parts.join(" ")
+    }
+}
+
+fn acquire_single_instance(wait_for_handoff: bool) -> Result<SingleInstance, PlatformError> {
+    if !wait_for_handoff {
+        return SingleInstance::acquire();
+    }
+    for _ in 0..75 {
+        match SingleInstance::acquire() {
+            Ok(lock) => return Ok(lock),
+            Err(PlatformError::AlreadyRunning) => {
+                std::thread::sleep(Duration::from_millis(80));
+            }
+            Err(err) => return Err(err),
+        }
+    }
+    SingleInstance::acquire()
+}
+
 fn main() {
     logging::init_logging();
     enable_per_monitor_v2();
 
-    let _instance = match SingleInstance::acquire() {
+    let launch_args = LaunchArgs::parse(std::env::args().skip(1));
+
+    let _instance = match acquire_single_instance(launch_args.relaunch) {
         Ok(lock) => lock,
         Err(PlatformError::AlreadyRunning) => {
             warn!("RustPin is already running");
@@ -1093,22 +1159,65 @@ fn main() {
     };
 
     updater::cleanup_stale_update_files();
-    if let Err(err) = run_app() {
+
+    let mut config = AppConfig::load();
+    if config.run_as_admin
+        && !launch_args.no_elevate
+        && !is_builtin_admin_account()
+        && !is_process_elevated()
+    {
+        let handoff = launch_args.build_elevation_handoff_args();
+        match spawn_elevated(&handoff) {
+            Ok(true) => {
+                info!("relaunched RustPin with administrator privileges");
+                // 返回后立即释放 `_instance`，由带 `--relaunch` 的高权限实例接管。
+                return;
+            }
+            Ok(false) => {
+                warn!("user cancelled UAC prompt on startup; continuing with standard privileges");
+            }
+            Err(err) => {
+                warn!("failed to elevate on startup ({err}); continuing with standard privileges");
+            }
+        }
+    }
+
+    if launch_args.apply_admin && is_process_elevated() {
+        config.run_as_admin = true;
+        if config.auto_start {
+            match config::apply_auto_start(true, true) {
+                Ok(exe_path) => config.auto_start_exe = exe_path,
+                Err(err) => warn!("failed to register elevated auto-start after relaunch: {err}"),
+            }
+        }
+        if let Err(err) = config.save() {
+            warn!("failed to save run_as_admin config after relaunch: {err}");
+        }
+    }
+
+    config::sync_auto_start_on_launch(&mut config);
+
+    if let Err(err) = run_app(config, launch_args) {
         error!("fatal error: {err}");
     }
 }
 
-fn run_app() -> Result<(), PlatformError> {
+fn run_app(config: AppConfig, launch_args: LaunchArgs) -> Result<(), PlatformError> {
     // 1. 立即在进程主线程初始化 Slint 上下文与后端（启动即预热 winit 事件循环与定时器队列）。
     settings_ui::init_on_main_thread()?;
 
-    // 2. 后台预热系统字体索引，确保首次按 F1 截图即刻响应（0ms 字体扫描等待）。
-    std::thread::spawn(text_engine::prewarm);
+    // 2. 后台预热系统字体索引；开机自启时延后 2.5s 避开登录瞬间磁盘/CPU 争抢，手动启动立即预热。
+    let delay_prewarm = launch_args.auto_start;
+    std::thread::spawn(move || {
+        if delay_prewarm {
+            std::thread::sleep(Duration::from_millis(2500));
+        }
+        text_engine::prewarm();
+    });
 
     let bridge = win32_bridge::PlatformBridgeWindow::create()?;
     let owner = bridge.handle();
 
-    let config = AppConfig::load();
     config::sync_runtime_system_shortcuts(&config.sys_shortcuts);
     theme::apply_theme_mode(&config.theme_mode);
     pin::apply_pin_preferences(
@@ -1184,6 +1293,7 @@ fn run_app() -> Result<(), PlatformError> {
         update_notified_version: String::new(),
     };
     if notify_on_startup
+        && !launch_args.relaunch
         && !controller
             .tray
             .show_notification("RustPin 已启动", "RustPin 正在系统托盘运行。")
@@ -1195,6 +1305,9 @@ fn run_app() -> Result<(), PlatformError> {
     controller_bus::set_waker(|| {
         let _ = slint::invoke_from_event_loop(drain_controller_bus);
     });
+    if launch_args.open_settings {
+        controller_bus::send(ControllerMsg::AppEvent(AppEvent::OpenSettings));
+    }
 
     // 工作集修剪统一交由 60s 空闲巡检执行，避免启动后立刻驱逐刚预热的字体索引与 Overlay GPU 页。
 
@@ -1740,4 +1853,44 @@ fn place_frame_onto_snapshot(snapshot: &mut CapturedFrame, pin: &CapturedFrame) 
             .copy_from_slice(&pin.bgra[src_off..src_off + copy_bytes]);
     }
     PhysicalRect::new(gx, gy, w, h)
+}
+
+#[cfg(test)]
+mod launch_args_tests {
+    use super::LaunchArgs;
+
+    #[test]
+    fn parses_launch_flags_and_ignores_unknown_tokens() {
+        let args = LaunchArgs::parse([
+            "--auto-start",
+            "--relaunch",
+            "--open-settings",
+            "--apply-admin",
+            "--no-elevate",
+            "--unknown",
+        ]);
+        assert_eq!(
+            args,
+            LaunchArgs {
+                auto_start: true,
+                relaunch: true,
+                open_settings: true,
+                apply_admin: true,
+                no_elevate: true,
+            }
+        );
+    }
+
+    #[test]
+    fn elevation_handoff_preserves_auto_start_and_settings_flags() {
+        let args = LaunchArgs::parse(["--auto-start", "--open-settings"]);
+        assert_eq!(
+            args.build_elevation_handoff_args(),
+            "--relaunch --no-elevate --auto-start --open-settings"
+        );
+        assert_eq!(
+            LaunchArgs::default().build_elevation_handoff_args(),
+            "--relaunch --no-elevate"
+        );
+    }
 }
