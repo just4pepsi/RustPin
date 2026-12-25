@@ -4,8 +4,8 @@ use std::sync::{OnceLock, RwLock};
 
 use rustpin_platform::{
     parse_hotkey, parse_system_hotkey, HotKeyModifiers, HotKeyTrigger, MouseButtonKey,
-    DEFAULT_CAPTURE_HOTKEY, DEFAULT_PIN_HOTKEY, DEFAULT_QUICK_COPY_HOTKEY,
-    DEFAULT_TOGGLE_PINS_HOTKEY,
+    DEFAULT_CAPTURE_HOTKEY, DEFAULT_CLIPBOARD_POPUP_HOTKEY, DEFAULT_PIN_HOTKEY,
+    DEFAULT_QUICK_COPY_HOTKEY, DEFAULT_QUICK_TRANSLATE_HOTKEY, DEFAULT_TOGGLE_PINS_HOTKEY,
 };
 
 use super::AppConfig;
@@ -126,7 +126,7 @@ pub struct ShortcutMeta {
 }
 
 pub const ALL_SHORTCUTS: &[ShortcutMeta] = &[
-    // 全局快捷键（11 项）
+    // 全局快捷键（13 项）
     ShortcutMeta {
         id: "global_capture",
         label: "开始截图",
@@ -180,6 +180,16 @@ pub const ALL_SHORTCUTS: &[ShortcutMeta] = &[
     ShortcutMeta {
         id: "global_open_history",
         label: "打开历史记录",
+        scope: ShortcutScope::Global,
+    },
+    ShortcutMeta {
+        id: "global_clipboard_popup",
+        label: "剪贴板弹窗",
+        scope: ShortcutScope::Global,
+    },
+    ShortcutMeta {
+        id: "global_quick_translate",
+        label: "快捷翻译",
         scope: ShortcutScope::Global,
     },
     // 系统 · 通用操作（6 项）
@@ -309,6 +319,8 @@ pub fn get_shortcut_value<'a>(cfg: &'a AppConfig, id: &str) -> Option<&'a str> {
         "global_toggle_pins" => &cfg.hotkey_toggle_pins,
         "global_restore_pin" => &cfg.hotkey_restore_pin,
         "global_open_history" => &cfg.hotkey_open_history,
+        "global_clipboard_popup" => &cfg.hotkey_clipboard_popup,
+        "global_quick_translate" => &cfg.hotkey_quick_translate,
         "sys_copy" => &cfg.sys_shortcuts.copy,
         "sys_save" => &cfg.sys_shortcuts.save,
         "sys_undo" => &cfg.sys_shortcuts.undo,
@@ -348,6 +360,8 @@ pub fn set_shortcut_value(cfg: &mut AppConfig, id: &str, value: String) -> bool 
         "global_toggle_pins" => &mut cfg.hotkey_toggle_pins,
         "global_restore_pin" => &mut cfg.hotkey_restore_pin,
         "global_open_history" => &mut cfg.hotkey_open_history,
+        "global_clipboard_popup" => &mut cfg.hotkey_clipboard_popup,
+        "global_quick_translate" => &mut cfg.hotkey_quick_translate,
         "sys_copy" => &mut cfg.sys_shortcuts.copy,
         "sys_save" => &mut cfg.sys_shortcuts.save,
         "sys_undo" => &mut cfg.sys_shortcuts.undo,
@@ -388,6 +402,8 @@ pub fn reset_global_shortcuts(cfg: &mut AppConfig) {
     cfg.hotkey_toggle_pins = DEFAULT_TOGGLE_PINS_HOTKEY.into();
     cfg.hotkey_restore_pin.clear();
     cfg.hotkey_open_history.clear();
+    cfg.hotkey_clipboard_popup = DEFAULT_CLIPBOARD_POPUP_HOTKEY.into();
+    cfg.hotkey_quick_translate = DEFAULT_QUICK_TRANSLATE_HOTKEY.into();
 }
 
 /// 仅重置「系统」Tab 快捷键为标准默认值。
@@ -550,5 +566,38 @@ mod tests {
         let migrated = AppConfig::from_toml_str(legacy);
         assert_eq!(migrated.hotkey_capture, DEFAULT_CAPTURE_HOTKEY);
         assert_eq!(migrated.hotkey_pin, DEFAULT_PIN_HOTKEY);
+        assert_eq!(
+            migrated.hotkey_clipboard_popup,
+            DEFAULT_CLIPBOARD_POPUP_HOTKEY
+        );
+        assert_eq!(
+            migrated.hotkey_quick_translate,
+            DEFAULT_QUICK_TRANSLATE_HOTKEY
+        );
+    }
+
+    #[test]
+    fn quick_popups_and_extended_translation_lang_roundtrip() {
+        let mut cfg = AppConfig::default();
+        assert_eq!(cfg.hotkey_clipboard_popup, "Alt+V");
+        assert_eq!(cfg.hotkey_quick_translate, "Alt+C");
+
+        cfg.hotkey_clipboard_popup.clear();
+        cfg.hotkey_quick_translate = "Alt+T".into();
+        cfg.translation_target_lang = "pt-BR".into();
+
+        let toml = cfg.to_toml_string();
+        let parsed = AppConfig::from_toml_str(&toml);
+        assert_eq!(parsed.hotkey_clipboard_popup, "");
+        assert_eq!(parsed.hotkey_quick_translate, "Alt+T");
+        assert_eq!(parsed.translation_target_lang, "pt-BR");
+
+        // 兼容旧配置中未写新字段时自动启用默认 Alt+V / Alt+C
+        let older_v2 =
+            "shortcuts_v2 = true\nhotkey_capture = \"F1\"\n[translation]\ntarget_lang = \"fr\"\n";
+        let upgraded = AppConfig::from_toml_str(older_v2);
+        assert_eq!(upgraded.hotkey_clipboard_popup, "Alt+V");
+        assert_eq!(upgraded.hotkey_quick_translate, "Alt+C");
+        assert_eq!(upgraded.translation_target_lang, "fr");
     }
 }

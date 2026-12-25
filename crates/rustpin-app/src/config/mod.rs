@@ -32,8 +32,8 @@ use rustpin_ocr::{
 };
 use rustpin_platform::{
     atomic_write_file, default_app_data_dir, local_datetime_stamp, set_auto_start,
-    DEFAULT_CAPTURE_HOTKEY, DEFAULT_PIN_HOTKEY, DEFAULT_QUICK_COPY_HOTKEY,
-    DEFAULT_TOGGLE_PINS_HOTKEY,
+    DEFAULT_CAPTURE_HOTKEY, DEFAULT_CLIPBOARD_POPUP_HOTKEY, DEFAULT_PIN_HOTKEY,
+    DEFAULT_QUICK_COPY_HOTKEY, DEFAULT_QUICK_TRANSLATE_HOTKEY, DEFAULT_TOGGLE_PINS_HOTKEY,
 };
 
 use crate::canvas::{
@@ -229,6 +229,10 @@ pub struct AppConfig {
     pub hotkey_restore_pin: String,
     /// 打开历史记录的全局快捷键，留空表示未绑定。
     pub hotkey_open_history: String,
+    /// 打开快捷剪贴板弹窗的全局快捷键（默认 `Alt+V`，留空表示未绑定）。
+    pub hotkey_clipboard_popup: String,
+    /// 打开快捷翻译弹窗的全局快捷键（默认 `Alt+C`，留空表示未绑定）。
+    pub hotkey_quick_translate: String,
     /// 应用内系统快捷键配置（通用操作 / 截图与标注 / 录屏控制）。
     pub sys_shortcuts: SystemShortcuts,
     pub recent_colors: Vec<String>,
@@ -335,6 +339,8 @@ impl Default for AppConfig {
             hotkey_toggle_pins: DEFAULT_TOGGLE_PINS_HOTKEY.into(),
             hotkey_restore_pin: String::new(),
             hotkey_open_history: String::new(),
+            hotkey_clipboard_popup: DEFAULT_CLIPBOARD_POPUP_HOTKEY.into(),
+            hotkey_quick_translate: DEFAULT_QUICK_TRANSLATE_HOTKEY.into(),
             sys_shortcuts: SystemShortcuts::default(),
             recent_colors: Vec::new(),
             last_selection: None,

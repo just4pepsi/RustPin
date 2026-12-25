@@ -27,6 +27,7 @@ mod text;
 mod text_engine;
 mod theme;
 mod toast;
+mod translate_history;
 mod translate_ui;
 mod update_schedule;
 mod updater;
@@ -40,10 +41,10 @@ use rustpin_platform::{
     enable_per_monitor_v2, enumerate_monitors, enumerate_visible_windows, read_clipboard_content,
     save_png_with_dialog, wait_compositor_frame, write_image_to_clipboard, write_text_to_clipboard,
     ClipboardContent, ClipboardListener, HotKeyRegistration, PlatformError, SingleInstance,
-    TrayIcon, TrayMenuState, WindowHandle, HOTKEY_CAPTURE_ID, HOTKEY_DELAYED_CAPTURE_ID,
-    HOTKEY_DEMO_CANVAS_ID, HOTKEY_FULLSCREEN_ID, HOTKEY_IMAGE_EDITOR_ID, HOTKEY_OPEN_HISTORY_ID,
-    HOTKEY_PIN_ID, HOTKEY_QUICK_COPY_ID, HOTKEY_RECORD_ID, HOTKEY_RESTORE_PIN_ID,
-    HOTKEY_TOGGLE_PINS_ID,
+    TrayIcon, TrayMenuState, WindowHandle, HOTKEY_CAPTURE_ID, HOTKEY_CLIPBOARD_POPUP_ID,
+    HOTKEY_DELAYED_CAPTURE_ID, HOTKEY_DEMO_CANVAS_ID, HOTKEY_FULLSCREEN_ID, HOTKEY_IMAGE_EDITOR_ID,
+    HOTKEY_OPEN_HISTORY_ID, HOTKEY_PIN_ID, HOTKEY_QUICK_COPY_ID, HOTKEY_QUICK_TRANSLATE_ID,
+    HOTKEY_RECORD_ID, HOTKEY_RESTORE_PIN_ID, HOTKEY_TOGGLE_PINS_ID,
 };
 use tracing::{error, info, warn};
 
@@ -66,7 +67,7 @@ struct GlobalHotkeySet {
 
 impl GlobalHotkeySet {
     fn register_all(owner: WindowHandle, cfg: &AppConfig) -> (Self, bool) {
-        let entries: [(i32, &str); 11] = [
+        let entries: [(i32, &str); 13] = [
             (HOTKEY_CAPTURE_ID, &cfg.hotkey_capture),
             (HOTKEY_QUICK_COPY_ID, &cfg.hotkey_quick_copy),
             (HOTKEY_DELAYED_CAPTURE_ID, &cfg.hotkey_delayed_capture),
@@ -78,6 +79,8 @@ impl GlobalHotkeySet {
             (HOTKEY_TOGGLE_PINS_ID, &cfg.hotkey_toggle_pins),
             (HOTKEY_RESTORE_PIN_ID, &cfg.hotkey_restore_pin),
             (HOTKEY_OPEN_HISTORY_ID, &cfg.hotkey_open_history),
+            (HOTKEY_CLIPBOARD_POPUP_ID, &cfg.hotkey_clipboard_popup),
+            (HOTKEY_QUICK_TRANSLATE_ID, &cfg.hotkey_quick_translate),
         ];
         let mut regs = Vec::with_capacity(entries.len());
         let mut any_conflict = false;
@@ -182,6 +185,8 @@ impl AppController {
             toggle_pins: self.global_hotkeys.display_for(HOTKEY_TOGGLE_PINS_ID),
             restore_pin: self.global_hotkeys.display_for(HOTKEY_RESTORE_PIN_ID),
             open_history: self.global_hotkeys.display_for(HOTKEY_OPEN_HISTORY_ID),
+            clipboard_popup: self.global_hotkeys.display_for(HOTKEY_CLIPBOARD_POPUP_ID),
+            quick_translate: self.global_hotkeys.display_for(HOTKEY_QUICK_TRANSLATE_ID),
         }
     }
 
@@ -250,7 +255,11 @@ impl AppController {
             || self.config.hotkey_pin != next.hotkey_pin
             || self.config.hotkey_toggle_pins != next.hotkey_toggle_pins
             || self.config.hotkey_restore_pin != next.hotkey_restore_pin
-            || self.config.hotkey_open_history != next.hotkey_open_history;
+            || self.config.hotkey_open_history != next.hotkey_open_history
+            || self.config.hotkey_clipboard_popup != next.hotkey_clipboard_popup
+            || self.config.hotkey_quick_translate != next.hotkey_quick_translate;
+        let translation_changed =
+            self.config.to_translation_config() != next.to_translation_config();
         let sys_shortcuts_changed = self.config.sys_shortcuts != next.sys_shortcuts;
         let auto_check_changed = self.config.update_check_interval != next.update_check_interval;
         let update_source_changed = self.config.update_source != next.update_source;
@@ -266,6 +275,12 @@ impl AppController {
         );
         let theme_changed = theme::apply_theme_mode(&next.theme_mode);
         self.config = next;
+        if let Err(err) = self.config.save() {
+            warn!("failed to persist applied config: {err}");
+        }
+        if translation_changed {
+            settings_ui::sync_quick_translate_config(&self.config.to_translation_config());
+        }
         if sys_shortcuts_changed {
             config::sync_runtime_system_shortcuts(&self.config.sys_shortcuts);
             if record_ui::is_active() {
@@ -868,6 +883,7 @@ fn on_clipboard_debounce_timer() {
     .unwrap_or(false);
     if recorded {
         history_ui::refresh_if_open();
+        settings_ui::refresh_clipboard_popup_if_open();
     }
 }
 
@@ -1403,6 +1419,37 @@ fn dispatch_controller_msg(msg: ControllerMsg) {
                 error!("failed to open history tab in settings: {err}");
             }
         }
+        ControllerMsg::OpenClipboardHistorySettings => {
+            let Some((current, active)) =
+                with_controller(|c| (c.config.clone(), c.active_hotkeys()))
+            else {
+                return;
+            };
+            if let Err(err) =
+                settings_ui::open_settings_clipboard_history(&current, active, move |next| {
+                    with_controller_mut(|c| c.apply_config(next)).unwrap_or_default()
+                })
+            {
+                error!("failed to open clipboard history tab in settings: {err}");
+            }
+        }
+        ControllerMsg::OpenTranslateSettings => {
+            let Some((current, active)) =
+                with_controller(|c| (c.config.clone(), c.active_hotkeys()))
+            else {
+                return;
+            };
+            if let Err(err) = settings_ui::open_settings_translate(&current, active, move |next| {
+                with_controller_mut(|c| c.apply_config(next)).unwrap_or_default()
+            }) {
+                error!("failed to open translate tab in settings: {err}");
+            }
+        }
+        ControllerMsg::OpenQuickTranslateText(text) => {
+            if let Some(trans_cfg) = with_controller(|c| c.config.to_translation_config()) {
+                settings_ui::open_quick_translate(trans_cfg, Some(text));
+            }
+        }
         ControllerMsg::OpenUpdateSettings => {
             dispatch_app_event(AppEvent::OpenUpdateSettings);
         }
@@ -1476,6 +1523,14 @@ fn dispatch_app_event(event: AppEvent) {
         AppEvent::OpenHistory => {
             if let Err(err) = history_ui::open_history_window() {
                 error!("failed to open history window: {err}");
+            }
+        }
+        AppEvent::OpenClipboardPopup => {
+            settings_ui::toggle_clipboard_popup();
+        }
+        AppEvent::OpenQuickTranslate => {
+            if let Some(trans_cfg) = with_controller(|c| c.config.to_translation_config()) {
+                settings_ui::open_quick_translate(trans_cfg, None);
             }
         }
         AppEvent::OpenSaveDir => {

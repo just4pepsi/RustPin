@@ -13,7 +13,7 @@ use crate::controller_bus::{self, ControllerMsg};
 
 use super::{HistoryItem, SettingsWindow, HISTORY_OPEN, SLINT_CTX};
 
-fn frame_to_slint_thumb(
+pub(super) fn frame_to_slint_thumb(
     frame: &rustpin_core::CapturedFrame,
     max_w: usize,
     max_h: usize,
@@ -81,7 +81,7 @@ fn history_payload_code(payload: crate::history::HistoryPayloadKind) -> i32 {
     }
 }
 
-fn history_entry_meta_text(entry: &crate::history::HistoryEntry) -> String {
+pub(super) fn history_entry_meta_text(entry: &crate::history::HistoryEntry) -> String {
     match entry.payload {
         crate::history::HistoryPayloadKind::Image => format!("{} × {}", entry.width, entry.height),
         crate::history::HistoryPayloadKind::Video => {
@@ -224,6 +224,18 @@ fn sync_history_page(win: &SettingsWindow, h: &HistoryCtxHandles, reload_from_di
 
 pub(super) fn sync_history_page_for_win(win: &SettingsWindow, reload_from_disk: bool) {
     if let Some(h) = history_ctx_handles() {
+        sync_history_page(win, &h, reload_from_disk);
+    }
+}
+
+pub(super) fn select_history_category_for_win(
+    win: &SettingsWindow,
+    category: crate::history::HistoryCategory,
+    reload_from_disk: bool,
+) {
+    if let Some(h) = history_ctx_handles() {
+        *h.category.borrow_mut() = category;
+        *h.selected.borrow_mut() = None;
         sync_history_page(win, &h, reload_from_disk);
     }
 }

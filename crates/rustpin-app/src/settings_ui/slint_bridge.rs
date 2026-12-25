@@ -31,6 +31,8 @@ slint::include_modules!();
 mod banner_host;
 #[path = "bars_host.rs"]
 mod bars_host;
+#[path = "clipboard_popup_host.rs"]
+mod clipboard_popup_host;
 #[path = "history_host.rs"]
 mod history_host;
 #[path = "hollow_frame_host.rs"]
@@ -43,6 +45,8 @@ mod image_editor_host;
 mod overlay_host;
 #[path = "pin_host.rs"]
 mod pin_host;
+#[path = "quick_translate_host.rs"]
+mod quick_translate_host;
 #[path = "settings_helpers.rs"]
 mod settings_helpers;
 #[path = "settings_window.rs"]
@@ -61,7 +65,13 @@ use bars_host::{
     show_record_bar_on_slint_thread, show_stitch_bar_on_slint_thread,
     show_stitch_preview_on_slint_thread,
 };
-use history_host::{refresh_history_on_slint_thread, sync_history_page_for_win};
+use clipboard_popup_host::{
+    refresh_clipboard_popup_if_open_on_slint_thread, refresh_clipboard_popup_theme_on_slint_thread,
+    toggle_clipboard_popup_on_slint_thread, ClipboardPopupState,
+};
+use history_host::{
+    refresh_history_on_slint_thread, select_history_category_for_win, sync_history_page_for_win,
+};
 use hollow_frame_host::{
     hide_hollow_frame_on_slint_thread, set_hollow_frame_color_on_slint_thread,
     show_hollow_frame_on_slint_thread, HollowFrameSlot,
@@ -80,6 +90,11 @@ use pin_host::native_hwnd;
 use pin_host::{
     refresh_pin_styles_on_slint_thread, replace_pin_frame_on_slint_thread,
     set_all_pins_hidden_on_slint_thread, spawn_pin_on_slint_thread,
+};
+use quick_translate_host::{
+    handle_quick_translate_done, open_quick_translate_on_slint_thread,
+    refresh_quick_translate_theme_on_slint_thread, sync_quick_translate_config_on_slint_thread,
+    QuickTranslateState,
 };
 use settings_helpers::{
     apply_config_to_ui, apply_settings_window_position, config_prefers_dark, format_bytes_mb,
@@ -151,6 +166,10 @@ struct SlintUiCtx {
     history_thumb_cache: std::rc::Rc<RefCell<HashMap<u64, slint::Image>>>,
     translate_wins: HashMap<u64, TranslateSlot>,
     translate_loading_timer: slint::Timer,
+    clipboard_popup_win: Option<slint::Weak<ClipboardPopupWindow>>,
+    clipboard_popup_state: std::rc::Rc<RefCell<ClipboardPopupState>>,
+    quick_translate_win: Option<slint::Weak<QuickTranslateWindow>>,
+    quick_translate_state: std::rc::Rc<RefCell<QuickTranslateState>>,
     record_result_win: Option<slint::Weak<RecordResultWindow>>,
     record_result_path: std::rc::Rc<RefCell<Option<PathBuf>>>,
     pin_wins: HashMap<u64, PinSlot>,
@@ -190,6 +209,7 @@ enum UiCmd {
     Open {
         cfg: Box<AppConfig>,
         tab: i32,
+        history_category: Option<crate::history::HistoryCategory>,
     },
     ShowBanner(BannerRequest),
     RefreshBannerDelay,
@@ -212,6 +232,17 @@ enum UiCmd {
     TranslateTextDone {
         id: u64,
         result: Result<crate::translate_ui::TranslationOutput, String>,
+    },
+    ToggleClipboardPopup,
+    RefreshClipboardPopup,
+    OpenQuickTranslate {
+        config: Box<rustpin_ocr::TranslationConfig>,
+        prefill_text: Option<String>,
+    },
+    SyncQuickTranslateConfig(Box<rustpin_ocr::TranslationConfig>),
+    QuickTranslateDone {
+        turn_id: u64,
+        result: Result<String, (String, bool)>,
     },
     ShowRecordResult(Box<crate::record_result::RecordResult>),
     SpawnPin {
@@ -525,6 +556,65 @@ pub fn translate_active_count() -> usize {
     TRANSLATE_ACTIVE_COUNT.load(Ordering::Relaxed)
 }
 
+pub fn toggle_clipboard_popup() {
+    if can_run_inline_on_slint_thread() {
+        toggle_clipboard_popup_on_slint_thread();
+        return;
+    }
+    let cmd = UiCmd::ToggleClipboardPopup;
+    if !SLINT_STARTED.load(Ordering::SeqCst) {
+        if let Ok(mut queue) = pending_ui_cmds().lock() {
+            queue.push(cmd);
+        }
+        if let Err(err) = ensure_slint_thread() {
+            warn!("failed to start Slint clipboard popup thread: {err}");
+        }
+        return;
+    }
+    enqueue_ui_cmd(cmd);
+}
+
+pub fn refresh_clipboard_popup_if_open() {
+    if can_run_inline_on_slint_thread() {
+        refresh_clipboard_popup_if_open_on_slint_thread();
+        return;
+    }
+    if SLINT_STARTED.load(Ordering::SeqCst) {
+        enqueue_ui_cmd(UiCmd::RefreshClipboardPopup);
+    }
+}
+
+pub fn open_quick_translate(config: rustpin_ocr::TranslationConfig, prefill_text: Option<String>) {
+    if can_run_inline_on_slint_thread() {
+        open_quick_translate_on_slint_thread(config, prefill_text);
+        return;
+    }
+    let cmd = UiCmd::OpenQuickTranslate {
+        config: Box::new(config),
+        prefill_text,
+    };
+    if !SLINT_STARTED.load(Ordering::SeqCst) {
+        if let Ok(mut queue) = pending_ui_cmds().lock() {
+            queue.push(cmd);
+        }
+        if let Err(err) = ensure_slint_thread() {
+            warn!("failed to start Slint quick translate thread: {err}");
+        }
+        return;
+    }
+    enqueue_ui_cmd(cmd);
+}
+
+pub fn sync_quick_translate_config(config: &rustpin_ocr::TranslationConfig) {
+    if can_run_inline_on_slint_thread() {
+        sync_quick_translate_config_on_slint_thread(config.clone());
+        return;
+    }
+    if SLINT_STARTED.load(Ordering::SeqCst) {
+        enqueue_ui_cmd(UiCmd::SyncQuickTranslateConfig(Box::new(config.clone())));
+    }
+}
+
 pub fn show_record_result(result: crate::record_result::RecordResult) {
     let cmd = UiCmd::ShowRecordResult(Box::new(result));
     if !SLINT_STARTED.load(Ordering::SeqCst) {
@@ -821,6 +911,16 @@ pub fn open_window(
     initial_tab: i32,
     on_saved: impl Fn(AppConfig) -> (ActiveHotkeys, Option<String>) + 'static,
 ) -> Result<(), PlatformError> {
+    open_window_with_history_category(current, _active_hotkeys, initial_tab, None, on_saved)
+}
+
+pub fn open_window_with_history_category(
+    current: &AppConfig,
+    _active_hotkeys: ActiveHotkeys,
+    initial_tab: i32,
+    history_category: Option<crate::history::HistoryCategory>,
+    on_saved: impl Fn(AppConfig) -> (ActiveHotkeys, Option<String>) + 'static,
+) -> Result<(), PlatformError> {
     SAVE_CALLBACK.with(|slot| {
         *slot.borrow_mut() = Some(Box::new(on_saved));
     });
@@ -830,6 +930,7 @@ pub fn open_window(
         enqueue_ui_cmd(UiCmd::Open {
             cfg: Box::new(current.clone()),
             tab: initial_tab,
+            history_category,
         });
         return Ok(());
     }
@@ -838,6 +939,7 @@ pub fn open_window(
         queue.push(UiCmd::Open {
             cfg: Box::new(current.clone()),
             tab: initial_tab,
+            history_category,
         });
     }
     if let Err(err) = ensure_slint_thread() {
@@ -892,6 +994,10 @@ fn init_slint_ctx_on_current_thread() {
             history_thumb_cache: std::rc::Rc::new(RefCell::new(HashMap::new())),
             translate_wins: HashMap::new(),
             translate_loading_timer: slint::Timer::default(),
+            clipboard_popup_win: None,
+            clipboard_popup_state: std::rc::Rc::new(RefCell::new(ClipboardPopupState::default())),
+            quick_translate_win: None,
+            quick_translate_state: std::rc::Rc::new(RefCell::new(QuickTranslateState::default())),
             record_result_win: None,
             record_result_path: std::rc::Rc::new(RefCell::new(None)),
             pin_wins: HashMap::new(),
@@ -1019,6 +1125,29 @@ fn drain_ui_cmds() {
                 handle_translate_text_done(id, result);
                 continue;
             }
+            UiCmd::ToggleClipboardPopup => {
+                toggle_clipboard_popup_on_slint_thread();
+                continue;
+            }
+            UiCmd::RefreshClipboardPopup => {
+                refresh_clipboard_popup_if_open_on_slint_thread();
+                continue;
+            }
+            UiCmd::OpenQuickTranslate {
+                config,
+                prefill_text,
+            } => {
+                open_quick_translate_on_slint_thread(*config, prefill_text);
+                continue;
+            }
+            UiCmd::SyncQuickTranslateConfig(config) => {
+                sync_quick_translate_config_on_slint_thread(*config);
+                continue;
+            }
+            UiCmd::QuickTranslateDone { turn_id, result } => {
+                handle_quick_translate_done(turn_id, result);
+                continue;
+            }
             UiCmd::ShowRecordResult(result) => {
                 show_record_result_on_slint_thread(*result);
                 continue;
@@ -1100,7 +1229,11 @@ fn drain_ui_cmds() {
                 hide_stitch_bar_on_slint_thread();
                 continue;
             }
-            UiCmd::Open { cfg, tab } => {
+            UiCmd::Open {
+                cfg,
+                tab,
+                history_category,
+            } => {
                 let exists = SLINT_CTX.with(|slot| {
                     slot.borrow()
                         .as_ref()
@@ -1108,9 +1241,20 @@ fn drain_ui_cmds() {
                         .is_some()
                 });
                 if !exists {
-                    if let Err(err) = ensure_settings_window(*cfg, tab) {
-                        error!("Slint 设置中心创建失败: {err}");
-                        IS_OPEN.store(false, Ordering::SeqCst);
+                    match ensure_settings_window(*cfg, tab) {
+                        Ok(w) => {
+                            if tab == 5 {
+                                if let Some(cat) = history_category {
+                                    select_history_category_for_win(&w, cat, true);
+                                }
+                            } else if tab == 3 {
+                                w.set_trans_sub_tab_index(0);
+                            }
+                        }
+                        Err(err) => {
+                            error!("Slint 设置中心创建失败: {err}");
+                            IS_OPEN.store(false, Ordering::SeqCst);
+                        }
                     }
                     continue;
                 }
@@ -1125,6 +1269,9 @@ fn drain_ui_cmds() {
                     let was_visible = ctx.settings_visible;
                     *ctx.state.borrow_mut() = (*cfg).clone();
                     w.set_active_tab(tab);
+                    if tab == 3 {
+                        w.set_trans_sub_tab_index(0);
+                    }
                     w.set_notice_text("".into());
                     w.set_reset_confirming(false);
                     RECORDING_HOTKEY.store(false, Ordering::SeqCst);
@@ -1142,12 +1289,25 @@ fn drain_ui_cmds() {
                     let is_hist = tab == 5;
                     HISTORY_OPEN.store(is_hist, Ordering::SeqCst);
                     if is_hist {
-                        sync_history_page_for_win(&w, true);
+                        if let Some(cat) = history_category {
+                            *ctx.history_category.borrow_mut() = cat;
+                            *ctx.history_selected.borrow_mut() = None;
+                        }
                     }
                     let _ = w.show();
                     ctx.settings_visible = true;
                     IS_OPEN.store(true, Ordering::SeqCst);
                 });
+                if tab == 5 {
+                    let win = SLINT_CTX.with(|slot| {
+                        slot.borrow()
+                            .as_ref()
+                            .and_then(|ctx| ctx.win.as_ref()?.upgrade())
+                    });
+                    if let Some(w) = win {
+                        sync_history_page_for_win(&w, true);
+                    }
+                }
                 continue;
             }
             UiCmd::HotkeyCaptured(ev) => {
@@ -1195,7 +1355,16 @@ fn dispatch_settings_cmd(cmd: UiCmd) {
             if let Some(sb) = ctx.stitch_bar_win.as_ref().and_then(|wk| wk.upgrade()) {
                 sb.set_dark_mode(dark);
             }
+            drop(borrow);
+            refresh_clipboard_popup_theme_on_slint_thread();
+            refresh_quick_translate_theme_on_slint_thread();
+        } else {
+            drop(borrow);
         }
+        let borrow = slot.borrow();
+        let Some(ctx) = borrow.as_ref() else {
+            return;
+        };
         let Some(w) = ctx.win.as_ref().and_then(|wk| wk.upgrade()) else {
             return;
         };
@@ -1214,6 +1383,11 @@ fn dispatch_settings_cmd(cmd: UiCmd) {
             | UiCmd::RefreshTranslateTheme
             | UiCmd::TranslateOcrDone { .. }
             | UiCmd::TranslateTextDone { .. }
+            | UiCmd::ToggleClipboardPopup
+            | UiCmd::RefreshClipboardPopup
+            | UiCmd::OpenQuickTranslate { .. }
+            | UiCmd::SyncQuickTranslateConfig(_)
+            | UiCmd::QuickTranslateDone { .. }
             | UiCmd::ShowRecordResult(_)
             | UiCmd::SpawnPin { .. }
             | UiCmd::ReplacePinFrame { .. }

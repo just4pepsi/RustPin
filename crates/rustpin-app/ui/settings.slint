@@ -1,5 +1,6 @@
 import { Palette, ToolbarSpec, TooltipHost } from "theme.slint";
 import { ActionButton, NavItem, Tag } from "components/common.slint";
+import { SelectOption } from "components/inputs.slint";
 import { SystemPage } from "pages/system_page.slint";
 import { SavePage } from "pages/save_page.slint";
 import { OcrPage } from "pages/ocr_page.slint";
@@ -10,12 +11,28 @@ import { AboutPage } from "pages/about_page.slint";
 import { TopBanner } from "components/top_banner.slint";
 import { CountdownOverlay } from "components/countdown.slint";
 import { ToastCard } from "components/toast_card.slint";
-import { TranslateWindow, TranslateWordBox, TranslateOverlayBox } from "translate_window.slint";
+import {
+    TranslateWindow,
+    TranslateWordBox,
+    TranslateOverlayBox,
+} from "translate_window.slint";
+import {
+    ClipboardPopupWindow,
+    ClipboardPopupItem,
+} from "clipboard_popup_window.slint";
+import { QuickTranslateWindow } from "quick_translate_window.slint";
+import { TranslateChatItem, TranslateSessionItem } from "components/quick_translate_chat.slint";
 import { RecordResultWindow } from "record_result_window.slint";
 import { PinWindow } from "pin_window.slint";
 import { PinMenuWindow } from "pin_menu.slint";
-import { RecordBarWindow, RecordPopupWindow } from "components/record_bar.slint";
-import { StitchBarWindow, StitchPreviewWindow } from "components/stitch_bar.slint";
+import {
+    RecordBarWindow,
+    RecordPopupWindow,
+} from "components/record_bar.slint";
+import {
+    StitchBarWindow,
+    StitchPreviewWindow,
+} from "components/stitch_bar.slint";
 import { ImageEditorWindow } from "image_editor_window.slint";
 import { OverlayWindow } from "overlay_window.slint";
 import { HollowEdgeWindow } from "components/hollow_edge.slint";
@@ -26,11 +43,17 @@ export {
     TopBanner,
     CountdownOverlay,
     ToastCard,
+    SelectOption,
     HistoryItem,
     ShortcutRowData,
     TranslateWindow,
     TranslateWordBox,
     TranslateOverlayBox,
+    ClipboardPopupWindow,
+    ClipboardPopupItem,
+    QuickTranslateWindow,
+    TranslateChatItem,
+    TranslateSessionItem,
     RecordResultWindow,
     PinWindow,
     PinMenuWindow,
@@ -110,8 +133,12 @@ export component SettingsWindow inherits Window {
     in-out property <bool> ai-test-busy: false;
 
     // 翻译
+    in-out property <int> trans-sub-tab-index: 0;
     in-out property <int> trans-provider-index: 0;
-    in-out property <int> trans-target-lang-index: 0;
+    in-out property <string> trans-provider-label: "AI 翻译";
+    in-out property <string> trans-target-lang-code: "auto";
+    in-out property <string> trans-target-lang-label: "自动（中英互译）";
+    in-out property <[SelectOption]> trans-target-lang-options: [];
     in-out property <string> trans-endpoint: "";
     in-out property <string> trans-model: "";
     in-out property <string> trans-api-key: "";
@@ -121,6 +148,25 @@ export component SettingsWindow inherits Window {
     in-out property <string> trans-test-status: "";
     in-out property <bool> trans-test-ok: false;
     in-out property <bool> trans-test-busy: false;
+
+    // 设置内快捷翻译工作台
+    in-out property <string> qt-source-lang-code: "auto";
+    in-out property <string> qt-source-lang-label: "自动检测";
+    in-out property <[SelectOption]> qt-source-lang-options: [];
+    in-out property <string> qt-target-lang-code: "auto";
+    in-out property <string> qt-target-lang-label: "自动（中英互译）";
+    in-out property <[SelectOption]> qt-target-lang-options: [];
+    in-out property <[TranslateSessionItem]> qt-sessions: [];
+    in-out property <[TranslateChatItem]> qt-messages: [];
+    in-out property <int> qt-total-session-count: 0;
+    in-out property <bool> qt-history-panel-open: false;
+    in-out property <string> qt-history-search-text: "";
+    in-out property <bool> qt-clear-confirming: false;
+    in-out property <string> qt-draft-text: "";
+    in-out property <bool> qt-busy: false;
+    in-out property <bool> qt-is-error: false;
+    in-out property <string> qt-status: "";
+    in-out property <int> qt-scroll-trigger: 0;
 
     // 快捷键
     in-out property <int> shortcuts-tab-index: 0;
@@ -173,6 +219,27 @@ export component SettingsWindow inherits Window {
     callback open-pp-ocr-models-dir();
     callback test-ai-ocr();
     callback test-translation();
+    callback trans-target-lang-search-changed(string);
+    callback trans-target-lang-selected(string);
+    callback open-quick-translate-popup();
+    callback qt-source-lang-search-changed(string);
+    callback qt-source-lang-selected(string);
+    callback qt-target-lang-search-changed(string);
+    callback qt-target-lang-selected(string);
+    callback qt-swap-langs();
+    callback qt-history-search-changed(string);
+    callback qt-new-session();
+    callback qt-select-session(string);
+    callback qt-delete-session(string);
+    callback qt-clear-history-confirmed();
+    callback qt-send-message();
+    callback qt-paste-into-draft();
+    callback qt-copy-message-source(string);
+    callback qt-copy-message-result(string);
+    callback qt-reuse-message-source(string);
+    callback qt-retry-message(string);
+    callback qt-delete-message(string);
+    callback qt-sub-tab-changed(int);
     callback reset-defaults-clicked();
     callback check-update-clicked();
     callback open-external-link(string);
@@ -481,8 +548,12 @@ export component SettingsWindow inherits Window {
             if active-tab == 3: TranslatePage {
                 width: parent.width;
                 height: parent.height;
+                sub-tab-index <=> root.trans-sub-tab-index;
                 trans-provider-index <=> root.trans-provider-index;
-                trans-target-lang-index <=> root.trans-target-lang-index;
+                trans-provider-label: root.trans-provider-label;
+                trans-target-lang-code: root.trans-target-lang-code;
+                trans-target-lang-label: root.trans-target-lang-label;
+                trans-target-lang-options: root.trans-target-lang-options;
                 trans-endpoint <=> root.trans-endpoint;
                 trans-model <=> root.trans-model;
                 trans-api-key <=> root.trans-api-key;
@@ -492,9 +563,47 @@ export component SettingsWindow inherits Window {
                 trans-test-status <=> root.trans-test-status;
                 trans-test-ok <=> root.trans-test-ok;
                 trans-test-busy <=> root.trans-test-busy;
+                qt-source-lang-code <=> root.qt-source-lang-code;
+                qt-source-lang-label <=> root.qt-source-lang-label;
+                qt-source-lang-options <=> root.qt-source-lang-options;
+                qt-target-lang-code <=> root.qt-target-lang-code;
+                qt-target-lang-label <=> root.qt-target-lang-label;
+                qt-target-lang-options <=> root.qt-target-lang-options;
+                qt-sessions <=> root.qt-sessions;
+                qt-messages <=> root.qt-messages;
+                qt-total-session-count <=> root.qt-total-session-count;
+                qt-history-panel-open <=> root.qt-history-panel-open;
+                qt-history-search-text <=> root.qt-history-search-text;
+                qt-clear-confirming <=> root.qt-clear-confirming;
+                qt-draft-text <=> root.qt-draft-text;
+                qt-busy <=> root.qt-busy;
+                qt-is-error <=> root.qt-is-error;
+                qt-status <=> root.qt-status;
+                qt-scroll-trigger <=> root.qt-scroll-trigger;
                 config-index-changed(k, idx) => { root.config-index-changed(k, idx); }
                 config-string-changed(k, s) => { root.config-string-changed(k, s); }
+                target-lang-search-changed(q) => { root.trans-target-lang-search-changed(q); }
+                target-lang-selected(code) => { root.trans-target-lang-selected(code); }
                 test-translation => { root.test-translation(); }
+                open-quick-translate-popup => { root.open-quick-translate-popup(); }
+                qt-source-lang-search-changed(q) => { root.qt-source-lang-search-changed(q); }
+                qt-source-lang-selected(code) => { root.qt-source-lang-selected(code); }
+                qt-target-lang-search-changed(q) => { root.qt-target-lang-search-changed(q); }
+                qt-target-lang-selected(code) => { root.qt-target-lang-selected(code); }
+                qt-swap-langs => { root.qt-swap-langs(); }
+                qt-history-search-changed(q) => { root.qt-history-search-changed(q); }
+                qt-new-session => { root.qt-new-session(); }
+                qt-select-session(id) => { root.qt-select-session(id); }
+                qt-delete-session(id) => { root.qt-delete-session(id); }
+                qt-clear-history-confirmed => { root.qt-clear-history-confirmed(); }
+                qt-send-message => { root.qt-send-message(); }
+                qt-paste-into-draft => { root.qt-paste-into-draft(); }
+                qt-copy-message-source(id) => { root.qt-copy-message-source(id); }
+                qt-copy-message-result(id) => { root.qt-copy-message-result(id); }
+                qt-reuse-message-source(id) => { root.qt-reuse-message-source(id); }
+                qt-retry-message(id) => { root.qt-retry-message(id); }
+                qt-delete-message(id) => { root.qt-delete-message(id); }
+                qt-sub-tab-changed(idx) => { root.qt-sub-tab-changed(idx); }
             }
 
             if active-tab == 4: ShortcutsPage {

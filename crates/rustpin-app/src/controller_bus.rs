@@ -47,6 +47,9 @@ pub(crate) enum ControllerMsg {
         check: crate::updater::ReleaseCheck,
     },
     OpenHistorySettings,
+    OpenClipboardHistorySettings,
+    OpenTranslateSettings,
+    OpenQuickTranslateText(String),
     OpenUpdateSettings,
     CopyTextDone(Result<String, String>),
 }

@@ -1,0 +1,127 @@
+import { Palette } from "theme.slint";
+import { SelectOption } from "components/inputs.slint";
+import {
+    QuickTranslateChat,
+    TranslateChatItem,
+    TranslateSessionItem,
+} from "components/quick_translate_chat.slint";
+
+// ---------------------------------------------------------------------------
+// Alt+C 快捷翻译悬浮弹窗（复用「设置 → 翻译」中的服务配置并共享本地多会话翻译历史）
+// ---------------------------------------------------------------------------
+export component QuickTranslateWindow inherits Window {
+    title: "RustPin 快捷翻译";
+    icon: @image-url("@/assets/icon.png");
+    default-font-family: "Microsoft YaHei UI";
+    default-font-size: 13px;
+    always-on-top: true;
+    preferred-width: 600px;
+    preferred-height: 540px;
+    min-width: 440px;
+    min-height: 400px;
+    background: Palette.bg-window;
+
+    in-out property <bool> dark-mode: false;
+    changed dark-mode => { Palette.dark = self.dark-mode; }
+
+    in-out property <string> provider-label: "AI 翻译";
+    in-out property <string> source-lang-code: "auto";
+    in-out property <string> source-lang-label: "自动检测";
+    in-out property <[SelectOption]> source-lang-options: [];
+    in-out property <string> target-lang-code: "auto";
+    in-out property <string> target-lang-label: "自动（中英互译）";
+    in-out property <[SelectOption]> target-lang-options: [];
+
+    in-out property <[TranslateSessionItem]> sessions: [];
+    in-out property <[TranslateChatItem]> messages: [];
+    in-out property <int> total-session-count: 0;
+    in-out property <bool> history-panel-open: false;
+    in-out property <string> history-search-text: "";
+    in-out property <bool> clear-confirming: false;
+    in-out property <string> draft-text: "";
+    in-out property <bool> busy: false;
+    in-out property <string> status-text: "";
+    in-out property <bool> status-is-error: false;
+
+    callback source-lang-search-changed(string);
+    callback source-lang-selected(string);
+    callback target-lang-search-changed(string);
+    callback target-lang-selected(string);
+    callback swap-langs();
+    callback history-search-changed(string);
+    callback new-session();
+    callback select-session(string);
+    callback delete-session(string);
+    callback clear-history-confirmed();
+    callback send-message();
+    callback paste-into-draft();
+    callback copy-message-source(string);
+    callback copy-message-result(string);
+    callback reuse-message-source(string);
+    callback retry-message(string);
+    callback delete-message(string);
+    callback open-translate-settings();
+    callback escape-pressed();
+
+    public function focus-input() {
+        chat.focus-input();
+    }
+
+    public function scroll-to-bottom() {
+        chat.scroll-to-bottom();
+    }
+
+    FocusScope {
+        width: root.width;
+        height: root.height;
+        key-pressed(event) => {
+            if event.text == Key.Escape {
+                root.escape-pressed();
+                return accept;
+            }
+            reject
+        }
+
+        chat := QuickTranslateChat {
+            width: parent.width;
+            height: parent.height;
+            show-window-header-tools: true;
+            provider-label <=> root.provider-label;
+            source-lang-code <=> root.source-lang-code;
+            source-lang-label <=> root.source-lang-label;
+            source-lang-options <=> root.source-lang-options;
+            target-lang-code <=> root.target-lang-code;
+            target-lang-label <=> root.target-lang-label;
+            target-lang-options <=> root.target-lang-options;
+            sessions <=> root.sessions;
+            messages <=> root.messages;
+            total-session-count <=> root.total-session-count;
+            history-panel-open <=> root.history-panel-open;
+            history-search-text <=> root.history-search-text;
+            clear-confirming <=> root.clear-confirming;
+            draft-text <=> root.draft-text;
+            busy <=> root.busy;
+            status-text <=> root.status-text;
+            status-is-error <=> root.status-is-error;
+
+            source-lang-search-changed(q) => { root.source-lang-search-changed(q); }
+            source-lang-selected(code) => { root.source-lang-selected(code); }
+            target-lang-search-changed(q) => { root.target-lang-search-changed(q); }
+            target-lang-selected(code) => { root.target-lang-selected(code); }
+            swap-langs => { root.swap-langs(); }
+            history-search-changed(q) => { root.history-search-changed(q); }
+            new-session => { root.new-session(); }
+            select-session(id) => { root.select-session(id); }
+            delete-session(id) => { root.delete-session(id); }
+            clear-history-confirmed => { root.clear-history-confirmed(); }
+            send-message => { root.send-message(); }
+            paste-into-draft => { root.paste-into-draft(); }
+            copy-message-source(id) => { root.copy-message-source(id); }
+            copy-message-result(id) => { root.copy-message-result(id); }
+            reuse-message-source(id) => { root.reuse-message-source(id); }
+            retry-message(id) => { root.retry-message(id); }
+            delete-message(id) => { root.delete-message(id); }
+            open-translate-settings => { root.open-translate-settings(); }
+        }
+    }
+}

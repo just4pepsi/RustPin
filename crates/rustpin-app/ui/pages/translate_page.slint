@@ -1,16 +1,32 @@
 import { ScrollView } from "std-widgets.slint";
-import { Palette } from "../theme.slint";
+import { Palette, TooltipHost } from "../theme.slint";
 import {
     ActionButton,
+    PlainTextButton,
     SectionCard,
     SettingRow,
+    Tag,
 } from "../components/common.slint";
-import { FlatComboBox, FlatLineEdit } from "../components/inputs.slint";
+import {
+    FlatComboBox,
+    FlatLineEdit,
+    SearchableSelect,
+    SelectOption,
+} from "../components/inputs.slint";
+import {
+    QuickTranslateChat,
+    TranslateChatItem,
+    TranslateSessionItem,
+} from "../components/quick_translate_chat.slint";
 
-// Tab 3: 翻译（独立于 OCR 识别引擎）
-export component TranslatePage inherits ScrollView {
+// Tab 3: 翻译（翻译配置 + 设置内快捷翻译工作台，共用同一套翻译引擎配置与翻译历史）
+export component TranslatePage inherits Rectangle {
+    in-out property <int> sub-tab-index: 0; // 0 翻译配置 1 快捷翻译
     in-out property <int> trans-provider-index: 0;
-    in-out property <int> trans-target-lang-index: 0;
+    in-out property <string> trans-provider-label: "AI 翻译";
+    in-out property <string> trans-target-lang-code: "auto";
+    in-out property <string> trans-target-lang-label: "自动（中英互译）";
+    in-out property <[SelectOption]> trans-target-lang-options: [];
     in-out property <string> trans-endpoint: "";
     in-out property <string> trans-model: "";
     in-out property <string> trans-api-key: "";
@@ -21,284 +37,505 @@ export component TranslatePage inherits ScrollView {
     in-out property <bool> trans-test-ok: false;
     in-out property <bool> trans-test-busy: false;
 
+    // 设置内快捷翻译状态
+    in-out property <string> qt-source-lang-code: "auto";
+    in-out property <string> qt-source-lang-label: "自动检测";
+    in-out property <[SelectOption]> qt-source-lang-options: [];
+    in-out property <string> qt-target-lang-code: "auto";
+    in-out property <string> qt-target-lang-label: "自动（中英互译）";
+    in-out property <[SelectOption]> qt-target-lang-options: [];
+    in-out property <[TranslateSessionItem]> qt-sessions: [];
+    in-out property <[TranslateChatItem]> qt-messages: [];
+    in-out property <int> qt-total-session-count: 0;
+    in-out property <bool> qt-history-panel-open: false;
+    in-out property <string> qt-history-search-text: "";
+    in-out property <bool> qt-clear-confirming: false;
+    in-out property <string> qt-draft-text: "";
+    in-out property <bool> qt-busy: false;
+    in-out property <string> qt-status: "";
+    in-out property <bool> qt-is-error: false;
+    in-out property <int> qt-scroll-trigger: 0;
+
     callback config-index-changed(string, int);
     callback config-string-changed(string, string);
+    callback target-lang-search-changed(string);
+    callback target-lang-selected(string);
     callback test-translation();
+    callback open-quick-translate-popup();
 
-    VerticalLayout {
-        width: root.width - 14px;
-        alignment: start;
-        spacing: 12px;
-        padding-bottom: 12px;
+    // 设置内快捷翻译回调
+    callback qt-source-lang-search-changed(string);
+    callback qt-source-lang-selected(string);
+    callback qt-target-lang-search-changed(string);
+    callback qt-target-lang-selected(string);
+    callback qt-swap-langs();
+    callback qt-history-search-changed(string);
+    callback qt-new-session();
+    callback qt-select-session(string);
+    callback qt-delete-session(string);
+    callback qt-clear-history-confirmed();
+    callback qt-send-message();
+    callback qt-paste-into-draft();
+    callback qt-copy-message-source(string);
+    callback qt-copy-message-result(string);
+    callback qt-reuse-message-source(string);
+    callback qt-retry-message(string);
+    callback qt-delete-message(string);
+    callback qt-sub-tab-changed(int);
 
-        SectionCard {
-            title: "翻译引擎";
+    property <[string]> tab-labels: ["翻译配置", "快捷翻译"];
+    background: transparent;
 
-            SettingRow {
-                title: "翻译服务";
+    // ===================================================================
+    // 顶部栏：下划线双 Tab（翻译配置 / 快捷翻译）+ 独立弹窗入口
+    // ===================================================================
+    top-bar := Rectangle {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: 42px;
 
-                FlatComboBox {
-                    width: 150px;
-                    model: ["AI 翻译", "DeepL", "百度", "腾讯", "有道", "火山", "微软"];
-                    current-index <=> root.trans-provider-index;
-                    selected => { root.config-index-changed("translation_provider", root.trans-provider-index); }
+        Rectangle {
+            x: 0px;
+            y: parent.height - 1px;
+            width: parent.width;
+            height: 1px;
+            background: Palette.border;
+        }
+
+        HorizontalLayout {
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: parent.height;
+            spacing: 8px;
+
+            HorizontalLayout {
+                width: self.preferred-width;
+                height: parent.height;
+                spacing: 4px;
+                alignment: start;
+                horizontal-stretch: 0;
+
+                for label[idx] in root.tab-labels: Rectangle {
+                    width: max(68px, tab-lbl.preferred-width + 20px);
+                    height: parent.height;
+                    border-radius: 6px;
+                    background: idx != root.sub-tab-index && tab-ta.has-hover
+                        ? Palette.bg-row-subtle
+                        : transparent;
+
+                    tab-lbl := Text {
+                        x: 0px;
+                        y: 0px;
+                        width: parent.width;
+                        height: parent.height - 3px;
+                        text: label;
+                        font-size: 14px;
+                        font-weight: idx == root.sub-tab-index ? 700 : 400;
+                        color: idx == root.sub-tab-index
+                            ? Palette.text-accent
+                            : (tab-ta.has-hover ? Palette.text-primary : Palette.text-secondary);
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+
+                    if idx == root.sub-tab-index: Rectangle {
+                        x: (parent.width - 28px) / 2;
+                        y: parent.height - 3px;
+                        width: 28px;
+                        height: 3px;
+                        border-radius: 2px;
+                        background: Palette.accent;
+                    }
+
+                    tab-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            TooltipHost.visible = false;
+                            if root.sub-tab-index != idx {
+                                root.sub-tab-index = idx;
+                                root.qt-sub-tab-changed(idx);
+                            }
+                        }
+                    }
                 }
             }
 
-            SettingRow {
-                title: "目标语言";
-                divider: false;
+            Rectangle {
+                horizontal-stretch: 1;
+            }
 
-                FlatComboBox {
-                    width: 150px;
-                    model: ["自动（中英互译）", "简体中文", "英语", "日语", "韩语"];
-                    current-index <=> root.trans-target-lang-index;
-                    selected => { root.config-index-changed("translation_target_lang", root.trans-target-lang-index); }
+            HorizontalLayout {
+                width: self.preferred-width;
+                height: parent.height;
+                spacing: 8px;
+                alignment: end;
+                horizontal-stretch: 0;
+
+                VerticalLayout {
+                    alignment: center;
+
+                    Tag {
+                        text: root.trans-provider-label;
+                        bg: Palette.bg-tag-blue;
+                        fg: Palette.text-accent;
+                        font-px: 11px;
+                    }
+                }
+
+                VerticalLayout {
+                    alignment: center;
+
+                    PlainTextButton {
+                        text: "独立弹窗";
+                        has-icon: true;
+                        icon-src: @image-url("@/assets/icons/external-link.svg");
+                        clicked => { root.open-quick-translate-popup(); }
+                    }
                 }
             }
         }
+    }
 
-        if root.trans-provider-index == 0: SectionCard {
-            title: "AI 翻译配置";
+    // ===================================================================
+    // Sub-Tab 0: 翻译配置
+    // ===================================================================
+    if root.sub-tab-index == 0: ScrollView {
+        x: 0px;
+        y: top-bar.height + 12px;
+        width: root.width;
+        height: root.height - top-bar.height - 12px;
 
-            SettingRow {
-                title: "接口地址 (Endpoint)";
-                title-tooltip: "支持 OpenAI、DeepSeek、通义千问、硅基流动等 OpenAI 兼容接口";
+        VerticalLayout {
+            width: root.width - 14px;
+            alignment: start;
+            spacing: 12px;
+            padding-bottom: 12px;
 
-                FlatLineEdit {
-                    width: 260px;
-                    placeholder-text: "https://api.deepseek.com/v1";
-                    text <=> root.trans-endpoint;
-                    edited(s) => { root.config-string-changed("translation_endpoint", s); }
+            SectionCard {
+                title: "翻译引擎";
+
+                SettingRow {
+                    title: "翻译服务";
+
+                    FlatComboBox {
+                        width: 180px;
+                        model: ["AI 翻译", "DeepL", "百度", "腾讯", "有道", "火山", "微软"];
+                        current-index <=> root.trans-provider-index;
+                        selected => { root.config-index-changed("translation_provider", root.trans-provider-index); }
+                    }
+                }
+
+                SettingRow {
+                    title: "默认目标语言";
+                    title-tooltip: "支持搜索中文、英文、拼音或语言代码快速筛选";
+                    divider: false;
+
+                    SearchableSelect {
+                        width: 180px;
+                        popup-width: 188px;
+                        options: root.trans-target-lang-options;
+                        current-code: root.trans-target-lang-code;
+                        current-label: root.trans-target-lang-label;
+                        placeholder-text: "搜索语言…";
+                        search-changed(q) => { root.target-lang-search-changed(q); }
+                        selected(code) => { root.target-lang-selected(code); }
+                    }
                 }
             }
 
-            SettingRow {
-                title: "模型名称";
+            if root.trans-provider-index == 0: SectionCard {
+                title: "AI 翻译配置";
 
-                FlatLineEdit {
-                    width: 260px;
-                    placeholder-text: "deepseek-chat / gpt-4o-mini";
-                    text <=> root.trans-model;
-                    edited(s) => { root.config-string-changed("translation_model", s); }
+                SettingRow {
+                    title: "接口地址 (Endpoint)";
+                    title-tooltip: "支持 OpenAI、DeepSeek、通义千问、硅基流动等 OpenAI 兼容接口";
+
+                    FlatLineEdit {
+                        width: 260px;
+                        placeholder-text: "https://api.deepseek.com/v1";
+                        text <=> root.trans-endpoint;
+                        edited(s) => { root.config-string-changed("translation_endpoint", s); }
+                    }
+                }
+
+                SettingRow {
+                    title: "模型名称";
+
+                    FlatLineEdit {
+                        width: 260px;
+                        placeholder-text: "deepseek-chat / gpt-4o-mini";
+                        text <=> root.trans-model;
+                        edited(s) => { root.config-string-changed("translation_model", s); }
+                    }
+                }
+
+                SettingRow {
+                    title: "API Key";
+                    divider: false;
+
+                    FlatLineEdit {
+                        width: 260px;
+                        is-password: true;
+                        password-visible <=> root.trans-key-visible;
+                        text <=> root.trans-api-key;
+                        edited(s) => { root.config-string-changed("translation_api_key", s); }
+                    }
                 }
             }
 
-            SettingRow {
-                title: "API Key";
-                divider: false;
+            if root.trans-provider-index == 1: SectionCard {
+                title: "DeepL 配置";
 
-                FlatLineEdit {
-                    width: 260px;
-                    is-password: true;
-                    password-visible <=> root.trans-key-visible;
-                    text <=> root.trans-api-key;
-                    edited(s) => { root.config-string-changed("translation_api_key", s); }
+                SettingRow {
+                    title: "API Key";
+                    title-tooltip: "密钥以 :fx 结尾时自动使用 Free 接口，否则使用 Pro 接口";
+
+                    FlatLineEdit {
+                        width: 260px;
+                        is-password: true;
+                        password-visible <=> root.trans-key-visible;
+                        text <=> root.trans-api-key;
+                        edited(s) => { root.config-string-changed("translation_api_key", s); }
+                    }
+                }
+
+                SettingRow {
+                    title: "代理地址";
+                    title-tooltip: "留空自动区分官方 Free / Pro 域名，亦可填入自建代理地址";
+                    divider: false;
+
+                    FlatLineEdit {
+                        width: 260px;
+                        placeholder-text: "留空自动区分 Free / Pro";
+                        text <=> root.trans-endpoint;
+                        edited(s) => { root.config-string-changed("translation_endpoint", s); }
+                    }
+                }
+            }
+
+            if root.trans-provider-index == 2: SectionCard {
+                title: "百度翻译配置";
+
+                SettingRow {
+                    title: "App ID";
+
+                    FlatLineEdit {
+                        width: 260px;
+                        placeholder-text: "百度翻译开放平台 APP ID";
+                        text <=> root.trans-app-id;
+                        edited(s) => { root.config-string-changed("translation_app_id", s); }
+                    }
+                }
+
+                SettingRow {
+                    title: "密钥 (Key)";
+                    divider: false;
+
+                    FlatLineEdit {
+                        width: 260px;
+                        is-password: true;
+                        password-visible <=> root.trans-key-visible;
+                        text <=> root.trans-api-key;
+                        edited(s) => { root.config-string-changed("translation_api_key", s); }
+                    }
+                }
+            }
+
+            if root.trans-provider-index == 3: SectionCard {
+                title: "腾讯翻译配置";
+
+                SettingRow {
+                    title: "Secret ID";
+
+                    FlatLineEdit {
+                        width: 260px;
+                        placeholder-text: "腾讯云 SecretId";
+                        text <=> root.trans-app-id;
+                        edited(s) => { root.config-string-changed("translation_app_id", s); }
+                    }
+                }
+
+                SettingRow {
+                    title: "Secret Key";
+
+                    FlatLineEdit {
+                        width: 260px;
+                        is-password: true;
+                        password-visible <=> root.trans-key-visible;
+                        text <=> root.trans-api-key;
+                        edited(s) => { root.config-string-changed("translation_api_key", s); }
+                    }
+                }
+
+                SettingRow {
+                    title: "地域";
+                    divider: false;
+
+                    FlatLineEdit {
+                        width: 260px;
+                        placeholder-text: "ap-guangzhou";
+                        text <=> root.trans-region;
+                        edited(s) => { root.config-string-changed("translation_region", s); }
+                    }
+                }
+            }
+
+            if root.trans-provider-index == 4: SectionCard {
+                title: "有道翻译配置";
+
+                SettingRow {
+                    title: "应用 ID";
+
+                    FlatLineEdit {
+                        width: 260px;
+                        placeholder-text: "有道智云应用 ID";
+                        text <=> root.trans-app-id;
+                        edited(s) => { root.config-string-changed("translation_app_id", s); }
+                    }
+                }
+
+                SettingRow {
+                    title: "应用密钥";
+                    divider: false;
+
+                    FlatLineEdit {
+                        width: 260px;
+                        is-password: true;
+                        password-visible <=> root.trans-key-visible;
+                        text <=> root.trans-api-key;
+                        edited(s) => { root.config-string-changed("translation_api_key", s); }
+                    }
+                }
+            }
+
+            if root.trans-provider-index == 5: SectionCard {
+                title: "火山翻译配置";
+
+                SettingRow {
+                    title: "Access Key";
+
+                    FlatLineEdit {
+                        width: 260px;
+                        placeholder-text: "火山引擎 Access Key";
+                        text <=> root.trans-app-id;
+                        edited(s) => { root.config-string-changed("translation_app_id", s); }
+                    }
+                }
+
+                SettingRow {
+                    title: "Secret Key";
+                    divider: false;
+
+                    FlatLineEdit {
+                        width: 260px;
+                        is-password: true;
+                        password-visible <=> root.trans-key-visible;
+                        text <=> root.trans-api-key;
+                        edited(s) => { root.config-string-changed("translation_api_key", s); }
+                    }
+                }
+            }
+
+            if root.trans-provider-index == 6: SectionCard {
+                title: "微软翻译配置";
+
+                SettingRow {
+                    title: "API Key";
+
+                    FlatLineEdit {
+                        width: 260px;
+                        is-password: true;
+                        password-visible <=> root.trans-key-visible;
+                        text <=> root.trans-api-key;
+                        edited(s) => { root.config-string-changed("translation_api_key", s); }
+                    }
+                }
+
+                SettingRow {
+                    title: "资源地域";
+                    divider: false;
+
+                    FlatLineEdit {
+                        width: 260px;
+                        placeholder-text: "例如 eastasia；global 可留空";
+                        text <=> root.trans-region;
+                        edited(s) => { root.config-string-changed("translation_region", s); }
+                    }
+                }
+            }
+
+            SectionCard {
+                title: "连接测试";
+
+                SettingRow {
+                    title: "试译测试";
+                    title-tooltip: "发送示例短句验证当前翻译服务与密钥是否可用";
+                    description: root.trans-test-status;
+                    description-color: root.trans-test-ok
+                        ? (Palette.dark ? Palette.success : #16a34a)
+                        : Palette.text-muted;
+                    divider: false;
+
+                    ActionButton {
+                        text: root.trans-test-busy ? "测试中…" : "测试翻译";
+                        primary: true;
+                        loading: root.trans-test-busy;
+                        min-w: 96px;
+                        clicked => { root.test-translation(); }
+                    }
                 }
             }
         }
+    }
 
-        if root.trans-provider-index == 1: SectionCard {
-            title: "DeepL 配置";
+    // ===================================================================
+    // Sub-Tab 1: 设置内快捷翻译工作台（复用当前翻译服务与本地翻译历史）
+    // ===================================================================
+    settings-chat := QuickTranslateChat {
+        visible: root.sub-tab-index == 1;
+        x: 0px;
+        y: top-bar.height + 8px;
+        width: root.width;
+        height: max(220px, root.height - top-bar.height - 8px);
+        show-window-header-tools: false;
+        provider-label: root.trans-provider-label;
+        source-lang-code <=> root.qt-source-lang-code;
+        source-lang-label <=> root.qt-source-lang-label;
+        source-lang-options <=> root.qt-source-lang-options;
+        target-lang-code <=> root.qt-target-lang-code;
+        target-lang-label <=> root.qt-target-lang-label;
+        target-lang-options <=> root.qt-target-lang-options;
+        sessions <=> root.qt-sessions;
+        messages <=> root.qt-messages;
+        total-session-count <=> root.qt-total-session-count;
+        history-panel-open <=> root.qt-history-panel-open;
+        history-search-text <=> root.qt-history-search-text;
+        clear-confirming <=> root.qt-clear-confirming;
+        draft-text <=> root.qt-draft-text;
+        busy <=> root.qt-busy;
+        status-text <=> root.qt-status;
+        status-is-error <=> root.qt-is-error;
+        scroll-trigger: root.qt-scroll-trigger;
 
-            SettingRow {
-                title: "API Key";
-                title-tooltip: "密钥以 :fx 结尾时自动使用 Free 接口，否则使用 Pro 接口";
-
-                FlatLineEdit {
-                    width: 260px;
-                    is-password: true;
-                    password-visible <=> root.trans-key-visible;
-                    text <=> root.trans-api-key;
-                    edited(s) => { root.config-string-changed("translation_api_key", s); }
-                }
-            }
-
-            SettingRow {
-                title: "代理地址";
-                title-tooltip: "留空自动区分官方 Free / Pro 域名，亦可填入自建代理地址";
-                divider: false;
-
-                FlatLineEdit {
-                    width: 260px;
-                    placeholder-text: "留空自动区分 Free / Pro";
-                    text <=> root.trans-endpoint;
-                    edited(s) => { root.config-string-changed("translation_endpoint", s); }
-                }
-            }
-        }
-
-        if root.trans-provider-index == 2: SectionCard {
-            title: "百度翻译配置";
-
-            SettingRow {
-                title: "App ID";
-
-                FlatLineEdit {
-                    width: 260px;
-                    placeholder-text: "百度翻译开放平台 APP ID";
-                    text <=> root.trans-app-id;
-                    edited(s) => { root.config-string-changed("translation_app_id", s); }
-                }
-            }
-
-            SettingRow {
-                title: "密钥 (Key)";
-                divider: false;
-
-                FlatLineEdit {
-                    width: 260px;
-                    is-password: true;
-                    password-visible <=> root.trans-key-visible;
-                    text <=> root.trans-api-key;
-                    edited(s) => { root.config-string-changed("translation_api_key", s); }
-                }
-            }
-        }
-
-        if root.trans-provider-index == 3: SectionCard {
-            title: "腾讯翻译配置";
-
-            SettingRow {
-                title: "Secret ID";
-
-                FlatLineEdit {
-                    width: 260px;
-                    placeholder-text: "腾讯云 SecretId";
-                    text <=> root.trans-app-id;
-                    edited(s) => { root.config-string-changed("translation_app_id", s); }
-                }
-            }
-
-            SettingRow {
-                title: "Secret Key";
-
-                FlatLineEdit {
-                    width: 260px;
-                    is-password: true;
-                    password-visible <=> root.trans-key-visible;
-                    text <=> root.trans-api-key;
-                    edited(s) => { root.config-string-changed("translation_api_key", s); }
-                }
-            }
-
-            SettingRow {
-                title: "地域";
-                divider: false;
-
-                FlatLineEdit {
-                    width: 260px;
-                    placeholder-text: "ap-guangzhou";
-                    text <=> root.trans-region;
-                    edited(s) => { root.config-string-changed("translation_region", s); }
-                }
-            }
-        }
-
-        if root.trans-provider-index == 4: SectionCard {
-            title: "有道翻译配置";
-
-            SettingRow {
-                title: "应用 ID";
-
-                FlatLineEdit {
-                    width: 260px;
-                    placeholder-text: "有道智云应用 ID";
-                    text <=> root.trans-app-id;
-                    edited(s) => { root.config-string-changed("translation_app_id", s); }
-                }
-            }
-
-            SettingRow {
-                title: "应用密钥";
-                divider: false;
-
-                FlatLineEdit {
-                    width: 260px;
-                    is-password: true;
-                    password-visible <=> root.trans-key-visible;
-                    text <=> root.trans-api-key;
-                    edited(s) => { root.config-string-changed("translation_api_key", s); }
-                }
-            }
-        }
-
-        if root.trans-provider-index == 5: SectionCard {
-            title: "火山翻译配置";
-
-            SettingRow {
-                title: "Access Key";
-
-                FlatLineEdit {
-                    width: 260px;
-                    placeholder-text: "火山引擎 Access Key";
-                    text <=> root.trans-app-id;
-                    edited(s) => { root.config-string-changed("translation_app_id", s); }
-                }
-            }
-
-            SettingRow {
-                title: "Secret Key";
-                divider: false;
-
-                FlatLineEdit {
-                    width: 260px;
-                    is-password: true;
-                    password-visible <=> root.trans-key-visible;
-                    text <=> root.trans-api-key;
-                    edited(s) => { root.config-string-changed("translation_api_key", s); }
-                }
-            }
-        }
-
-        if root.trans-provider-index == 6: SectionCard {
-            title: "微软翻译配置";
-
-            SettingRow {
-                title: "API Key";
-
-                FlatLineEdit {
-                    width: 260px;
-                    is-password: true;
-                    password-visible <=> root.trans-key-visible;
-                    text <=> root.trans-api-key;
-                    edited(s) => { root.config-string-changed("translation_api_key", s); }
-                }
-            }
-
-            SettingRow {
-                title: "资源地域";
-                divider: false;
-
-                FlatLineEdit {
-                    width: 260px;
-                    placeholder-text: "例如 eastasia；global 可留空";
-                    text <=> root.trans-region;
-                    edited(s) => { root.config-string-changed("translation_region", s); }
-                }
-            }
-        }
-
-        SectionCard {
-            title: "连接测试";
-
-            SettingRow {
-                title: "试译测试";
-                title-tooltip: "发送示例短句验证当前翻译服务与密钥是否可用";
-                description: root.trans-test-status;
-                description-color: root.trans-test-ok
-                    ? (Palette.dark ? Palette.success : #16a34a)
-                    : Palette.text-muted;
-                divider: false;
-
-                ActionButton {
-                    text: root.trans-test-busy ? "测试中…" : "测试翻译";
-                    primary: true;
-                    loading: root.trans-test-busy;
-                    min-w: 96px;
-                    clicked => { root.test-translation(); }
-                }
-            }
-        }
+        source-lang-search-changed(q) => { root.qt-source-lang-search-changed(q); }
+        source-lang-selected(code) => { root.qt-source-lang-selected(code); }
+        target-lang-search-changed(q) => { root.qt-target-lang-search-changed(q); }
+        target-lang-selected(code) => { root.qt-target-lang-selected(code); }
+        swap-langs => { root.qt-swap-langs(); }
+        history-search-changed(q) => { root.qt-history-search-changed(q); }
+        new-session => { root.qt-new-session(); }
+        select-session(id) => { root.qt-select-session(id); }
+        delete-session(id) => { root.qt-delete-session(id); }
+        clear-history-confirmed => { root.qt-clear-history-confirmed(); }
+        send-message => { root.qt-send-message(); }
+        paste-into-draft => { root.qt-paste-into-draft(); }
+        copy-message-source(id) => { root.qt-copy-message-source(id); }
+        copy-message-result(id) => { root.qt-copy-message-result(id); }
+        reuse-message-source(id) => { root.qt-reuse-message-source(id); }
+        retry-message(id) => { root.qt-retry-message(id); }
+        delete-message(id) => { root.qt-delete-message(id); }
+        open-translate-settings => { root.sub-tab-index = 0; }
     }
 }

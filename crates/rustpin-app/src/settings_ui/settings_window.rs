@@ -5,8 +5,8 @@ use std::sync::atomic::Ordering;
 use std::thread;
 
 use rustpin_ocr::{
-    detect_local_ocr_paths, model_download_urls, test_translation, AiApiProtocol,
-    AiVisionOcrConfig, AiVisionOcrEngine,
+    detect_local_ocr_paths, language_display_label, model_download_urls, normalize_language_code,
+    test_translation, AiApiProtocol, AiVisionOcrConfig, AiVisionOcrEngine,
 };
 use rustpin_platform::{
     format_hotkey, format_hotkey_display, format_mouse_hotkey, format_system_hotkey,
@@ -26,11 +26,14 @@ use crate::updater::{
 };
 
 use super::history_host::{bind_history_callbacks, sync_history_page_for_win};
+use super::quick_translate_host::{
+    bind_settings_quick_translate_callbacks, sync_settings_target_lang,
+};
 use super::settings_helpers::{
-    apply_config_to_ui, apply_settings_window_position, config_prefers_dark, format_bytes_mb,
-    open_folder, open_url, os_env_badge_and_copy_text, pp_ocr_status_summary,
-    read_settings_window_pos, should_skip_pos_save, slint_key_to_vk, sync_shortcuts_to_ui,
-    sync_translation_provider_to_ui,
+    apply_config_to_ui, apply_settings_window_position, build_lang_options_model,
+    config_prefers_dark, format_bytes_mb, open_folder, open_url, os_env_badge_and_copy_text,
+    pp_ocr_status_summary, read_settings_window_pos, should_skip_pos_save, slint_key_to_vk,
+    sync_shortcuts_to_ui, sync_translation_provider_to_ui,
 };
 use super::{
     controller_bus, request_save, send_ui_cmd, ControllerMsg, SettingsWindow, UiCmd,
@@ -223,16 +226,6 @@ pub(super) fn ensure_settings_window(
                         w.set_trans_test_ok(false);
                         sync_translation_provider_to_ui(&w, &cfg);
                     }
-                }
-                "translation_target_lang" => {
-                    cfg.translation_target_lang = match idx {
-                        1 => "zh-CN",
-                        2 => "en",
-                        3 => "ja",
-                        4 => "ko",
-                        _ => "auto",
-                    }
-                    .into();
                 }
                 "update_interval" => {
                     cfg.update_check_interval = match idx {
@@ -737,6 +730,36 @@ pub(super) fn ensure_settings_window(
         });
     }
 
+    // 翻译默认目标语言可搜索下拉
+    {
+        let win_weak = win.as_weak();
+        win.on_trans_target_lang_search_changed(move |query| {
+            if let Some(w) = win_weak.upgrade() {
+                w.set_trans_target_lang_options(build_lang_options_model(query.as_str(), true));
+            }
+        });
+    }
+    {
+        let win_weak = win.as_weak();
+        let st = state.clone();
+        win.on_trans_target_lang_selected(move |code| {
+            let norm = normalize_language_code(code.as_str());
+            let mut cfg = st.borrow_mut();
+            cfg.translation_target_lang = norm.to_string();
+            let cloned = cfg.clone();
+            drop(cfg);
+            request_save(cloned);
+            sync_settings_target_lang(norm);
+            if let Some(w) = win_weak.upgrade() {
+                let label = language_display_label(norm, true);
+                w.set_trans_target_lang_code(norm.into());
+                w.set_trans_target_lang_label(label.into());
+                w.set_qt_target_lang_code(norm.into());
+                w.set_qt_target_lang_label(label.into());
+            }
+        });
+    }
+
     // 翻译试译测试
     {
         let win_weak = win.as_weak();
@@ -749,13 +772,42 @@ pub(super) fn ensure_settings_window(
                 w.set_trans_test_status("正在测试翻译…".into());
             }
             thread::spawn(move || {
+                let sample = if matches!(
+                    normalize_language_code(&trans_cfg.target_lang),
+                    "zh-CN" | "zh-TW" | "yue"
+                ) {
+                    "Hello world"
+                } else {
+                    "你好世界"
+                };
                 let res = test_translation(&trans_cfg)
-                    .map(|translated| format!("你好世界 → {translated}"))
+                    .map(|translated| format!("{sample} → {translated}"))
                     .map_err(|e| format!("失败：{e}"));
                 send_ui_cmd(UiCmd::TransTestDone(res));
             });
         });
     }
+
+    // 从设置翻译页打开独立快捷翻译悬浮窗
+    {
+        let win_weak = win.as_weak();
+        win.on_open_quick_translate_popup(move || {
+            let prefill = win_weak
+                .upgrade()
+                .map(|w| w.get_qt_draft_text().to_string())
+                .filter(|s| !s.trim().is_empty());
+            if let Some(text) = prefill {
+                controller_bus::send(ControllerMsg::OpenQuickTranslateText(text));
+            } else {
+                controller_bus::send(ControllerMsg::AppEvent(
+                    crate::app_events::AppEvent::OpenQuickTranslate,
+                ));
+            }
+        });
+    }
+
+    // 设置内对话式快捷翻译工作台（复用当前翻译服务配置与共享本地翻译历史）
+    bind_settings_quick_translate_callbacks(&win, state.clone());
 
     // 恢复默认设置（二次确认）
     {

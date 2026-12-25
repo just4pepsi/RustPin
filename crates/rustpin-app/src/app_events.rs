@@ -8,9 +8,10 @@ use rustpin_platform::{
     CMD_DISABLE_UPDATE_NOTIFY, CMD_EXIT, CMD_FULLSCREEN_CAPTURE, CMD_HISTORY, CMD_IGNORE_UPDATE,
     CMD_IMAGE_EDITOR, CMD_OPEN_SAVE_DIR, CMD_PIN_CLIPBOARD, CMD_RECENT_COLOR_BASE,
     CMD_RECORD_SCREEN, CMD_RESTORE_PIN, CMD_SETTINGS, CMD_TOGGLE_PINS, CMD_UPDATE,
-    HOTKEY_CAPTURE_ID, HOTKEY_DELAYED_CAPTURE_ID, HOTKEY_DEMO_CANVAS_ID, HOTKEY_FULLSCREEN_ID,
-    HOTKEY_IMAGE_EDITOR_ID, HOTKEY_OPEN_HISTORY_ID, HOTKEY_PIN_ID, HOTKEY_QUICK_COPY_ID,
-    HOTKEY_RECORD_ID, HOTKEY_RESTORE_PIN_ID, HOTKEY_TOGGLE_PINS_ID,
+    HOTKEY_CAPTURE_ID, HOTKEY_CLIPBOARD_POPUP_ID, HOTKEY_DELAYED_CAPTURE_ID, HOTKEY_DEMO_CANVAS_ID,
+    HOTKEY_FULLSCREEN_ID, HOTKEY_IMAGE_EDITOR_ID, HOTKEY_OPEN_HISTORY_ID, HOTKEY_PIN_ID,
+    HOTKEY_QUICK_COPY_ID, HOTKEY_QUICK_TRANSLATE_ID, HOTKEY_RECORD_ID, HOTKEY_RESTORE_PIN_ID,
+    HOTKEY_TOGGLE_PINS_ID,
 };
 
 /// 跨平台主控制器事件枚举。
@@ -28,6 +29,8 @@ pub enum AppEvent {
     RestoreLastPin,
     CopyRecentColor(usize),
     OpenHistory,
+    OpenClipboardPopup,
+    OpenQuickTranslate,
     OpenSaveDir,
     OpenSettings,
     OpenUpdateSettings,
@@ -50,6 +53,8 @@ pub fn hotkey_id_to_event(id: i32) -> Option<AppEvent> {
         HOTKEY_TOGGLE_PINS_ID => Some(AppEvent::TogglePinsVisibility),
         HOTKEY_RESTORE_PIN_ID => Some(AppEvent::RestoreLastPin),
         HOTKEY_OPEN_HISTORY_ID => Some(AppEvent::OpenHistory),
+        HOTKEY_CLIPBOARD_POPUP_ID => Some(AppEvent::OpenClipboardPopup),
+        HOTKEY_QUICK_TRANSLATE_ID => Some(AppEvent::OpenQuickTranslate),
         _ => None,
     }
 }
@@ -95,6 +100,14 @@ mod tests {
         assert_eq!(
             hotkey_id_to_event(HOTKEY_RECORD_ID),
             Some(AppEvent::RecordScreen)
+        );
+        assert_eq!(
+            hotkey_id_to_event(HOTKEY_CLIPBOARD_POPUP_ID),
+            Some(AppEvent::OpenClipboardPopup)
+        );
+        assert_eq!(
+            hotkey_id_to_event(HOTKEY_QUICK_TRANSLATE_ID),
+            Some(AppEvent::OpenQuickTranslate)
         );
         assert_eq!(
             tray_command_to_event(CMD_FULLSCREEN_CAPTURE),

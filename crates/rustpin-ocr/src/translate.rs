@@ -9,9 +9,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use thiserror::Error;
 
 use crate::ai_ocr::{
-    build_text_request_body, escape_json, extract_error_message, is_local_endpoint,
-    normalize_endpoint, parse_ai_response_content, parse_url, winhttp_post_json,
-    winhttp_post_with_headers, AiApiProtocol, JsonVal, MiniJson,
+    build_text_request_body, escape_json, extract_error_message, http_post_json,
+    http_post_with_headers, is_local_endpoint, normalize_endpoint, parse_ai_response_content,
+    parse_url, AiApiProtocol, JsonVal, MiniJson,
 };
 use crate::sha256::{bytes_to_hex, hmac_sha256, sha256_hex};
 use crate::{OcrError, OcrLine, OcrManager, OcrResult};
@@ -20,6 +20,331 @@ use rustpin_core::CapturedFrame;
 pub const DEFAULT_DEEPL_FREE_ENDPOINT: &str = "https://api-free.deepl.com/v2/translate";
 pub const DEFAULT_DEEPL_PRO_ENDPOINT: &str = "https://api.deepl.com/v2/translate";
 pub const DEFAULT_BAIDU_ENDPOINT: &str = "https://fanyi-api.baidu.com/api/trans/vip/translate";
+
+/// 翻译语言元信息（统一用于设置页、快捷翻译弹窗搜索筛选及多引擎代码映射）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LanguageOption {
+    /// 规范语言代码（如 `"auto"` / `"zh-CN"` / `"zh-TW"` / `"en"` / `"ja"`）
+    pub code: &'static str,
+    /// 中文展示名称（如 `"简体中文"` / `"英语"`）
+    pub name_zh: &'static str,
+    /// 英文展示名称（如 `"Chinese (Simplified)"` / `"English"`）
+    pub name_en: &'static str,
+    /// 拼音与常用别名检索关键词（空格分隔，纯 ASCII 小写）
+    pub keywords: &'static str,
+}
+
+impl LanguageOption {
+    /// 目标语言选择器中的展示文本（`auto` 显式标注「自动（中英互译）」，其余显示中文名）。
+    pub const fn display_label(self, for_target: bool) -> &'static str {
+        if self.is_auto() {
+            if for_target {
+                "自动（中英互译）"
+            } else {
+                "自动检测"
+            }
+        } else {
+            self.name_zh
+        }
+    }
+
+    pub const fn is_auto(self) -> bool {
+        self.code.len() == 4
+            && self.code.as_bytes()[0] == b'a'
+            && self.code.as_bytes()[1] == b'u'
+            && self.code.as_bytes()[2] == b't'
+            && self.code.as_bytes()[3] == b'o'
+    }
+}
+
+/// 全量支持的翻译语言列表（覆盖主流亚洲、欧洲与中东语种）。
+pub const TRANSLATION_LANGUAGES: &[LanguageOption] = &[
+    LanguageOption {
+        code: "auto",
+        name_zh: "自动检测",
+        name_en: "Auto Detect",
+        keywords: "auto zidong zhongying huyi",
+    },
+    LanguageOption {
+        code: "zh-CN",
+        name_zh: "简体中文",
+        name_en: "Chinese (Simplified)",
+        keywords: "zh zh-cn zh-hans cn zhongwen jianti hanyu",
+    },
+    LanguageOption {
+        code: "zh-TW",
+        name_zh: "繁体中文",
+        name_en: "Chinese (Traditional)",
+        keywords: "zh-tw zh-hant cht tw hk fanti zhongwen",
+    },
+    LanguageOption {
+        code: "en",
+        name_zh: "英语",
+        name_en: "English",
+        keywords: "en eng english yingyu yingwen",
+    },
+    LanguageOption {
+        code: "ja",
+        name_zh: "日语",
+        name_en: "Japanese",
+        keywords: "ja jp jpn japanese riyu riwen",
+    },
+    LanguageOption {
+        code: "ko",
+        name_zh: "韩语",
+        name_en: "Korean",
+        keywords: "ko kr kor korean hanyu hanwen",
+    },
+    LanguageOption {
+        code: "fr",
+        name_zh: "法语",
+        name_en: "French",
+        keywords: "fr fra french fayu fawen",
+    },
+    LanguageOption {
+        code: "de",
+        name_zh: "德语",
+        name_en: "German",
+        keywords: "de deu german deyu dewen",
+    },
+    LanguageOption {
+        code: "es",
+        name_zh: "西班牙语",
+        name_en: "Spanish",
+        keywords: "es spa spanish xibanya xiyu",
+    },
+    LanguageOption {
+        code: "ru",
+        name_zh: "俄语",
+        name_en: "Russian",
+        keywords: "ru rus russian eyu ewen",
+    },
+    LanguageOption {
+        code: "pt",
+        name_zh: "葡萄牙语",
+        name_en: "Portuguese",
+        keywords: "pt por portuguese putaoya puyu",
+    },
+    LanguageOption {
+        code: "pt-BR",
+        name_zh: "葡萄牙语（巴西）",
+        name_en: "Portuguese (Brazil)",
+        keywords: "pt-br brazil baxi putaoya",
+    },
+    LanguageOption {
+        code: "it",
+        name_zh: "意大利语",
+        name_en: "Italian",
+        keywords: "it ita italian yidali yiyu",
+    },
+    LanguageOption {
+        code: "ar",
+        name_zh: "阿拉伯语",
+        name_en: "Arabic",
+        keywords: "ar ara arabic alabo ayu",
+    },
+    LanguageOption {
+        code: "th",
+        name_zh: "泰语",
+        name_en: "Thai",
+        keywords: "th tha thai taiyu taiwen",
+    },
+    LanguageOption {
+        code: "vi",
+        name_zh: "越南语",
+        name_en: "Vietnamese",
+        keywords: "vi vie vietnamese yuenan yueyu",
+    },
+    LanguageOption {
+        code: "id",
+        name_zh: "印尼语",
+        name_en: "Indonesian",
+        keywords: "id ind indonesian yinni yindunixiya",
+    },
+    LanguageOption {
+        code: "ms",
+        name_zh: "马来语",
+        name_en: "Malay",
+        keywords: "ms may malay malai",
+    },
+    LanguageOption {
+        code: "nl",
+        name_zh: "荷兰语",
+        name_en: "Dutch",
+        keywords: "nl nld dutch helan",
+    },
+    LanguageOption {
+        code: "pl",
+        name_zh: "波兰语",
+        name_en: "Polish",
+        keywords: "pl pol polish bolan",
+    },
+    LanguageOption {
+        code: "tr",
+        name_zh: "土耳其语",
+        name_en: "Turkish",
+        keywords: "tr tur turkish tuerqi",
+    },
+    LanguageOption {
+        code: "hi",
+        name_zh: "印地语",
+        name_en: "Hindi",
+        keywords: "hi hin hindi yindi yindu",
+    },
+    LanguageOption {
+        code: "uk",
+        name_zh: "乌克兰语",
+        name_en: "Ukrainian",
+        keywords: "uk ukr ukrainian wukelan",
+    },
+    LanguageOption {
+        code: "cs",
+        name_zh: "捷克语",
+        name_en: "Czech",
+        keywords: "cs ces czech jieke",
+    },
+    LanguageOption {
+        code: "sv",
+        name_zh: "瑞典语",
+        name_en: "Swedish",
+        keywords: "sv swe swedish ruidian",
+    },
+    LanguageOption {
+        code: "da",
+        name_zh: "丹麦语",
+        name_en: "Danish",
+        keywords: "da dan danish danmai",
+    },
+    LanguageOption {
+        code: "fi",
+        name_zh: "芬兰语",
+        name_en: "Finnish",
+        keywords: "fi fin finnish fenlan",
+    },
+    LanguageOption {
+        code: "no",
+        name_zh: "挪威语",
+        name_en: "Norwegian",
+        keywords: "no nb nor norwegian nuowei",
+    },
+    LanguageOption {
+        code: "el",
+        name_zh: "希腊语",
+        name_en: "Greek",
+        keywords: "el ell greek xila",
+    },
+    LanguageOption {
+        code: "he",
+        name_zh: "希伯来语",
+        name_en: "Hebrew",
+        keywords: "he heb iw hebrew xibolai",
+    },
+    LanguageOption {
+        code: "ro",
+        name_zh: "罗马尼亚语",
+        name_en: "Romanian",
+        keywords: "ro rom ron romanian luomaniya",
+    },
+    LanguageOption {
+        code: "hu",
+        name_zh: "匈牙利语",
+        name_en: "Hungarian",
+        keywords: "hu hun hungarian xiongyali",
+    },
+    LanguageOption {
+        code: "bg",
+        name_zh: "保加利亚语",
+        name_en: "Bulgarian",
+        keywords: "bg bul bulgarian baojialiya",
+    },
+    LanguageOption {
+        code: "sk",
+        name_zh: "斯洛伐克语",
+        name_en: "Slovak",
+        keywords: "sk slk slovak siluofake",
+    },
+    LanguageOption {
+        code: "fil",
+        name_zh: "菲律宾语",
+        name_en: "Filipino",
+        keywords: "fil tl tagalog filipino feilvbin",
+    },
+    LanguageOption {
+        code: "yue",
+        name_zh: "粤语",
+        name_en: "Cantonese",
+        keywords: "yue cantonese yueyu guangdong",
+    },
+];
+
+/// 返回全部受支持的翻译语言列表。
+pub fn translation_languages() -> &'static [LanguageOption] {
+    TRANSLATION_LANGUAGES
+}
+
+/// 将任意大小写或旧版别名规范化为内置标准语言代码；未知代码返回 `None`。
+pub fn find_language(code: &str) -> Option<&'static LanguageOption> {
+    let trimmed = code.trim();
+    if trimmed.is_empty() {
+        return Some(&TRANSLATION_LANGUAGES[0]);
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let canonical = match lower.as_str() {
+        "auto" => "auto",
+        "zh" | "zh-cn" | "zh-hans" | "zh-chs" => "zh-CN",
+        "zh-tw" | "zh-hant" | "zh-cht" | "cht" => "zh-TW",
+        "jp" => "ja",
+        "kr" | "kor" => "ko",
+        "fra" => "fr",
+        "spa" => "es",
+        "ara" => "ar",
+        "vie" => "vi",
+        "may" => "ms",
+        "ukr" => "uk",
+        "swe" => "sv",
+        "dan" => "da",
+        "fin" => "fi",
+        "nb" | "nor" => "no",
+        "heb" | "iw" => "he",
+        "rom" => "ro",
+        "bul" => "bg",
+        "tl" => "fil",
+        _ => trimmed,
+    };
+    TRANSLATION_LANGUAGES
+        .iter()
+        .find(|opt| opt.code.eq_ignore_ascii_case(canonical))
+}
+
+/// 规范化语言代码，未知值回退到 `"auto"`。
+pub fn normalize_language_code(code: &str) -> &'static str {
+    find_language(code).map_or("auto", |opt| opt.code)
+}
+
+/// 获取指定语言代码面向界面的展示文案。
+pub fn language_display_label(code: &str, for_target: bool) -> &'static str {
+    find_language(code)
+        .unwrap_or(&TRANSLATION_LANGUAGES[0])
+        .display_label(for_target)
+}
+
+/// 按中文名、英文名、标准代码及拼音关键词实时筛选语言列表（空查询返回全量）。
+pub fn filter_languages(query: &str, for_target: bool) -> Vec<&'static LanguageOption> {
+    let q = query.trim().to_lowercase();
+    if q.is_empty() {
+        return TRANSLATION_LANGUAGES.iter().collect();
+    }
+    TRANSLATION_LANGUAGES
+        .iter()
+        .filter(|opt| {
+            opt.display_label(for_target).to_lowercase().contains(&q)
+                || opt.name_zh.to_lowercase().contains(&q)
+                || opt.name_en.to_lowercase().contains(&q)
+                || opt.code.to_lowercase().contains(&q)
+                || opt.keywords.contains(&q)
+        })
+        .collect()
+}
 
 #[derive(Debug, Error)]
 pub enum TranslateError {
@@ -113,6 +438,19 @@ impl TranslationProviderKind {
             Self::Youdao => "youdao",
             Self::Volcano => "volcano",
             Self::Microsoft => "microsoft",
+        }
+    }
+
+    /// 返回面向 UI 展示的中文服务名称。
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::Ai => "AI 翻译",
+            Self::DeepL => "DeepL",
+            Self::Baidu => "百度翻译",
+            Self::Tencent => "腾讯翻译",
+            Self::Youdao => "有道翻译",
+            Self::Volcano => "火山翻译",
+            Self::Microsoft => "微软翻译",
         }
     }
 }
@@ -216,18 +554,29 @@ pub fn create_translator(config: &TranslationConfig) -> Box<dyn Translator> {
     }
 }
 
-/// 按独立翻译配置执行一次翻译。
+/// 按独立翻译配置执行一次翻译（源语言自动检测，目标语言使用配置中的 `target_lang`）。
 pub fn translate_with_config(
     config: &TranslationConfig,
     text: &str,
 ) -> Result<String, TranslateError> {
+    translate_text_with_langs(config, text, "auto", &config.target_lang)
+}
+
+/// 按独立翻译配置与显式指定的源/目标语言执行一次翻译（供快捷翻译弹窗与设置内快捷翻译共用）。
+pub fn translate_text_with_langs(
+    config: &TranslationConfig,
+    text: &str,
+    source_lang: &str,
+    target_lang: &str,
+) -> Result<String, TranslateError> {
     if text.trim().is_empty() {
         return Ok(String::new());
     }
-    let target = resolve_target_lang(&config.target_lang, text).to_string();
+    let source = normalize_language_code(source_lang).to_string();
+    let target = resolve_target_lang(target_lang, text).to_string();
     let req = TranslateRequest {
         text: text.to_string(),
-        source_lang: "auto".into(),
+        source_lang: source,
         target_lang: target,
     };
     create_translator(config).translate(&req)
@@ -235,8 +584,13 @@ pub fn translate_with_config(
 
 /// 发送短句验证当前翻译配置是否可用，并返回示例译文。
 pub fn test_translation(config: &TranslationConfig) -> Result<String, TranslateError> {
-    let sample = "你好世界";
-    let target = resolve_target_lang(&config.target_lang, sample).to_string();
+    let norm_target = normalize_language_code(&config.target_lang);
+    let sample = if matches!(norm_target, "zh-CN" | "zh-TW" | "yue") {
+        "Hello world"
+    } else {
+        "你好世界"
+    };
+    let target = resolve_target_lang(norm_target, sample).to_string();
     let req = TranslateRequest {
         text: sample.to_string(),
         source_lang: "auto".into(),
@@ -290,17 +644,22 @@ impl Translator for AiTranslator {
             return Ok(String::new());
         }
         let target = resolve_target_lang(&req.target_lang, &req.text);
-        let target_desc = match target {
-            "zh-CN" | "zh" => "简体中文",
-            "en" => "英文",
-            "ja" => "日文",
-            "ko" => "韩文",
-            other => other,
+        let target_desc = find_language(target)
+            .filter(|opt| !opt.is_auto())
+            .map_or(target, |opt| opt.name_zh);
+        let source_norm = normalize_language_code(&req.source_lang);
+        let prompt = if source_norm == "auto" {
+            format!(
+                "将以下内容准确翻译为{target_desc}，严格保持原有行数与换行结构，仅输出译文，不要解释：\n\n{}",
+                req.text
+            )
+        } else {
+            let src_desc = find_language(source_norm).map_or(source_norm, |opt| opt.name_zh);
+            format!(
+                "将以下{src_desc}内容准确翻译为{target_desc}，严格保持原有行数与换行结构，仅输出译文，不要解释：\n\n{}",
+                req.text
+            )
         };
-        let prompt = format!(
-            "将以下内容准确翻译为{target_desc}，严格保持原有行数与换行结构，仅输出译文，不要解释：\n\n{}",
-            req.text
-        );
         let endpoint = normalize_endpoint(self.config.protocol, self.config.endpoint.trim());
         let body = build_text_request_body(
             self.config.protocol,
@@ -308,16 +667,16 @@ impl Translator for AiTranslator {
             &prompt,
             None,
         );
-        let (status, resp) = winhttp_post_json(
+        let (status, resp) = http_post_json(
             self.config.protocol,
             &endpoint,
             self.config.api_key.trim(),
             body.as_bytes(),
         )
-        .map_err(|e| TranslateError::Failed(e.to_string()))?;
+        .map_err(TranslateError::Failed)?;
         if !(200..300).contains(&status) {
             let detail = extract_error_message(&resp).unwrap_or_else(|| format!("HTTP {status}"));
-            return Err(TranslateError::Failed(format!("AI 翻译请求失败：{detail}")));
+            return Err(TranslateError::Failed(detail));
         }
         parse_ai_response_content(self.config.protocol, &resp)
             .ok_or_else(|| TranslateError::Failed("未能从 AI 响应中解析出译文".into()))
@@ -370,11 +729,18 @@ impl Translator for DeepLTranslator {
         if req.text.trim().is_empty() {
             return Ok(String::new());
         }
-        let target = map_deepl_lang(resolve_target_lang(&req.target_lang, &req.text));
-        let body = format!(
-            r#"{{"text":["{}"],"target_lang":"{target}"}}"#,
-            escape_json(&req.text)
-        );
+        let target = map_deepl_target_lang(resolve_target_lang(&req.target_lang, &req.text));
+        let source_opt = map_deepl_source_lang(&req.source_lang);
+        let body = match source_opt {
+            Some(src) => format!(
+                r#"{{"text":["{}"],"source_lang":"{src}","target_lang":"{target}"}}"#,
+                escape_json(&req.text)
+            ),
+            None => format!(
+                r#"{{"text":["{}"],"target_lang":"{target}"}}"#,
+                escape_json(&req.text)
+            ),
+        };
         let auth = format!("DeepL-Auth-Key {}", self.api_key.trim());
         let headers = [
             ("Content-Type", "application/json"),
@@ -382,24 +748,87 @@ impl Translator for DeepLTranslator {
             ("Authorization", auth.as_str()),
         ];
         let (status, resp) =
-            winhttp_post_with_headers(&self.resolve_endpoint(), &headers, body.as_bytes(), 15_000)
-                .map_err(|e| TranslateError::Failed(e.to_string()))?;
+            http_post_with_headers(&self.resolve_endpoint(), &headers, body.as_bytes(), 15_000)
+                .map_err(TranslateError::Failed)?;
         if !(200..300).contains(&status) {
             let detail = extract_error_message(&resp).unwrap_or_else(|| format!("HTTP {status}"));
-            return Err(TranslateError::Failed(format!("DeepL 翻译失败：{detail}")));
+            return Err(TranslateError::Failed(format!("DeepL：{detail}")));
         }
         parse_deepl_response(&resp)
             .ok_or_else(|| TranslateError::Failed("未能从 DeepL 响应中解析出译文".into()))
     }
 }
 
-fn map_deepl_lang(lang: &str) -> &'static str {
-    match lang.trim().to_ascii_lowercase().as_str() {
-        "zh-cn" | "zh" | "zh-hans" => "ZH-HANS",
+fn map_deepl_target_lang(lang: &str) -> &'static str {
+    match normalize_language_code(lang) {
+        "zh-CN" => "ZH-HANS",
+        "zh-TW" | "yue" => "ZH-HANT",
         "en" => "EN",
         "ja" => "JA",
         "ko" => "KO",
+        "fr" => "FR",
+        "de" => "DE",
+        "es" => "ES",
+        "ru" => "RU",
+        "pt" => "PT-PT",
+        "pt-BR" => "PT-BR",
+        "it" => "IT",
+        "ar" => "AR",
+        "th" => "TH",
+        "vi" => "VI",
+        "id" => "ID",
+        "nl" => "NL",
+        "pl" => "PL",
+        "tr" => "TR",
+        "uk" => "UK",
+        "cs" => "CS",
+        "sv" => "SV",
+        "da" => "DA",
+        "fi" => "FI",
+        "no" => "NB",
+        "el" => "EL",
+        "he" => "HE",
+        "ro" => "RO",
+        "hu" => "HU",
+        "bg" => "BG",
+        "sk" => "SK",
         _ => "ZH-HANS",
+    }
+}
+
+fn map_deepl_source_lang(lang: &str) -> Option<&'static str> {
+    match normalize_language_code(lang) {
+        "auto" => None,
+        "zh-CN" | "zh-TW" | "yue" => Some("ZH"),
+        "en" => Some("EN"),
+        "ja" => Some("JA"),
+        "ko" => Some("KO"),
+        "fr" => Some("FR"),
+        "de" => Some("DE"),
+        "es" => Some("ES"),
+        "ru" => Some("RU"),
+        "pt" | "pt-BR" => Some("PT"),
+        "it" => Some("IT"),
+        "ar" => Some("AR"),
+        "th" => Some("TH"),
+        "vi" => Some("VI"),
+        "id" => Some("ID"),
+        "nl" => Some("NL"),
+        "pl" => Some("PL"),
+        "tr" => Some("TR"),
+        "uk" => Some("UK"),
+        "cs" => Some("CS"),
+        "sv" => Some("SV"),
+        "da" => Some("DA"),
+        "fi" => Some("FI"),
+        "no" => Some("NB"),
+        "el" => Some("EL"),
+        "he" => Some("HE"),
+        "ro" => Some("RO"),
+        "hu" => Some("HU"),
+        "bg" => Some("BG"),
+        "sk" => Some("SK"),
+        _ => None,
     }
 }
 
@@ -443,6 +872,7 @@ impl Translator for BaiduTranslator {
         if req.text.trim().is_empty() {
             return Ok(String::new());
         }
+        let source = map_baidu_source_lang(&req.source_lang);
         let target = map_baidu_lang(resolve_target_lang(&req.target_lang, &req.text));
         let salt = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -453,8 +883,9 @@ impl Translator for BaiduTranslator {
         let secret = self.secret_key.trim();
         let sign = md5_hex(format!("{app_id}{}{salt}{secret}", req.text).as_bytes());
         let form = format!(
-            "q={}&from=auto&to={}&appid={}&salt={}&sign={}",
+            "q={}&from={}&to={}&appid={}&salt={}&sign={}",
             url_encode(&req.text),
+            url_encode(source),
             url_encode(target),
             url_encode(app_id),
             url_encode(&salt),
@@ -465,8 +896,8 @@ impl Translator for BaiduTranslator {
             ("Accept", "application/json"),
         ];
         let (status, resp) =
-            winhttp_post_with_headers(DEFAULT_BAIDU_ENDPOINT, &headers, form.as_bytes(), 15_000)
-                .map_err(|e| TranslateError::Failed(e.to_string()))?;
+            http_post_with_headers(DEFAULT_BAIDU_ENDPOINT, &headers, form.as_bytes(), 15_000)
+                .map_err(TranslateError::Failed)?;
         if !(200..300).contains(&status) {
             return Err(TranslateError::Failed(format!(
                 "百度翻译返回 HTTP {status}"
@@ -476,12 +907,50 @@ impl Translator for BaiduTranslator {
     }
 }
 
+fn map_baidu_source_lang(lang: &str) -> &'static str {
+    if normalize_language_code(lang) == "auto" {
+        "auto"
+    } else {
+        map_baidu_lang(lang)
+    }
+}
+
 fn map_baidu_lang(lang: &str) -> &'static str {
-    match lang.trim().to_ascii_lowercase().as_str() {
-        "zh-cn" | "zh" | "zh-hans" => "zh",
+    match normalize_language_code(lang) {
+        "zh-CN" => "zh",
+        "zh-TW" => "cht",
+        "yue" => "yue",
         "en" => "en",
         "ja" => "jp",
         "ko" => "kor",
+        "fr" => "fra",
+        "de" => "de",
+        "es" => "spa",
+        "ru" => "ru",
+        "pt" | "pt-BR" => "pt",
+        "it" => "it",
+        "ar" => "ara",
+        "th" => "th",
+        "vi" => "vie",
+        "id" => "id",
+        "ms" => "may",
+        "nl" => "nl",
+        "pl" => "pl",
+        "tr" => "tr",
+        "hi" => "hi",
+        "uk" => "ukr",
+        "cs" => "cs",
+        "sv" => "swe",
+        "da" => "dan",
+        "fi" => "fin",
+        "no" => "nor",
+        "el" => "el",
+        "he" => "heb",
+        "ro" => "rom",
+        "hu" => "hu",
+        "bg" => "bul",
+        "sk" => "sk",
+        "fil" => "fil",
         _ => "zh",
     }
 }
@@ -547,10 +1016,12 @@ impl Translator for TencentTranslator {
         if req.text.trim().is_empty() {
             return Ok(String::new());
         }
+        let source = map_tencent_source_lang(&req.source_lang);
         let target = map_tencent_lang(resolve_target_lang(&req.target_lang, &req.text));
         let body = format!(
-            r#"{{"SourceText":"{}","Source":"auto","Target":"{}","ProjectId":0}}"#,
+            r#"{{"SourceText":"{}","Source":"{}","Target":"{}","ProjectId":0}}"#,
             escape_json(&req.text),
+            escape_json(source),
             escape_json(target)
         );
         let timestamp = unix_timestamp();
@@ -594,13 +1065,13 @@ impl Translator for TencentTranslator {
             ("X-TC-Nonce", nonce_header.as_str()),
             ("Authorization", authorization.as_str()),
         ];
-        let (status, resp) = winhttp_post_with_headers(
+        let (status, resp) = http_post_with_headers(
             "https://tmt.tencentcloudapi.com",
             &headers,
             body.as_bytes(),
             15_000,
         )
-        .map_err(|e| TranslateError::Failed(e.to_string()))?;
+        .map_err(TranslateError::Failed)?;
         if !(200..300).contains(&status) {
             return Err(TranslateError::Failed(format!(
                 "腾讯翻译返回 HTTP {status}"
@@ -610,12 +1081,49 @@ impl Translator for TencentTranslator {
     }
 }
 
+fn map_tencent_source_lang(lang: &str) -> &'static str {
+    if normalize_language_code(lang) == "auto" {
+        "auto"
+    } else {
+        map_tencent_lang(lang)
+    }
+}
+
 fn map_tencent_lang(lang: &str) -> &'static str {
-    match lang.trim().to_ascii_lowercase().as_str() {
-        "zh-cn" | "zh" | "zh-hans" => "zh",
+    match normalize_language_code(lang) {
+        "zh-CN" => "zh",
+        "zh-TW" | "yue" => "zh-TW",
         "en" => "en",
-        "ja" => "jp",
-        "ko" => "kr",
+        "ja" => "ja",
+        "ko" => "ko",
+        "fr" => "fr",
+        "de" => "de",
+        "es" => "es",
+        "ru" => "ru",
+        "pt" | "pt-BR" => "pt",
+        "it" => "it",
+        "ar" => "ar",
+        "th" => "th",
+        "vi" => "vi",
+        "id" => "id",
+        "ms" => "ms",
+        "nl" => "nl",
+        "pl" => "pl",
+        "tr" => "tr",
+        "hi" => "hi",
+        "uk" => "uk",
+        "cs" => "cs",
+        "sv" => "sv",
+        "da" => "da",
+        "fi" => "fi",
+        "no" => "no",
+        "el" => "el",
+        "he" => "he",
+        "ro" => "ro",
+        "hu" => "hu",
+        "bg" => "bg",
+        "sk" => "sk",
+        "fil" => "fil",
         _ => "zh",
     }
 }
@@ -673,6 +1181,7 @@ impl Translator for YoudaoTranslator {
         if req.text.trim().is_empty() {
             return Ok(String::new());
         }
+        let source = map_youdao_source_lang(&req.source_lang);
         let target = map_youdao_lang(resolve_target_lang(&req.target_lang, &req.text));
         let app_id = self.app_id.trim();
         let salt = unix_timestamp().to_string();
@@ -684,8 +1193,9 @@ impl Translator for YoudaoTranslator {
         );
         let sign = sha256_hex(sign_input.as_bytes());
         let form = format!(
-            "q={}&from=auto&to={}&appKey={}&salt={}&signType=v3&curtime={}&sign={}",
+            "q={}&from={}&to={}&appKey={}&salt={}&signType=v3&curtime={}&sign={}",
             url_encode(&req.text),
+            url_encode(source),
             url_encode(target),
             url_encode(app_id),
             url_encode(&salt),
@@ -696,13 +1206,13 @@ impl Translator for YoudaoTranslator {
             ("Content-Type", "application/x-www-form-urlencoded"),
             ("Accept", "application/json"),
         ];
-        let (status, resp) = winhttp_post_with_headers(
+        let (status, resp) = http_post_with_headers(
             "https://openapi.youdao.com/api",
             &headers,
             form.as_bytes(),
             15_000,
         )
-        .map_err(|e| TranslateError::Failed(e.to_string()))?;
+        .map_err(TranslateError::Failed)?;
         if !(200..300).contains(&status) {
             return Err(TranslateError::Failed(format!(
                 "有道翻译返回 HTTP {status}"
@@ -712,12 +1222,50 @@ impl Translator for YoudaoTranslator {
     }
 }
 
+fn map_youdao_source_lang(lang: &str) -> &'static str {
+    if normalize_language_code(lang) == "auto" {
+        "auto"
+    } else {
+        map_youdao_lang(lang)
+    }
+}
+
 fn map_youdao_lang(lang: &str) -> &'static str {
-    match lang.trim().to_ascii_lowercase().as_str() {
-        "zh-cn" | "zh" | "zh-hans" => "zh-CHS",
+    match normalize_language_code(lang) {
+        "zh-CN" => "zh-CHS",
+        "zh-TW" => "zh-CHT",
+        "yue" => "yue",
         "en" => "en",
         "ja" => "ja",
         "ko" => "ko",
+        "fr" => "fr",
+        "de" => "de",
+        "es" => "es",
+        "ru" => "ru",
+        "pt" | "pt-BR" => "pt",
+        "it" => "it",
+        "ar" => "ar",
+        "th" => "th",
+        "vi" => "vi",
+        "id" => "id",
+        "ms" => "ms",
+        "nl" => "nl",
+        "pl" => "pl",
+        "tr" => "tr",
+        "hi" => "hi",
+        "uk" => "uk",
+        "cs" => "cs",
+        "sv" => "sv",
+        "da" => "da",
+        "fi" => "fi",
+        "no" => "no",
+        "el" => "el",
+        "he" => "he",
+        "ro" => "ro",
+        "hu" => "hu",
+        "bg" => "bg",
+        "sk" => "sk",
+        "fil" => "tl",
         _ => "zh-CHS",
     }
 }
@@ -781,9 +1329,11 @@ impl Translator for VolcanoTranslator {
         if req.text.trim().is_empty() {
             return Ok(String::new());
         }
+        let source = map_volcano_source_lang(&req.source_lang);
         let target = map_volcano_lang(resolve_target_lang(&req.target_lang, &req.text));
         let body = format!(
-            r#"{{"SourceLanguage":"auto","TargetLanguage":"{}","TextList":["{}"]}}"#,
+            r#"{{"SourceLanguage":"{}","TargetLanguage":"{}","TextList":["{}"]}}"#,
+            escape_json(source),
             escape_json(target),
             escape_json(&req.text)
         );
@@ -819,13 +1369,13 @@ impl Translator for VolcanoTranslator {
             ("X-Content-Sha256", payload_hash.as_str()),
             ("Authorization", authorization.as_str()),
         ];
-        let (status, resp) = winhttp_post_with_headers(
+        let (status, resp) = http_post_with_headers(
             "https://translate.volcengineapi.com",
             &headers,
             body.as_bytes(),
             15_000,
         )
-        .map_err(|e| TranslateError::Failed(e.to_string()))?;
+        .map_err(TranslateError::Failed)?;
         if !(200..300).contains(&status) {
             return Err(TranslateError::Failed(format!(
                 "火山翻译返回 HTTP {status}"
@@ -835,12 +1385,49 @@ impl Translator for VolcanoTranslator {
     }
 }
 
+fn map_volcano_source_lang(lang: &str) -> &'static str {
+    if normalize_language_code(lang) == "auto" {
+        "auto"
+    } else {
+        map_volcano_lang(lang)
+    }
+}
+
 fn map_volcano_lang(lang: &str) -> &'static str {
-    match lang.trim().to_ascii_lowercase().as_str() {
-        "zh-cn" | "zh" | "zh-hans" => "zh",
+    match normalize_language_code(lang) {
+        "zh-CN" => "zh",
+        "zh-TW" | "yue" => "zh-Hant",
         "en" => "en",
         "ja" => "ja",
         "ko" => "ko",
+        "fr" => "fr",
+        "de" => "de",
+        "es" => "es",
+        "ru" => "ru",
+        "pt" | "pt-BR" => "pt",
+        "it" => "it",
+        "ar" => "ar",
+        "th" => "th",
+        "vi" => "vi",
+        "id" => "id",
+        "ms" => "ms",
+        "nl" => "nl",
+        "pl" => "pl",
+        "tr" => "tr",
+        "hi" => "hi",
+        "uk" => "uk",
+        "cs" => "cs",
+        "sv" => "sv",
+        "da" => "da",
+        "fi" => "fi",
+        "no" => "nb",
+        "el" => "el",
+        "he" => "he",
+        "ro" => "ro",
+        "hu" => "hu",
+        "bg" => "bg",
+        "sk" => "sk",
+        "fil" => "tl",
         _ => "zh",
     }
 }
@@ -893,9 +1480,16 @@ impl Translator for MicrosoftTranslator {
             return Ok(String::new());
         }
         let target = map_microsoft_lang(resolve_target_lang(&req.target_lang, &req.text));
-        let endpoint = format!(
-            "https://api.cognitive.microsofttranslator.com/translate?api-version=3.0&to={target}"
-        );
+        let endpoint = if normalize_language_code(&req.source_lang) == "auto" {
+            format!(
+                "https://api.cognitive.microsofttranslator.com/translate?api-version=3.0&to={target}"
+            )
+        } else {
+            let source = map_microsoft_lang(&req.source_lang);
+            format!(
+                "https://api.cognitive.microsofttranslator.com/translate?api-version=3.0&from={source}&to={target}"
+            )
+        };
         let body = format!(r#"[{{"Text":"{}"}}]"#, escape_json(&req.text));
         let mut headers = vec![
             ("Content-Type", "application/json"),
@@ -905,23 +1499,53 @@ impl Translator for MicrosoftTranslator {
         if !self.region.trim().is_empty() {
             headers.push(("Ocp-Apim-Subscription-Region", self.region.trim()));
         }
-        let (status, resp) =
-            winhttp_post_with_headers(&endpoint, &headers, body.as_bytes(), 15_000)
-                .map_err(|e| TranslateError::Failed(e.to_string()))?;
+        let (status, resp) = http_post_with_headers(&endpoint, &headers, body.as_bytes(), 15_000)
+            .map_err(TranslateError::Failed)?;
         if !(200..300).contains(&status) {
             let detail = extract_error_message(&resp).unwrap_or_else(|| format!("HTTP {status}"));
-            return Err(TranslateError::Failed(format!("微软翻译失败：{detail}")));
+            return Err(TranslateError::Failed(format!("微软翻译：{detail}")));
         }
         parse_microsoft_response(&resp)
     }
 }
 
 fn map_microsoft_lang(lang: &str) -> &'static str {
-    match lang.trim().to_ascii_lowercase().as_str() {
-        "zh-cn" | "zh" | "zh-hans" => "zh-Hans",
+    match normalize_language_code(lang) {
+        "zh-CN" => "zh-Hans",
+        "zh-TW" => "zh-Hant",
+        "yue" => "yue",
         "en" => "en",
         "ja" => "ja",
         "ko" => "ko",
+        "fr" => "fr",
+        "de" => "de",
+        "es" => "es",
+        "ru" => "ru",
+        "pt" => "pt-pt",
+        "pt-BR" => "pt",
+        "it" => "it",
+        "ar" => "ar",
+        "th" => "th",
+        "vi" => "vi",
+        "id" => "id",
+        "ms" => "ms",
+        "nl" => "nl",
+        "pl" => "pl",
+        "tr" => "tr",
+        "hi" => "hi",
+        "uk" => "uk",
+        "cs" => "cs",
+        "sv" => "sv",
+        "da" => "da",
+        "fi" => "fi",
+        "no" => "nb",
+        "el" => "el",
+        "he" => "he",
+        "ro" => "ro",
+        "hu" => "hu",
+        "bg" => "bg",
+        "sk" => "sk",
+        "fil" => "fil",
         _ => "zh-Hans",
     }
 }
@@ -1156,4 +1780,56 @@ pub fn ocr_and_translate(
         translated_text,
         lines,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn language_catalog_search_and_normalization_work() {
+        assert!(translation_languages().len() >= 30);
+        assert_eq!(normalize_language_code("zh"), "zh-CN");
+        assert_eq!(normalize_language_code("zh-hant"), "zh-TW");
+        assert_eq!(normalize_language_code("JP"), "ja");
+        assert_eq!(normalize_language_code("unknown-xx"), "auto");
+
+        let by_zh = filter_languages("法语", true);
+        assert!(by_zh.iter().any(|l| l.code == "fr"));
+
+        let by_en = filter_languages("japanese", false);
+        assert!(by_en.iter().any(|l| l.code == "ja"));
+
+        let by_pinyin = filter_languages("xibanya", true);
+        assert!(by_pinyin.iter().any(|l| l.code == "es"));
+
+        assert_eq!(language_display_label("auto", true), "自动（中英互译）");
+        assert_eq!(language_display_label("auto", false), "自动检测");
+    }
+
+    #[test]
+    fn provider_language_mappings_cover_extended_languages() {
+        assert_eq!(map_deepl_target_lang("zh-TW"), "ZH-HANT");
+        assert_eq!(map_deepl_target_lang("pt-BR"), "PT-BR");
+        assert_eq!(map_deepl_source_lang("auto"), None);
+        assert_eq!(map_deepl_source_lang("zh-CN"), Some("ZH"));
+
+        assert_eq!(map_baidu_lang("zh-TW"), "cht");
+        assert_eq!(map_baidu_lang("fr"), "fra");
+        assert_eq!(map_baidu_lang("es"), "spa");
+        assert_eq!(map_baidu_source_lang("auto"), "auto");
+
+        assert_eq!(map_tencent_lang("ja"), "ja");
+        assert_eq!(map_tencent_lang("ko"), "ko");
+        assert_eq!(map_tencent_lang("zh-TW"), "zh-TW");
+
+        assert_eq!(map_youdao_lang("zh-CN"), "zh-CHS");
+        assert_eq!(map_youdao_lang("zh-TW"), "zh-CHT");
+        assert_eq!(map_youdao_lang("fil"), "tl");
+
+        assert_eq!(map_volcano_lang("no"), "nb");
+        assert_eq!(map_microsoft_lang("zh-TW"), "zh-Hant");
+        assert_eq!(map_microsoft_lang("pt"), "pt-pt");
+        assert_eq!(map_microsoft_lang("pt-BR"), "pt");
+    }
 }

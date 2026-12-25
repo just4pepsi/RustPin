@@ -208,6 +208,14 @@ impl AppConfig {
             "hotkey_open_history = \"{}\"\n",
             escape_toml(&self.hotkey_open_history)
         ));
+        out.push_str(&format!(
+            "hotkey_clipboard_popup = \"{}\"\n",
+            escape_toml(&self.hotkey_clipboard_popup)
+        ));
+        out.push_str(&format!(
+            "hotkey_quick_translate = \"{}\"\n",
+            escape_toml(&self.hotkey_quick_translate)
+        ));
         if !self.recent_colors.is_empty() {
             out.push_str(&format!(
                 "recent_colors = \"{}\"\n",
@@ -577,8 +585,8 @@ impl AppConfig {
                 }
                 "translation_target_lang" => {
                     let s = unescape_toml(val);
-                    if matches!(s.as_str(), "auto" | "zh-CN" | "en" | "ja" | "ko") {
-                        cfg.translation_target_lang = s;
+                    if let Some(lang) = rustpin_ocr::find_language(&s) {
+                        cfg.translation_target_lang = lang.code.into();
                     }
                 }
                 "translation_endpoint" => cfg.translation_endpoint = unescape_toml(val),
@@ -634,6 +642,8 @@ impl AppConfig {
                 "hotkey_toggle_pins" => cfg.hotkey_toggle_pins = unescape_toml(val),
                 "hotkey_restore_pin" => cfg.hotkey_restore_pin = unescape_toml(val),
                 "hotkey_open_history" => cfg.hotkey_open_history = unescape_toml(val),
+                "hotkey_clipboard_popup" => cfg.hotkey_clipboard_popup = unescape_toml(val),
+                "hotkey_quick_translate" => cfg.hotkey_quick_translate = unescape_toml(val),
                 "recent_colors" => {
                     let s = unescape_toml(val);
                     cfg.recent_colors = s
@@ -885,8 +895,8 @@ fn apply_translation_table_value(cfg: &mut AppConfig, table: &str, key: &str, va
             }
         }
         ("translation", "target_lang") => {
-            if matches!(value.as_str(), "auto" | "zh-CN" | "en" | "ja" | "ko") {
-                cfg.translation_target_lang = value;
+            if let Some(lang) = rustpin_ocr::find_language(&value) {
+                cfg.translation_target_lang = lang.code.into();
             }
         }
         ("translation.ai", "endpoint") => cfg.translation_ai_endpoint = value,

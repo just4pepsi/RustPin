@@ -7,7 +7,10 @@ use std::process::Command;
 use std::sync::atomic::Ordering;
 
 use rustpin_core::{PhysicalPoint, PhysicalRect};
-use rustpin_ocr::model_file_names;
+use rustpin_ocr::{
+    filter_languages, language_display_label, model_file_names, normalize_language_code,
+    TranslationProviderKind,
+};
 use rustpin_platform::format_hotkey_display;
 use slint::{Color, ComponentHandle, ModelRc, VecModel};
 
@@ -15,7 +18,7 @@ use crate::config::AppConfig;
 use crate::theme;
 use crate::updater::{cached_available_update, CURRENT_VERSION};
 
-use super::{SettingsWindow, ShortcutRowData, PP_OCR_DOWNLOADING};
+use super::{SelectOption, SettingsWindow, ShortcutRowData, PP_OCR_DOWNLOADING};
 
 pub(super) fn config_prefers_dark(cfg: &AppConfig) -> bool {
     match cfg.theme_mode.as_str() {
@@ -97,17 +100,22 @@ fn translation_provider_to_index(key: &str) -> i32 {
     }
 }
 
-fn translation_target_lang_to_index(key: &str) -> i32 {
-    match key {
-        "zh-CN" | "zh" => 1,
-        "en" => 2,
-        "ja" => 3,
-        "ko" => 4,
-        _ => 0,
-    }
+/// 按检索词构建可搜索语言下拉框的数据模型（仅展示中文语种名称，仍支持按中英文/拼音/代码搜索）。
+pub(super) fn build_lang_options_model(query: &str, for_target: bool) -> ModelRc<SelectOption> {
+    let items: Vec<SelectOption> = filter_languages(query, for_target)
+        .into_iter()
+        .map(|opt| SelectOption {
+            code: opt.code.into(),
+            label: opt.display_label(for_target).into(),
+            sub_label: "".into(),
+        })
+        .collect();
+    ModelRc::new(VecModel::from(items))
 }
 
 pub(super) fn sync_translation_provider_to_ui(win: &SettingsWindow, cfg: &AppConfig) {
+    let provider_kind = TranslationProviderKind::from_key(&cfg.translation_provider);
+    win.set_trans_provider_label(provider_kind.display_name().into());
     let (endpoint, model, api_key, app_id, region) = match cfg.translation_provider.as_str() {
         "deepl" => (
             cfg.translation_deepl_endpoint.as_str(),
@@ -231,10 +239,19 @@ pub(super) fn apply_config_to_ui(win: &SettingsWindow, cfg: &AppConfig) {
     win.set_ai_api_key(cfg.ai_ocr_api_key.clone().into());
 
     // 翻译
+    let target_code = normalize_language_code(&cfg.translation_target_lang);
     win.set_trans_provider_index(translation_provider_to_index(&cfg.translation_provider));
-    win.set_trans_target_lang_index(translation_target_lang_to_index(
-        &cfg.translation_target_lang,
-    ));
+    win.set_trans_target_lang_code(target_code.into());
+    win.set_trans_target_lang_label(language_display_label(target_code, true).into());
+    win.set_trans_target_lang_options(build_lang_options_model("", true));
+    win.set_qt_source_lang_options(build_lang_options_model("", false));
+    win.set_qt_target_lang_options(build_lang_options_model("", true));
+    if win.get_qt_source_lang_code().is_empty() {
+        win.set_qt_source_lang_code("auto".into());
+        win.set_qt_source_lang_label(language_display_label("auto", false).into());
+    }
+    win.set_qt_target_lang_code(target_code.into());
+    win.set_qt_target_lang_label(language_display_label(target_code, true).into());
     sync_translation_provider_to_ui(win, cfg);
 
     // 快捷键（全局 + 系统）
@@ -275,7 +292,7 @@ fn build_shortcut_model(rows: &[(&str, &str, &str, &str)]) -> ModelRc<ShortcutRo
 /// 将全局与系统快捷键同步至设置中心双 Tab 列表（仅对非显而易见的功能提供悬浮提示说明）。
 pub(super) fn sync_shortcuts_to_ui(win: &SettingsWindow, cfg: &AppConfig) {
     let sc = &cfg.sys_shortcuts;
-    let global_rows: [(&str, &str, &str, &str); 11] = [
+    let global_rows: [(&str, &str, &str, &str); 13] = [
         ("global_capture", "开始截图", "", &cfg.hotkey_capture),
         (
             "global_quick_copy",
@@ -326,6 +343,18 @@ pub(super) fn sync_shortcuts_to_ui(win: &SettingsWindow, cfg: &AppConfig) {
             "打开历史记录",
             "",
             &cfg.hotkey_open_history,
+        ),
+        (
+            "global_clipboard_popup",
+            "剪贴板弹窗",
+            "呼出快捷剪贴板弹窗，支持搜索与一键粘贴",
+            &cfg.hotkey_clipboard_popup,
+        ),
+        (
+            "global_quick_translate",
+            "快捷翻译",
+            "呼出快捷翻译弹窗，自动读取剪贴板文本即时翻译",
+            &cfg.hotkey_quick_translate,
         ),
     ];
     let sys_common_rows: [(&str, &str, &str, &str); 6] = [
@@ -634,6 +663,60 @@ pub(super) fn compute_settings_window_pos(
     let x = primary.rect.x + ((area_w - win_w) / 2).max(0);
     let y = primary.rect.y + ((area_h - win_h) / 2).max(0);
     Some(PhysicalPoint::new(x, y))
+}
+
+/// 计算瞬态快捷弹窗在当前鼠标所在屏幕上的最佳物理左上角坐标（贴近鼠标并安全限制在工作区内）。
+pub(super) fn compute_popup_pos_near_cursor(
+    logical_w: f32,
+    logical_h: f32,
+) -> Option<PhysicalPoint> {
+    let areas = query_work_areas();
+    if areas.is_empty() {
+        return None;
+    }
+    let cursor = query_cursor_pos();
+    let area = cursor
+        .and_then(|pt| {
+            areas.iter().find(|a| {
+                pt.x >= a.rect.x
+                    && pt.x < a.rect.right()
+                    && pt.y >= a.rect.y
+                    && pt.y < a.rect.bottom()
+            })
+        })
+        .or_else(|| areas.iter().find(|a| a.is_primary))
+        .unwrap_or(&areas[0]);
+
+    let pw = (logical_w * area.scale).round() as i32;
+    let ph = (logical_h * area.scale).round() as i32;
+    let margin = (14.0 * area.scale).round() as i32;
+
+    let (raw_x, raw_y) = match cursor {
+        Some(pt) => (pt.x - pw / 2, pt.y - (36.0 * area.scale).round() as i32),
+        None => (
+            area.rect.x + ((area.rect.width as i32 - pw) / 2).max(0),
+            area.rect.y + ((area.rect.height as i32 - ph) / 2).max(0),
+        ),
+    };
+    let min_x = area.rect.x + margin;
+    let max_x = (area.rect.right() - pw - margin).max(min_x);
+    let min_y = area.rect.y + margin;
+    let max_y = (area.rect.bottom() - ph - margin).max(min_y);
+    Some(PhysicalPoint::new(
+        raw_x.clamp(min_x, max_x),
+        raw_y.clamp(min_y, max_y),
+    ))
+}
+
+fn query_cursor_pos() -> Option<PhysicalPoint> {
+    #[cfg(target_os = "windows")]
+    {
+        let mut pt = windows::Win32::Foundation::POINT::default();
+        if unsafe { windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut pt) }.is_ok() {
+            return Some(PhysicalPoint::new(pt.x, pt.y));
+        }
+    }
+    None
 }
 
 /// 将设置窗口移动到恢复位置或主屏工作区居中位置，返回 `(实际设置的坐标, 是否为默认居中回退)`。

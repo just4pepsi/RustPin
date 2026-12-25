@@ -17,6 +17,8 @@ pub const HOTKEY_DEMO_CANVAS_ID: i32 = 8;
 pub const HOTKEY_IMAGE_EDITOR_ID: i32 = 9;
 pub const HOTKEY_RESTORE_PIN_ID: i32 = 10;
 pub const HOTKEY_OPEN_HISTORY_ID: i32 = 11;
+pub const HOTKEY_CLIPBOARD_POPUP_ID: i32 = 12;
+pub const HOTKEY_QUICK_TRANSLATE_ID: i32 = 13;
 
 /// 录屏会话期临时全局热键 ID 常量表（仅在区域录屏开启期间动态注册，关闭即释放）。
 pub const HOTKEY_REC_TOGGLE_ID: i32 = 0x5201;
@@ -30,6 +32,8 @@ pub const DEFAULT_CAPTURE_HOTKEY: &str = "F1";
 pub const DEFAULT_QUICK_COPY_HOTKEY: &str = "F4";
 pub const DEFAULT_PIN_HOTKEY: &str = "F3";
 pub const DEFAULT_TOGGLE_PINS_HOTKEY: &str = "Shift+F3";
+pub const DEFAULT_CLIPBOARD_POPUP_HOTKEY: &str = "Alt+V";
+pub const DEFAULT_QUICK_TRANSLATE_HOTKEY: &str = "Alt+C";
 
 /// 平台无关的修饰键位掩码。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]

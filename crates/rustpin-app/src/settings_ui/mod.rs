@@ -24,6 +24,8 @@ pub struct ActiveHotkeys {
     pub toggle_pins: Option<String>,
     pub restore_pin: Option<String>,
     pub open_history: Option<String>,
+    pub clipboard_popup: Option<String>,
+    pub quick_translate: Option<String>,
 }
 
 /// 在进程主线程初始化 Slint 上下文与后端（必须在主事件循环与 `slint::Timer` 启动前调用）。
@@ -177,6 +179,26 @@ pub fn translate_active_count() -> usize {
     slint_bridge::translate_active_count()
 }
 
+/// 切换 `Alt+V` 剪贴板快捷弹窗。
+pub fn toggle_clipboard_popup() {
+    slint_bridge::toggle_clipboard_popup();
+}
+
+/// 若剪贴板快捷弹窗正处于打开状态，实时刷新其列表。
+pub fn refresh_clipboard_popup_if_open() {
+    slint_bridge::refresh_clipboard_popup_if_open();
+}
+
+/// 打开或前置 `Alt+C` 快捷翻译弹窗（可传入预填文本，否则自动读取剪贴板文本）。
+pub fn open_quick_translate(config: rustpin_ocr::TranslationConfig, prefill_text: Option<String>) {
+    slint_bridge::open_quick_translate(config, prefill_text);
+}
+
+/// 同步最新翻译配置到已创建的快捷翻译弹窗。
+pub fn sync_quick_translate_config(config: &rustpin_ocr::TranslationConfig) {
+    slint_bridge::sync_quick_translate_config(config);
+}
+
 pub fn show_record_result(result: crate::record_result::RecordResult) {
     slint_bridge::show_record_result(result);
 }
@@ -294,6 +316,15 @@ pub fn open_settings_window(
     slint_bridge::open_window(current, active_hotkeys, 0, on_saved)
 }
 
+/// 打开 Slint 设置中心并直接定位至“翻译”页。
+pub fn open_settings_translate(
+    current: &AppConfig,
+    active_hotkeys: ActiveHotkeys,
+    on_saved: impl Fn(AppConfig) -> (ActiveHotkeys, Option<String>) + 'static,
+) -> Result<(), PlatformError> {
+    slint_bridge::open_window(current, active_hotkeys, 3, on_saved)
+}
+
 /// 打开 Slint 设置中心并直接定位至“历史记录”页。
 pub fn open_settings_history(
     current: &AppConfig,
@@ -301,6 +332,21 @@ pub fn open_settings_history(
     on_saved: impl Fn(AppConfig) -> (ActiveHotkeys, Option<String>) + 'static,
 ) -> Result<(), PlatformError> {
     slint_bridge::open_window(current, active_hotkeys, 5, on_saved)
+}
+
+/// 打开 Slint 设置中心并直接定位至“历史记录 → 剪切板”页。
+pub fn open_settings_clipboard_history(
+    current: &AppConfig,
+    active_hotkeys: ActiveHotkeys,
+    on_saved: impl Fn(AppConfig) -> (ActiveHotkeys, Option<String>) + 'static,
+) -> Result<(), PlatformError> {
+    slint_bridge::open_window_with_history_category(
+        current,
+        active_hotkeys,
+        5,
+        Some(crate::history::HistoryCategory::Clipboard),
+        on_saved,
+    )
 }
 
 /// 打开 Slint 设置中心并直接定位至“关于”页。
