@@ -116,7 +116,8 @@ use self::overlays::{
 };
 use self::shape_handles::{
     collect_active_shape_bounds, collect_arrow_handle_bounds, collect_eraser_cursor_bounds,
-    collect_mosaic_rect_bounds, collect_polyline_handle_bounds, draw_active_shape_handles,
+    collect_mosaic_rect_bounds, collect_polyline_handle_bounds, collect_step_handle_bounds,
+    collect_text_box_bounds, draw_active_shape_handles,
 };
 use self::style_bar::{collect_style_bar_bounds, draw_style_bar};
 use self::toolbar::{collect_toolbar_bounds, draw_toolbar};
@@ -219,6 +220,14 @@ enum LayerKey {
         controls: Vec<Option<PhysicalPoint>>,
         is_draft: bool,
         hovering_curve: Option<usize>,
+    },
+    TextBoxHandles {
+        rect: PhysicalRect,
+        editing: bool,
+    },
+    StepHandle {
+        center: PhysicalPoint,
+        size: u32,
     },
     EraserBrushCursor {
         center: PhysicalPoint,
@@ -648,6 +657,30 @@ pub fn render_monitor_incremental(
                 mon_local,
                 &mut curr_rects[LAYER_SHAPE_HANDLES],
             );
+        } else if let Some(trect) = session.canvas.active_text_box() {
+            if trect.intersect(&mb).is_some() {
+                curr_keys[LAYER_SHAPE_HANDLES] = LayerKey::TextBoxHandles {
+                    rect: trect,
+                    editing: session.canvas.editing_text.is_some(),
+                };
+                collect_text_box_bounds(
+                    trect,
+                    mb,
+                    scale,
+                    mon_local,
+                    &mut curr_rects[LAYER_SHAPE_HANDLES],
+                );
+            }
+        } else if let Some((center, size)) = session.canvas.active_step() {
+            curr_keys[LAYER_SHAPE_HANDLES] = LayerKey::StepHandle { center, size };
+            collect_step_handle_bounds(
+                center,
+                size,
+                mb,
+                scale,
+                mon_local,
+                &mut curr_rects[LAYER_SHAPE_HANDLES],
+            );
         } else if let Some((center, diameter)) = session.eraser_brush_cursor() {
             curr_keys[LAYER_SHAPE_HANDLES] = LayerKey::EraserBrushCursor { center, diameter };
             collect_eraser_cursor_bounds(
@@ -767,6 +800,7 @@ pub fn render_monitor_incremental(
                         active_shape_max_r,
                     };
                     collect_style_bar_bounds(
+                        session,
                         &layout,
                         pop.as_ref(),
                         mb,

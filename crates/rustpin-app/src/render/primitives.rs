@@ -125,6 +125,80 @@ fn fill_triangle_aa(
     }
 }
 
+/// 计算点 `(px, py)` 到简单闭合多边形的精确有符号距离（内部为负、外部为正）。
+fn sd_polygon(px: f32, py: f32, verts: &[(f32, f32)]) -> f32 {
+    let n = verts.len();
+    let mut min_d2 = f32::INFINITY;
+    let mut inside = false;
+    let mut j = n - 1;
+    for i in 0..n {
+        let (ax, ay) = verts[j];
+        let (bx, by) = verts[i];
+        let ex = bx - ax;
+        let ey = by - ay;
+        let vx = px - ax;
+        let vy = py - ay;
+        let t = ((vx * ex + vy * ey) / (ex * ex + ey * ey).max(1e-8)).clamp(0.0, 1.0);
+        let dx = vx - ex * t;
+        let dy = vy - ey * t;
+        min_d2 = min_d2.min(dx * dx + dy * dy);
+        if (ay > py) != (by > py) && px < ax + (py - ay) * (bx - ax) / (by - ay) {
+            inside = !inside;
+        }
+        j = i;
+    }
+    let dist = min_d2.sqrt();
+    if inside {
+        -dist
+    } else {
+        dist
+    }
+}
+
+/// 基于精确多边形 SDF 抗锯齿填充或描边闭合多边形，保证渐变箭身与箭头一体平滑无接缝。
+fn draw_polygon_sdf(
+    surface: &mut Surface<'_>,
+    verts: &[(f32, f32)],
+    stroke_width: Option<f32>,
+    color: Rgba,
+) {
+    if verts.len() < 3 {
+        return;
+    }
+    let half_stroke = stroke_width.map(|sw| sw * 0.5).unwrap_or(0.0);
+    let pad = half_stroke + 1.5;
+    let mut min_x = f32::INFINITY;
+    let mut min_y = f32::INFINITY;
+    let mut max_x = f32::NEG_INFINITY;
+    let mut max_y = f32::NEG_INFINITY;
+    for &(vx, vy) in verts {
+        min_x = min_x.min(vx);
+        min_y = min_y.min(vy);
+        max_x = max_x.max(vx);
+        max_y = max_y.max(vy);
+    }
+    let x0 = (min_x - pad).floor().max(0.0) as i32;
+    let y0 = (min_y - pad).floor().max(0.0) as i32;
+    let x1 = (max_x + pad).ceil().min(surface.width() as f32) as i32;
+    let y1 = (max_y + pad).ceil().min(surface.height() as f32) as i32;
+
+    for py in y0..y1 {
+        let fy = py as f32 + 0.5;
+        for px in x0..x1 {
+            let fx = px as f32 + 0.5;
+            let d = sd_polygon(fx, fy, verts);
+            let cov = if stroke_width.is_some() {
+                (half_stroke + 0.5 - d.abs()).clamp(0.0, 1.0)
+            } else {
+                (0.5 - d).clamp(0.0, 1.0)
+            };
+            if cov > 0.0 {
+                surface.blend_pixel(px, py, color, cov);
+            }
+        }
+    }
+}
+
 pub(super) fn draw_arrow_style_preview(
     surface: &mut Surface<'_>,
     x0: f32,
@@ -134,21 +208,44 @@ pub(super) fn draw_arrow_style_preview(
     w: f32,
     c: Rgba,
 ) {
-    let head = 5.4 * (w / 1.6);
-    let wing = 3.4 * (w / 1.6);
+    let s = w / 1.6;
+    let head = 5.4 * s;
+    let wing = 3.4 * s;
     match style {
         ArrowStyle::Tapered => {
-            let mid = (x0 + x1) * 0.5;
-            surface.draw_line_aa(x0, y, mid, y, w * 0.55, c);
-            surface.draw_line_aa(mid, y, x1 - head * 0.65, y, w * 1.25, c);
-            fill_triangle_aa(
-                surface,
+            // 单一闭合多边形 SDF 绘制连续由细到粗的平滑渐变实心箭头，消除两段拼缝断层。
+            let t_head = 6.6 * s;
+            let t_wing = 4.3 * s;
+            let neck_x = (x1 - t_head * 0.80).max(x0 + 2.0);
+            let r_tail = (0.32 * s).max(0.28);
+            let r_neck = (1.65 * s).max(1.4);
+            let verts = [
+                (x0, y - r_tail),
+                (neck_x, y - r_neck),
+                (x1 - t_head, y - t_wing),
                 (x1, y),
-                (x1 - head, y - wing),
-                (x1 - head, y + wing),
-                0.35,
-                c,
-            );
+                (x1 - t_head, y + t_wing),
+                (neck_x, y + r_neck),
+                (x0, y + r_tail),
+            ];
+            draw_polygon_sdf(surface, &verts, None, c);
+        }
+        ArrowStyle::TaperedHollow => {
+            // 由细到粗空心渐变箭头：尾部尖锐起笔、沿线性斜率渐粗后展开空心三角翼。
+            let t_head = 7.0 * s;
+            let t_wing = 4.8 * s;
+            let neck_x = (x1 - t_head * 0.82).max(x0 + 2.0);
+            let r_neck = (2.1 * s).max(1.8);
+            let stroke = (w * 0.72).clamp(1.1, 2.2);
+            let verts = [
+                (x0, y),
+                (neck_x, y - r_neck),
+                (x1 - t_head, y - t_wing),
+                (x1, y),
+                (x1 - t_head, y + t_wing),
+                (neck_x, y + r_neck),
+            ];
+            draw_polygon_sdf(surface, &verts, Some(stroke), c);
         }
         ArrowStyle::OpenSingle => {
             surface.draw_line_aa(x0, y, x1, y, w, c);
@@ -254,5 +351,71 @@ pub(super) fn draw_toolbar_grip(surface: &mut Surface<'_>, cx: f32, cy: f32, sca
                 crate::theme::palette().grip,
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn column_coverage(bgra: &[u8], width: usize, height: usize, x: usize) -> f32 {
+        (0..height)
+            .map(|y| bgra[(y * width + x) * 4 + 3] as f32 / 255.0)
+            .sum()
+    }
+
+    #[test]
+    fn tapered_preview_icon_thickens_smoothly_along_shaft() {
+        let (w, h) = (120usize, 32usize);
+        let mut bgra = vec![0u8; w * h * 4];
+        let mut surface = Surface::new(w, h, &mut bgra);
+        draw_arrow_style_preview(
+            &mut surface,
+            10.0,
+            110.0,
+            16.0,
+            ArrowStyle::Tapered,
+            2.4,
+            Rgba::new(0x1F, 0x23, 0x29, 0xFF),
+        );
+        // 沿箭身等距采样 5 个截面，确认厚度呈连续严格递增趋势而非前半/后半两段阶跃。
+        let samples: Vec<f32> = [18, 36, 54, 72, 90]
+            .into_iter()
+            .map(|x| column_coverage(&bgra, w, h, x))
+            .collect();
+        for pair in samples.windows(2) {
+            assert!(
+                pair[1] > pair[0] + 0.15,
+                "expected smooth strictly increasing shaft thickness, got {samples:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn tapered_hollow_preview_icon_has_hollow_head_interior() {
+        let (w, h) = (140usize, 40usize);
+        let mut bgra = vec![0u8; w * h * 4];
+        let mut surface = Surface::new(w, h, &mut bgra);
+        draw_arrow_style_preview(
+            &mut surface,
+            12.0,
+            124.0,
+            20.0,
+            ArrowStyle::TaperedHollow,
+            3.2,
+            Rgba::new(0x1F, 0x23, 0x29, 0xFF),
+        );
+        // 箭头头部中心应保持完全空心（alpha = 0），而上下边缘存在清晰轮廓描边。
+        let center_x = 114usize;
+        let center_alpha = bgra[(20 * w + center_x) * 4 + 3];
+        assert_eq!(
+            center_alpha, 0,
+            "hollow arrowhead interior should be transparent"
+        );
+        let edge_cov = column_coverage(&bgra, w, h, center_x);
+        assert!(
+            edge_cov > 2.0,
+            "hollow arrowhead outline should be visible, got coverage {edge_cov}"
+        );
     }
 }

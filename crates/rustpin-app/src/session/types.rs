@@ -99,6 +99,14 @@ pub enum PolylineHit {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TextHit {
+    LeftHandle,
+    RightHandle,
+    Border,
+    Inside,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DragMode {
     Idle,
     Creating {
@@ -152,6 +160,21 @@ pub enum DragMode {
         seg_index: usize,
     },
     MovingPolyline {
+        grab: PhysicalPoint,
+    },
+    CreatingTextBox {
+        anchor: PhysicalPoint,
+    },
+    MovingText {
+        origin_pos: PhysicalPoint,
+        grab: PhysicalPoint,
+    },
+    ResizingText {
+        is_left: bool,
+        origin_rect: PhysicalRect,
+    },
+    MovingStep {
+        origin_center: PhysicalPoint,
         grab: PhysicalPoint,
     },
     MovingWatermark {
@@ -361,6 +384,43 @@ pub enum StyleWidget {
     ColorSwatch(usize),
 }
 
+impl StyleWidget {
+    /// 返回二级样式条图标按钮的悬浮提示文案（自动弹出滑块的控件返回 `None`，避免与滑块弹层重叠）。
+    pub const fn tooltip_label(self) -> Option<&'static str> {
+        match self {
+            Self::ShapeRect => Some("矩形"),
+            Self::ShapeEllipse => Some("椭圆"),
+            Self::ShapeFill => Some("填充"),
+            Self::LineStylePill => Some("线条样式"),
+            Self::ArrowStylePill => Some("箭头样式"),
+            Self::TextBold => Some("加粗"),
+            Self::TextItalic => Some("斜体"),
+            Self::TextOutline => Some("文字描边"),
+            Self::WatermarkAnglePill => Some("旋转角度"),
+            Self::StepInc => Some("增大序号"),
+            Self::StepDec => Some("减小序号"),
+            Self::StepFormatPill => Some("序号格式"),
+            Self::MosaicModeRect => Some("框选打码"),
+            Self::MosaicModeBrush => Some("画笔涂抹"),
+            Self::MosaicEffectPill => Some("打码效果"),
+            Self::EraserModeRect => Some("框选擦除"),
+            Self::EraserModeBrush => Some("画笔擦除"),
+            Self::ActiveSwatch => Some("自定义颜色"),
+            Self::ThicknessBtn
+            | Self::CornerRadiusBtn
+            | Self::FontSizeBtn
+            | Self::WatermarkTextPill
+            | Self::WatermarkOpacityBtn
+            | Self::WatermarkSpacingBtn
+            | Self::StepPreview
+            | Self::StepSizeBtn
+            | Self::InlineMosaicSlider
+            | Self::ClearAllBtn
+            | Self::ColorSwatch(_) => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct StyleItem {
     pub widget: StyleWidget,
@@ -392,7 +452,7 @@ pub enum PopupLayout {
     },
     ArrowStyles {
         rect: PhysicalRect,
-        items: [(ArrowStyle, PhysicalRect); 7],
+        items: [(ArrowStyle, PhysicalRect); 8],
     },
     StepFormats {
         rect: PhysicalRect,

@@ -39,6 +39,10 @@ impl CaptureSession {
                 | DragMode::MovingPolylineVertex { .. }
                 | DragMode::BendingPolylineSegment { .. }
                 | DragMode::MovingPolyline { .. }
+                | DragMode::CreatingTextBox { .. }
+                | DragMode::MovingText { .. }
+                | DragMode::ResizingText { .. }
+                | DragMode::MovingStep { .. }
                 | DragMode::MovingWatermark { .. }
                 | DragMode::AdjustingCornerRadius
                 | DragMode::AdjustingSelectionCornerRadius
@@ -647,9 +651,9 @@ impl CaptureSession {
                 let iw = (138.0 * scale).round() as i32;
                 let ih = (28.0 * scale).round() as i32;
                 let pw = iw + pad * 2;
-                let ph = ih * 7 + pad * 2;
+                let ph = ih * ArrowStyle::ALL.len() as i32 + pad * 2;
                 let (px, py) = place(anchor_x(StyleWidget::ArrowStylePill), pw, ph);
-                let mut items = [(ArrowStyle::OpenSingle, PhysicalRect::default()); 7];
+                let mut items = [(ArrowStyle::OpenSingle, PhysicalRect::default()); 8];
                 for (i, &st) in ArrowStyle::ALL.iter().enumerate() {
                     items[i] = (
                         st,

@@ -167,7 +167,7 @@ export component OverlayWindow inherits Window {
                 root.key-pressed-event("\n", false, false);
             }
             key-pressed(event) => {
-                if event.text == "\u{001b}" || event.text == "\u{0008}" {
+                if event.text == "\u{001b}" || event.text == "\u{0008}" || event.text == "\n" || event.text == "\u{000d}" {
                     root.key-pressed-event(
                         event.text,
                         event.modifiers.control || event.modifiers.meta,

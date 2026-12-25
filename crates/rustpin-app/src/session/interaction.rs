@@ -2,12 +2,12 @@
 
 use rustpin_core::{PhysicalPoint, PhysicalRect};
 
-use crate::canvas::{ShapeKind, StrokeMode, ToolKind};
+use crate::canvas::{ShapeKind, StrokeMode, ToolKind, TEXT_BOX_MIN_WIDTH, TEXT_BOX_PAD_Y};
 use crate::size_editor::SizeEditorHit;
 
 use super::types::{
     ArrowHit, DragMode, HitTarget, PolylineHit, ResizeHandle, ShapeHit, SliderTarget, StylePopover,
-    StyleWidget, ToolbarMenu, TopBadgeButton, HANDLE_HIT_RADIUS, MIN_SELECTION_PX,
+    StyleWidget, TextHit, ToolbarMenu, TopBadgeButton, HANDLE_HIT_RADIUS, MIN_SELECTION_PX,
 };
 use super::CaptureSession;
 
@@ -243,6 +243,40 @@ impl CaptureSession {
         None
     }
 
+    /// 命中检测当前编辑中的文本框左右宽度缩放控点、虚线边框带或框内文本区域（仅在文本模式下生效）。
+    pub fn hit_active_text(&self, pt: PhysicalPoint) -> Option<TextHit> {
+        if self.pin_image_bounds.is_some() && self.hit_test(pt) == HitTarget::Outside {
+            return None;
+        }
+        let rect = self.canvas.editing_text_box()?;
+        let mid_y = rect.y + (rect.height as i32) / 2;
+        if (pt.x - rect.x).abs() <= HANDLE_HIT_RADIUS && (pt.y - mid_y).abs() <= HANDLE_HIT_RADIUS {
+            return Some(TextHit::LeftHandle);
+        }
+        if (pt.x - rect.right()).abs() <= HANDLE_HIT_RADIUS
+            && (pt.y - mid_y).abs() <= HANDLE_HIT_RADIUS
+        {
+            return Some(TextHit::RightHandle);
+        }
+        const BORDER_BAND: i32 = 6;
+        let in_outer = pt.x >= rect.x - BORDER_BAND
+            && pt.x <= rect.right() + BORDER_BAND
+            && pt.y >= rect.y - BORDER_BAND
+            && pt.y <= rect.bottom() + BORDER_BAND;
+        if !in_outer {
+            return None;
+        }
+        let in_inner = pt.x >= rect.x + BORDER_BAND
+            && pt.x <= rect.right() - BORDER_BAND
+            && pt.y >= rect.y + BORDER_BAND
+            && pt.y <= rect.bottom() - BORDER_BAND;
+        if in_inner {
+            Some(TextHit::Inside)
+        } else {
+            Some(TextHit::Border)
+        }
+    }
+
     pub fn on_left_down(&mut self, pt: PhysicalPoint) {
         self.cursor = pt;
         self.toolbar_menu = ToolbarMenu::None;
@@ -354,6 +388,60 @@ impl CaptureSession {
             if let Some(mosaic_rect) = self.canvas.select_mosaic_rect_at(pt) {
                 self.drag = DragMode::MovingMosaicRect {
                     origin: mosaic_rect,
+                    grab: pt,
+                };
+                return;
+            }
+        }
+        if self.canvas.active_tool == Some(ToolKind::Text) {
+            // 文本模式严格仅识别与二次编辑文本框（不选中其他形状/箭头/折线）。
+            if let Some(hit) = self.hit_active_text(pt) {
+                if let Some(rect) = self.canvas.editing_text_box() {
+                    match hit {
+                        TextHit::LeftHandle => {
+                            self.drag = DragMode::ResizingText {
+                                is_left: true,
+                                origin_rect: rect,
+                            };
+                        }
+                        TextHit::RightHandle => {
+                            self.drag = DragMode::ResizingText {
+                                is_left: false,
+                                origin_rect: rect,
+                            };
+                        }
+                        TextHit::Border | TextHit::Inside => {
+                            let origin_pos = PhysicalPoint::new(rect.x, rect.y);
+                            self.drag = DragMode::MovingText {
+                                origin_pos,
+                                grab: pt,
+                            };
+                        }
+                    }
+                    return;
+                }
+            }
+            if let Some(rect) = self.canvas.select_text_at(pt) {
+                self.drag = DragMode::MovingText {
+                    origin_pos: PhysicalPoint::new(rect.x, rect.y),
+                    grab: pt,
+                };
+                return;
+            }
+            // 正在编辑文本框时点击框外（无论空白区或其他非文本图元）仅提交并结束当前输入。
+            if self.canvas.editing_text.is_some() {
+                self.canvas.commit_text();
+                return;
+            }
+            if self.hit_test(pt) == HitTarget::Inside {
+                self.drag = DragMode::CreatingTextBox { anchor: pt };
+                return;
+            }
+        }
+        if self.canvas.active_tool == Some(ToolKind::Step) {
+            if let Some(center) = self.canvas.select_step_at(pt) {
+                self.drag = DragMode::MovingStep {
+                    origin_center: center,
                     grab: pt,
                 };
                 return;
@@ -682,6 +770,56 @@ impl CaptureSession {
                     clamp_bounds,
                 );
             }
+            DragMode::CreatingTextBox { anchor } => {
+                let clamp_bounds = self.pin_image_bounds.or(self.selection).unwrap_or(bounds);
+                if (pt.x - anchor.x).abs() >= 12 || (pt.y - anchor.y).abs() >= 12 {
+                    self.canvas.text_draft_rect =
+                        PhysicalRect::from_points(anchor, pt).intersect(&clamp_bounds);
+                } else {
+                    self.canvas.text_draft_rect = None;
+                }
+            }
+            DragMode::MovingText { origin_pos, grab } => {
+                let clamp_bounds = self.pin_image_bounds.or(self.selection).unwrap_or(bounds);
+                let next_pos = PhysicalPoint::new(
+                    origin_pos.x + (pt.x - grab.x),
+                    origin_pos.y + (pt.y - grab.y),
+                );
+                self.canvas.move_editing_text(next_pos, clamp_bounds);
+            }
+            DragMode::ResizingText {
+                is_left,
+                origin_rect,
+            } => {
+                let clamp_bounds = self.pin_image_bounds.or(self.selection).unwrap_or(bounds);
+                let min_w = TEXT_BOX_MIN_WIDTH as i32;
+                if is_left {
+                    let right = origin_rect.right().min(clamp_bounds.right());
+                    let max_left = (right - min_w).max(clamp_bounds.x);
+                    let left = pt.x.clamp(clamp_bounds.x, max_left);
+                    self.canvas
+                        .resize_editing_text_width(left, (right - left).max(min_w) as u32);
+                } else {
+                    let left = origin_rect.x;
+                    let min_right = (left + min_w).min(clamp_bounds.right());
+                    let right = pt.x.clamp(min_right, clamp_bounds.right());
+                    self.canvas
+                        .resize_editing_text_width(left, (right - left).max(min_w) as u32);
+                }
+            }
+            DragMode::MovingStep {
+                origin_center,
+                grab,
+            } => {
+                let clamp_bounds = self.pin_image_bounds.or(self.selection).unwrap_or(bounds);
+                let next = PhysicalPoint::new(
+                    (origin_center.x + pt.x - grab.x)
+                        .clamp(clamp_bounds.x, clamp_bounds.right() - 1),
+                    (origin_center.y + pt.y - grab.y)
+                        .clamp(clamp_bounds.y, clamp_bounds.bottom() - 1),
+                );
+                self.canvas.update_active_step_center(next);
+            }
             DragMode::MovingWatermark {
                 origin_offset,
                 grab,
@@ -752,6 +890,44 @@ impl CaptureSession {
         self.on_mouse_move(pt);
         self.drag = DragMode::Idle;
 
+        if let DragMode::CreatingTextBox { anchor } = drag {
+            let draft_rect = self.canvas.text_draft_rect.take();
+            let clamp_bounds = self
+                .pin_image_bounds
+                .or(self.selection)
+                .unwrap_or_else(|| self.desktop_bounds());
+            let min_w = TEXT_BOX_MIN_WIDTH as i32;
+            if let Some(rc) = draft_rect.filter(|r| r.width >= 24) {
+                let bx = rc.x.clamp(
+                    clamp_bounds.x,
+                    (clamp_bounds.right() - min_w).max(clamp_bounds.x),
+                );
+                let avail_w = (clamp_bounds.right() - bx).max(min_w) as u32;
+                let max_w = rc.width.clamp(TEXT_BOX_MIN_WIDTH, avail_w);
+                let by = rc.y.clamp(
+                    clamp_bounds.y,
+                    (clamp_bounds.bottom() - 24).max(clamp_bounds.y),
+                );
+                self.canvas
+                    .begin_text_box(PhysicalPoint::new(bx, by), max_w, true);
+            } else {
+                let bx = anchor.x.clamp(
+                    clamp_bounds.x,
+                    (clamp_bounds.right() - min_w).max(clamp_bounds.x),
+                );
+                let est_h =
+                    (self.canvas.text_size as f32 * 1.32).ceil() as i32 + TEXT_BOX_PAD_Y * 2;
+                let by = (anchor.y - est_h / 2).clamp(
+                    clamp_bounds.y,
+                    (clamp_bounds.bottom() - est_h).max(clamp_bounds.y),
+                );
+                let avail_w = (clamp_bounds.right() - bx).max(min_w) as u32;
+                self.canvas
+                    .begin_text_box(PhysicalPoint::new(bx, by), avail_w, false);
+            }
+            return;
+        }
+
         if matches!(
             drag,
             DragMode::Sliding(_)
@@ -765,6 +941,9 @@ impl CaptureSession {
                 | DragMode::MovingPolylineVertex { .. }
                 | DragMode::BendingPolylineSegment { .. }
                 | DragMode::MovingPolyline { .. }
+                | DragMode::MovingText { .. }
+                | DragMode::ResizingText { .. }
+                | DragMode::MovingStep { .. }
                 | DragMode::MovingWatermark { .. }
                 | DragMode::AdjustingCornerRadius
                 | DragMode::AdjustingSelectionCornerRadius
@@ -801,58 +980,6 @@ impl CaptureSession {
                     self.hovered_action = self.hit_toolbar(pt);
                     return;
                 }
-            }
-            if let Some(shape_rect) = self.canvas.select_shape_at(pt) {
-                self.drag = DragMode::MovingShape {
-                    origin: shape_rect,
-                    grab: pt,
-                };
-                return;
-            }
-        }
-        if self.canvas.active_tool == Some(ToolKind::Arrow) {
-            if let Some((start, end, control)) = self.canvas.active_arrow() {
-                if let Some(hit) = self.hit_active_arrow(pt) {
-                    match hit {
-                        ArrowHit::Start => {
-                            self.drag = DragMode::MovingArrowEndpoint {
-                                is_end: false,
-                                origin_start: start,
-                                origin_end: end,
-                                origin_control: control,
-                            };
-                        }
-                        ArrowHit::End => {
-                            self.drag = DragMode::MovingArrowEndpoint {
-                                is_end: true,
-                                origin_start: start,
-                                origin_end: end,
-                                origin_control: control,
-                            };
-                        }
-                        ArrowHit::CurveControl => {
-                            self.drag = DragMode::BendingArrow;
-                        }
-                        ArrowHit::Shaft => {
-                            self.drag = DragMode::MovingArrow {
-                                origin_start: start,
-                                origin_end: end,
-                                origin_control: control,
-                                grab: pt,
-                            };
-                        }
-                    }
-                    return;
-                }
-            }
-            if let Some((start, end, control)) = self.canvas.select_arrow_at(pt) {
-                self.drag = DragMode::MovingArrow {
-                    origin_start: start,
-                    origin_end: end,
-                    origin_control: control,
-                    grab: pt,
-                };
-                return;
             }
         }
 

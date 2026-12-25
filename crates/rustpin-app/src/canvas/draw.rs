@@ -10,11 +10,11 @@ use std::cell::RefCell;
 
 use rustpin_core::{PhysicalPoint, PhysicalRect, Rgba};
 
-use crate::text::rasterize_text_mask;
+use crate::text::{rasterize_text_mask, rasterize_text_mask_wrapped};
 
 use super::{
-    mosaic_bounds, Annotation, ArrowStyle, LineStyle, MosaicCutout, MosaicEffect, ShapeKind,
-    StrokeMode, WHITE,
+    mosaic_bounds, text_inner_wrap_width, Annotation, ArrowStyle, LineStyle, MosaicCutout,
+    MosaicEffect, ShapeKind, StrokeMode, TEXT_BOX_PAD_X, TEXT_BOX_PAD_Y, WHITE,
 };
 pub(super) fn draw_annotation(
     item: &Annotation,
@@ -143,16 +143,18 @@ pub(super) fn draw_annotation(
         }
         Annotation::Text {
             pos,
+            max_width,
             text,
             color,
             font_size,
             bold,
             italic,
             outline,
+            ..
         } => {
             draw_text_label(
-                *pos, text, *color, *font_size, *bold, *italic, *outline, bgra, width, height,
-                origin, clip,
+                *pos, *max_width, text, *color, *font_size, *bold, *italic, *outline, bgra, width,
+                height, origin, clip,
             );
         }
         Annotation::Step {
@@ -755,6 +757,11 @@ fn draw_arrow(
                     end, ux1, uy1, head, wing, color, bgra, width, height, origin, clip,
                 );
             }
+            ArrowStyle::TaperedHollow => {
+                draw_tapered_hollow_arrow(
+                    &curve_pts, end, ux1, uy1, thickness, color, bgra, width, height, origin, clip,
+                );
+            }
             ArrowStyle::OpenSingle => {
                 for w in curve_pts.windows(2) {
                     draw_segment(
@@ -889,6 +896,21 @@ fn draw_arrow(
                 end, ux, uy, head, wing, color, bgra, width, height, origin, clip,
             );
         }
+        ArrowStyle::TaperedHollow => {
+            draw_tapered_hollow_arrow(
+                &[start, end],
+                end,
+                ux,
+                uy,
+                thickness,
+                color,
+                bgra,
+                width,
+                height,
+                origin,
+                clip,
+            );
+        }
         ArrowStyle::OpenSingle => {
             draw_segment(
                 start, end, color, thickness, bgra, width, height, origin, clip,
@@ -909,27 +931,31 @@ fn draw_arrow(
             );
         }
         ArrowStyle::FilledSingle => {
-            let shaft_end = PhysicalPoint::new(
-                (end.x as f32 - ux * head * 0.7).round() as i32,
-                (end.y as f32 - uy * head * 0.7).round() as i32,
-            );
-            draw_segment(
-                start, shaft_end, color, thickness, bgra, width, height, origin, clip,
-            );
+            if len > head * 0.72 {
+                let shaft_end = PhysicalPoint::new(
+                    (end.x as f32 - ux * head * 0.7).round() as i32,
+                    (end.y as f32 - uy * head * 0.7).round() as i32,
+                );
+                draw_segment(
+                    start, shaft_end, color, thickness, bgra, width, height, origin, clip,
+                );
+            }
             draw_filled_arrowhead(
                 end, ux, uy, head, wing, color, bgra, width, height, origin, clip,
             );
         }
         ArrowStyle::FilledDouble => {
-            let s0 = PhysicalPoint::new(
-                (start.x as f32 + ux * head * 0.7).round() as i32,
-                (start.y as f32 + uy * head * 0.7).round() as i32,
-            );
-            let s1 = PhysicalPoint::new(
-                (end.x as f32 - ux * head * 0.7).round() as i32,
-                (end.y as f32 - uy * head * 0.7).round() as i32,
-            );
-            draw_segment(s0, s1, color, thickness, bgra, width, height, origin, clip);
+            if len > head * 1.44 {
+                let s0 = PhysicalPoint::new(
+                    (start.x as f32 + ux * head * 0.7).round() as i32,
+                    (start.y as f32 + uy * head * 0.7).round() as i32,
+                );
+                let s1 = PhysicalPoint::new(
+                    (end.x as f32 - ux * head * 0.7).round() as i32,
+                    (end.y as f32 - uy * head * 0.7).round() as i32,
+                );
+                draw_segment(s0, s1, color, thickness, bgra, width, height, origin, clip);
+            }
             draw_filled_arrowhead(
                 end, ux, uy, head, wing, color, bgra, width, height, origin, clip,
             );
@@ -1089,6 +1115,91 @@ fn draw_filled_arrowhead(
                 put_pixel(bgra, width, height, px, py, color, 1.0, clip, origin);
             }
         }
+    }
+}
+
+/// 软件回退路径：绘制由细到粗的空心渐变箭头轮廓（同时兼容直线与曲线采样点）。
+#[allow(clippy::too_many_arguments)]
+fn draw_tapered_hollow_arrow(
+    spine: &[PhysicalPoint],
+    end: PhysicalPoint,
+    ux1: f32,
+    uy1: f32,
+    thickness: f32,
+    color: Rgba,
+    bgra: &mut [u8],
+    width: usize,
+    height: usize,
+    origin: PhysicalPoint,
+    clip: Option<PhysicalRect>,
+) {
+    if spine.len() < 2 {
+        return;
+    }
+    let eff_head = (thickness * 3.8).clamp(16.0, 62.0);
+    let eff_wing = eff_head * 0.62;
+    let outline_w = (thickness * 0.34).clamp(1.8, 8.0);
+    let r_end = (thickness * 0.72).max(3.0);
+    let shaft = trim_polyline_end(spine, eff_head * 0.78);
+    if shaft.len() < 2 {
+        return;
+    }
+
+    let n = shaft.len();
+    let total = (n - 1).max(1) as f32;
+    let mut left_pts = Vec::with_capacity(n);
+    let mut right_pts = Vec::with_capacity(n);
+    for i in 0..n {
+        let p = shaft[i];
+        let (dx, dy) = if i == 0 {
+            ((shaft[1].x - p.x) as f32, (shaft[1].y - p.y) as f32)
+        } else if i + 1 == n {
+            ((p.x - shaft[i - 1].x) as f32, (p.y - shaft[i - 1].y) as f32)
+        } else {
+            (
+                (shaft[i + 1].x - shaft[i - 1].x) as f32,
+                (shaft[i + 1].y - shaft[i - 1].y) as f32,
+            )
+        };
+        let l = dx.hypot(dy).max(1e-4);
+        let nx = -dy / l;
+        let ny = dx / l;
+        let r = r_end * (i as f32 / total);
+        left_pts.push(PhysicalPoint::new(
+            (p.x as f32 + nx * r).round() as i32,
+            (p.y as f32 + ny * r).round() as i32,
+        ));
+        right_pts.push(PhysicalPoint::new(
+            (p.x as f32 - nx * r).round() as i32,
+            (p.y as f32 - ny * r).round() as i32,
+        ));
+    }
+
+    let bx = end.x as f32 - ux1 * eff_head;
+    let by = end.y as f32 - uy1 * eff_head;
+    let head_left = PhysicalPoint::new(
+        (bx - uy1 * eff_wing).round() as i32,
+        (by + ux1 * eff_wing).round() as i32,
+    );
+    let head_right = PhysicalPoint::new(
+        (bx + uy1 * eff_wing).round() as i32,
+        (by - ux1 * eff_wing).round() as i32,
+    );
+
+    let mut ring = Vec::with_capacity(n * 2 + 3);
+    ring.extend_from_slice(&left_pts);
+    ring.push(head_left);
+    ring.push(end);
+    ring.push(head_right);
+    for &p in right_pts[1..].iter().rev() {
+        ring.push(p);
+    }
+    ring.push(left_pts[0]);
+
+    for w in ring.windows(2) {
+        draw_segment(
+            w[0], w[1], color, outline_w, bgra, width, height, origin, clip,
+        );
     }
 }
 
@@ -1547,10 +1658,11 @@ fn draw_blur_rect(
     }
 }
 
-/// 借助 DirectWrite 离屏灰度抗锯齿渲染中文/英文/罗马数字文本，并生成平滑自适应圆形描边。
+/// 借助跨平台排版引擎离屏灰度抗锯齿渲染支持自动换行的多行文本，并生成平滑自适应圆形描边。
 #[allow(clippy::too_many_arguments)]
 pub(super) fn draw_text_label(
     pos: PhysicalPoint,
+    max_width: u32,
     text: &str,
     color: Rgba,
     font_size: u32,
@@ -1566,12 +1678,14 @@ pub(super) fn draw_text_label(
     if text.is_empty() {
         return;
     }
-    let Some((mask, mw, mh)) = rasterize_text_mask(text, font_size as i32, bold, italic, false)
+    let inner_max = text_inner_wrap_width(max_width);
+    let Some((mask, mw, mh, off_x, off_y)) =
+        rasterize_text_mask_wrapped(text, font_size as i32, bold, italic, Some(inner_max), false)
     else {
         return;
     };
-    let lx = pos.x - origin.x;
-    let ly = pos.y - origin.y;
+    let lx = pos.x + TEXT_BOX_PAD_X - origin.x - off_x;
+    let ly = pos.y + TEXT_BOX_PAD_Y - origin.y - off_y;
 
     if outline {
         let halo = if color == WHITE {

@@ -243,6 +243,92 @@ fn eraser_crosshair_metrics(scale: f32) -> (f32, f32) {
     (gap, arm)
 }
 
+pub(super) fn collect_text_box_bounds(
+    rect: PhysicalRect,
+    mb: PhysicalRect,
+    scale: f32,
+    mon_local: PhysicalRect,
+    out: &mut Vec<PhysicalRect>,
+) {
+    let lx = rect.x - mb.x;
+    let ly = rect.y - mb.y;
+    let lw = rect.width as i32;
+    let lh = rect.height as i32;
+    let t = (2.5 * scale).ceil().max(3.0) as i32;
+    // 4 条虚线框边条（含外缘对比描边余量）
+    push_clamped(
+        out,
+        PhysicalRect::new(
+            lx - t,
+            ly - t,
+            (lw + t * 2).max(0) as u32,
+            (t * 2 + 1) as u32,
+        ),
+        mon_local,
+    );
+    push_clamped(
+        out,
+        PhysicalRect::new(
+            lx - t,
+            ly + lh - t,
+            (lw + t * 2).max(0) as u32,
+            (t * 2 + 1) as u32,
+        ),
+        mon_local,
+    );
+    push_clamped(
+        out,
+        PhysicalRect::new(
+            lx - t,
+            ly - t,
+            (t * 2 + 1) as u32,
+            (lh + t * 2).max(0) as u32,
+        ),
+        mon_local,
+    );
+    push_clamped(
+        out,
+        PhysicalRect::new(
+            lx + lw - t,
+            ly - t,
+            (t * 2 + 1) as u32,
+            (lh + t * 2).max(0) as u32,
+        ),
+        mon_local,
+    );
+
+    let handle_pad = (5.0 * scale + 3.0).ceil() as i32;
+    let side = (handle_pad * 2 + 1) as u32;
+    let mid_y = ly + lh / 2;
+    push_clamped(
+        out,
+        PhysicalRect::new(lx - handle_pad, mid_y - handle_pad, side, side),
+        mon_local,
+    );
+    push_clamped(
+        out,
+        PhysicalRect::new(lx + lw - handle_pad, mid_y - handle_pad, side, side),
+        mon_local,
+    );
+}
+
+pub(super) fn collect_step_handle_bounds(
+    center: PhysicalPoint,
+    size: u32,
+    mb: PhysicalRect,
+    scale: f32,
+    mon_local: PhysicalRect,
+    out: &mut Vec<PhysicalRect>,
+) {
+    let ext = (size as f32 * 0.5 + 7.0 * scale).ceil() as i32;
+    let side = (ext * 2 + 1) as u32;
+    push_clamped(
+        out,
+        PhysicalRect::new(center.x - mb.x - ext, center.y - mb.y - ext, side, side),
+        mon_local,
+    );
+}
+
 pub(super) fn collect_eraser_cursor_bounds(
     center: PhysicalPoint,
     diameter: u32,
@@ -357,6 +443,42 @@ pub(super) fn draw_active_shape_handles(
                 surface.stroke_circle(mx, my, 4.6 * scale, stroke, ACCENT);
                 surface.fill_circle(mx, my, 1.7 * scale, ACCENT);
             }
+            return;
+        }
+        if let Some(trect) = session.canvas.active_text_box() {
+            if trect.intersect(&mb).is_some() {
+                // 编辑/选中态绘制高对比度虚线文本框 + 左右宽度调节控点（提交/导出后仅保留纯文字）。
+                let outer = PhysicalRect::new(
+                    trect.x - 1,
+                    trect.y - 1,
+                    trect.width.saturating_add(2),
+                    trect.height.saturating_add(2),
+                );
+                draw_dashed_rect_outline(
+                    surface,
+                    outer,
+                    mb,
+                    scale,
+                    Rgba::new(0xFF, 0xFF, 0xFF, 0xCC),
+                );
+                draw_dashed_rect_outline(surface, trect, mb, scale, ACCENT);
+                if session.canvas.editing_text.is_some() {
+                    let r = 4.2 * scale;
+                    let stroke = (1.5 * scale).max(1.3);
+                    let mid_y = (trect.y - mb.y) as f32 + trect.height as f32 * 0.5;
+                    for hx in [(trect.x - mb.x) as f32, (trect.right() - mb.x) as f32] {
+                        surface.fill_circle(hx, mid_y, r, WHITE);
+                        surface.stroke_circle(hx, mid_y, r, stroke, ACCENT);
+                    }
+                }
+            }
+            return;
+        }
+        if let Some((center, size)) = session.canvas.active_step() {
+            let cx = (center.x - mb.x) as f32;
+            let cy = (center.y - mb.y) as f32;
+            let ring_r = size as f32 * 0.5 + (4.0 * scale).max(3.0);
+            surface.stroke_circle(cx, cy, ring_r, (1.6 * scale).max(1.4), ACCENT);
             return;
         }
         if let Some((center, diameter)) = session.eraser_brush_cursor() {

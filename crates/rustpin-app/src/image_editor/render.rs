@@ -12,7 +12,7 @@ use crate::floating_ui::{draw_tooltip_card, measure_tooltip, toolbar_icon_color}
 use crate::icons::{
     draw_app_icon, draw_crop_icon, draw_minimize_icon, draw_mode_brush_icon, draw_mode_rect_icon,
     draw_redo_icon, draw_shape_ellipse_icon, draw_shape_rect_icon, draw_strip_cut_icon,
-    draw_text_bold_icon, draw_toolbar_icon_sized,
+    draw_text_bold_icon, draw_text_italic_icon, draw_text_outline_icon, draw_toolbar_icon_sized,
 };
 use crate::render::Surface;
 use crate::session::ToolbarAction;
@@ -55,6 +55,8 @@ pub enum EditorControl {
     StyleMosaicPixelate,
     StyleMosaicBlur,
     StyleTextBold,
+    StyleTextItalic,
+    StyleTextOutline,
     StyleSizeMinus,
     StyleSizePlus,
     StyleStripAuto,
@@ -99,6 +101,8 @@ impl EditorControl {
             Self::StyleMosaicPixelate => Some(("像素马赛克", &[])),
             Self::StyleMosaicBlur => Some(("高斯模糊", &[])),
             Self::StyleTextBold => Some(("加粗", &[])),
+            Self::StyleTextItalic => Some(("斜体", &[])),
+            Self::StyleTextOutline => Some(("文字描边", &[])),
             Self::StyleSizeMinus => Some(("减小粗细 / 字号", &[])),
             Self::StyleSizePlus => Some(("增大粗细 / 字号", &[])),
             Self::StyleStripAuto => Some(("自动按拖拽方向裁切行或列", &[])),
@@ -362,7 +366,7 @@ fn layout_annotation_style_bar(
     } else if kind == ToolKind::Mosaic {
         inner_w += btn * 2 + gap + div_w + (54.0 * s).round() as i32 * 2 + gap + div_w;
     } else if kind == ToolKind::Text {
-        inner_w += btn + div_w;
+        inner_w += btn * 3 + gap * 2 + div_w;
     }
 
     if has_colors {
@@ -417,11 +421,18 @@ fn layout_annotation_style_bar(
         }
         cx = cx - gap + div_w;
     } else if kind == ToolKind::Text {
-        hits.push(ControlHit {
-            id: EditorControl::StyleTextBold,
-            rect: PhysicalRect::new(cx, by, btn as u32, btn as u32),
-        });
-        cx += btn + div_w;
+        for ctrl in [
+            EditorControl::StyleTextBold,
+            EditorControl::StyleTextItalic,
+            EditorControl::StyleTextOutline,
+        ] {
+            hits.push(ControlHit {
+                id: ctrl,
+                rect: PhysicalRect::new(cx, by, btn as u32, btn as u32),
+            });
+            cx += btn + gap;
+        }
+        cx = cx - gap + div_w;
     }
 
     if has_colors {
@@ -1154,6 +1165,55 @@ fn rasterize_editor_pixels(
         );
     } else if let Some(rc) = doc.crop_rect.filter(|r| r.width >= 8 && r.height >= 8) {
         draw_rect_crop_overlay(surface, canvas_rc, img_screen_rc, doc, rc, s, texts);
+    }
+    if let Some(trect) = doc.canvas.active_text_box() {
+        let zoom = doc.viewport.zoom;
+        let tx0 = (sx + trect.x as f32 * zoom).round() as i32;
+        let ty0 = (sy + trect.y as f32 * zoom).round() as i32;
+        let tx1 = (sx + trect.right() as f32 * zoom).round() as i32;
+        let ty1 = (sy + trect.bottom() as f32 * zoom).round() as i32;
+        let screen_box = PhysicalRect::new(
+            tx0,
+            ty0,
+            (tx1 - tx0).max(2) as u32,
+            (ty1 - ty0).max(2) as u32,
+        );
+        if let Some(vis) = screen_box.intersect(&canvas_rc) {
+            let dash = (5.0 * s).round().max(4.0) as i32;
+            let gap = (4.0 * s).round().max(3.0) as i32;
+            let thick = (1.5 * s).round().max(1.0) as i32;
+            draw_dashed_hline(surface, vis.x, vis.right(), vis.y, thick, dash, gap, ACCENT);
+            draw_dashed_hline(
+                surface,
+                vis.x,
+                vis.right(),
+                (vis.bottom() - thick).max(vis.y),
+                thick,
+                dash,
+                gap,
+                ACCENT,
+            );
+            draw_dashed_vline(
+                surface,
+                vis.x,
+                vis.y,
+                vis.bottom(),
+                thick,
+                dash,
+                gap,
+                ACCENT,
+            );
+            draw_dashed_vline(
+                surface,
+                (vis.right() - thick).max(vis.x),
+                vis.y,
+                vis.bottom(),
+                thick,
+                dash,
+                gap,
+                ACCENT,
+            );
+        }
     }
 
     // 4. 清理画布四角外溢像素并描边圆角画布框
@@ -2231,6 +2291,22 @@ fn draw_annotation_style_bar(
                 let active = doc.canvas.text_bold;
                 draw_small_btn_bg(surface, hit.rect, active, hov, btn_r);
                 draw_text_bold_icon(surface, cx, cy, s * 0.85, toolbar_icon_color(active, false));
+            }
+            EditorControl::StyleTextItalic => {
+                let active = doc.canvas.text_italic;
+                draw_small_btn_bg(surface, hit.rect, active, hov, btn_r);
+                draw_text_italic_icon(surface, cx, cy, s * 0.85, toolbar_icon_color(active, false));
+            }
+            EditorControl::StyleTextOutline => {
+                let active = doc.canvas.text_outline;
+                draw_small_btn_bg(surface, hit.rect, active, hov, btn_r);
+                draw_text_outline_icon(
+                    surface,
+                    cx,
+                    cy,
+                    s * 0.85,
+                    toolbar_icon_color(active, false),
+                );
             }
             EditorControl::StyleSizeMinus => {
                 minus_rect = Some(hit.rect);

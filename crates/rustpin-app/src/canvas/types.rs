@@ -96,17 +96,19 @@ pub enum ArrowStyle {
     FilledSingle,
     FilledDouble,
     Tapered,
+    TaperedHollow,
     Dimension,
     DimensionArrow,
 }
 
 impl ArrowStyle {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::OpenSingle,
         Self::OpenDouble,
         Self::FilledSingle,
         Self::FilledDouble,
         Self::Tapered,
+        Self::TaperedHollow,
         Self::Dimension,
         Self::DimensionArrow,
     ];
@@ -152,26 +154,93 @@ impl StepFormat {
     }
 }
 
+/// 文本框内边距（文字排版区域相对虚线外框的留白，物理像素）。
+pub const TEXT_BOX_PAD_X: i32 = 8;
+pub const TEXT_BOX_PAD_Y: i32 = 6;
+/// 文本框最小外框宽度（物理像素）。
+pub const TEXT_BOX_MIN_WIDTH: u32 = 72;
+/// 未显式传入选区边界时的默认文本最大换行宽度（物理像素）。
+pub const TEXT_BOX_DEFAULT_MAX_WIDTH: u32 = 420;
+
+/// 计算文本框内部可用于排版的物理像素宽度。
+#[inline]
+pub fn text_inner_wrap_width(max_width: u32) -> f32 {
+    (max_width.max(TEXT_BOX_MIN_WIDTH) as i32 - TEXT_BOX_PAD_X * 2).max(24) as f32
+}
+
+/// 根据文字内容、字号、粗斜体与自动换行上限计算文本框外接矩形（与 Direct2D / Parley 渲染严格一致）。
+#[allow(clippy::too_many_arguments)]
+pub fn compute_text_box_rect(
+    pos: PhysicalPoint,
+    max_width: u32,
+    fixed_width: bool,
+    text: &str,
+    font_size: u32,
+    bold: bool,
+    italic: bool,
+    with_caret: bool,
+) -> PhysicalRect {
+    let font_px = font_size.max(10) as f32;
+    let eff_max = max_width.max(TEXT_BOX_MIN_WIDTH);
+    let inner_max = text_inner_wrap_width(eff_max);
+    let sample = if with_caret {
+        format!("{text}|")
+    } else if text.is_empty() {
+        " ".to_string()
+    } else if text.ends_with('\n') {
+        format!("{text} ")
+    } else {
+        text.to_string()
+    };
+    let (tw, th) =
+        crate::text::measure_canvas_text(&sample, font_px, bold, italic, Some(inner_max));
+    let min_h = (font_px * 1.32).ceil() as u32 + (TEXT_BOX_PAD_Y * 2) as u32;
+    let box_h = (th.ceil() as u32 + (TEXT_BOX_PAD_Y * 2) as u32).max(min_h);
+    let extra_italic = if italic {
+        (font_px * 0.16).ceil() as u32
+    } else {
+        0
+    };
+    let box_w = if fixed_width {
+        eff_max
+    } else {
+        let content_w = tw.ceil() as u32 + (TEXT_BOX_PAD_X * 2) as u32 + extra_italic + 4;
+        content_w.clamp(TEXT_BOX_MIN_WIDTH, eff_max)
+    };
+    PhysicalRect::new(pos.x, pos.y, box_w, box_h)
+}
+
 #[derive(Debug, Clone)]
 pub struct TextEdit {
-    pub anchor: PhysicalPoint,
+    /// 文本框外框左上角（全局物理像素，与提交后坐标一致）。
     pub pos: PhysicalPoint,
+    /// 当前允许的最大外框宽度（超出即自动换行，物理像素）。
+    pub max_width: u32,
+    /// 是否由用户拖拽框选或调节控点锁定固定宽度。
+    pub fixed_width: bool,
     pub text: String,
     pub color: Rgba,
     pub font_size: u32,
     pub bold: bool,
     pub italic: bool,
     pub outline: bool,
+    /// 二次编辑已有文字标注时记录其在 `items` 中的索引；新建时为 `None`。
+    pub editing_index: Option<usize>,
 }
 
-pub(super) fn compute_text_edit_pos(
-    anchor: PhysicalPoint,
-    font_size: u32,
-    bold: bool,
-    italic: bool,
-) -> PhysicalPoint {
-    let (ox, oy) = crate::text::measure_text_caret_offset(font_size as i32, bold, italic);
-    PhysicalPoint::new(anchor.x - ox, anchor.y - oy)
+impl TextEdit {
+    pub fn box_rect(&self) -> PhysicalRect {
+        compute_text_box_rect(
+            self.pos,
+            self.max_width,
+            self.fixed_width,
+            &self.text,
+            self.font_size,
+            self.bold,
+            self.italic,
+            true,
+        )
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -326,6 +395,8 @@ pub enum Annotation {
     },
     Text {
         pos: PhysicalPoint,
+        max_width: u32,
+        fixed_width: bool,
         text: String,
         color: Rgba,
         font_size: u32,
@@ -408,16 +479,28 @@ impl Annotation {
                 .any(|w| dist_to_segment(pt, w[0], w[1]) <= radius.max(10.0)),
             Self::Text {
                 pos,
+                max_width,
+                fixed_width,
                 text,
                 font_size,
+                bold,
+                italic,
                 ..
             } => {
-                let w = ((text.chars().count().max(1) as f32) * (*font_size as f32 * 0.85)) as i32;
-                let h = (*font_size as f32 * 1.4) as i32;
-                pt.x >= pos.x - pad
-                    && pt.x <= pos.x + w + pad
-                    && pt.y >= pos.y - pad
-                    && pt.y <= pos.y + h + pad
+                let rect = compute_text_box_rect(
+                    *pos,
+                    *max_width,
+                    *fixed_width,
+                    text,
+                    *font_size,
+                    *bold,
+                    *italic,
+                    false,
+                );
+                pt.x >= rect.x - pad
+                    && pt.x <= rect.right() + pad
+                    && pt.y >= rect.y - pad
+                    && pt.y <= rect.bottom() + pad
             }
             Self::Step { center, size, .. } => {
                 let r = *size as f32 * 0.5 + radius.max(6.0);
@@ -457,7 +540,27 @@ impl Annotation {
                 }) || points.iter().any(|&p| area.contains(p))
             }
             Self::Pen { points, .. } => points.iter().any(|&p| area.contains(p)),
-            Self::Text { pos, .. } => area.contains(*pos),
+            Self::Text {
+                pos,
+                max_width,
+                fixed_width,
+                text,
+                font_size,
+                bold,
+                italic,
+                ..
+            } => compute_text_box_rect(
+                *pos,
+                *max_width,
+                *fixed_width,
+                text,
+                *font_size,
+                *bold,
+                *italic,
+                false,
+            )
+            .intersect(&area)
+            .is_some(),
             Self::Step { center, size, .. } => {
                 let r = (*size / 2) as i32;
                 PhysicalRect::new(center.x - r, center.y - r, *size, *size)

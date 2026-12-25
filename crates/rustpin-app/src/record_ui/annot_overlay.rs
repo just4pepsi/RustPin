@@ -129,7 +129,7 @@ mod win_impl {
     use crate::record_ui::{post_bar_event, RecordBarEvent};
     use crate::session::{
         ArrowHit, CaptureOutcome, CaptureSession, DragMode, PolylineHit, ResizeHandle, ShapeHit,
-        StylePopover, ToolbarAction, ToolbarMenu,
+        StylePopover, TextHit, ToolbarAction, ToolbarMenu,
     };
 
     const CLASS_NAME: PCWSTR = w!("RustPin.RecordAnnotLayered");
@@ -368,6 +368,13 @@ mod win_impl {
             {
                 return IDC_HAND;
             }
+            if let Some(hit) = self.session.hit_active_text(pt) {
+                return match hit {
+                    TextHit::LeftHandle | TextHit::RightHandle => IDC_SIZEWE,
+                    TextHit::Border => IDC_SIZEALL,
+                    TextHit::Inside => IDC_IBEAM,
+                };
+            }
             if let Some(hit) = self.session.hit_active_shape(pt) {
                 return match hit {
                     ShapeHit::Inside => IDC_SIZEALL,
@@ -393,6 +400,24 @@ mod win_impl {
                     PolylineHit::Vertex(_) | PolylineHit::CurveControl(_) => IDC_HAND,
                 };
             }
+            let hover_same_tool = match self.session.canvas.active_tool {
+                Some(ToolKind::Text) => self.session.canvas.has_text_at(pt),
+                Some(ToolKind::Arrow) => self.session.canvas.has_arrow_at(pt),
+                Some(ToolKind::Shape) => self.session.canvas.has_shape_at(pt),
+                Some(ToolKind::Polyline) => {
+                    !self.session.canvas.is_drawing_polyline()
+                        && self.session.canvas.has_polyline_at(pt)
+                }
+                Some(ToolKind::Mosaic) => {
+                    self.session.canvas.mosaic_mode == crate::canvas::StrokeMode::Rect
+                        && self.session.canvas.has_mosaic_rect_at(pt)
+                }
+                Some(ToolKind::Step) => self.session.canvas.has_step_at(pt),
+                _ => false,
+            };
+            if hover_same_tool {
+                return IDC_SIZEALL;
+            }
             match self.session.canvas.active_tool {
                 Some(ToolKind::Text) => IDC_IBEAM,
                 Some(ToolKind::Watermark) => IDC_SIZEALL,
@@ -415,9 +440,10 @@ mod win_impl {
                 ));
             }
             let edit = self.session.canvas.editing_text.as_ref()?;
+            let rect = edit.box_rect();
             Some((
-                edit.pos.x - self.bounds.x,
-                edit.pos.y - self.bounds.y,
+                rect.x - self.bounds.x,
+                rect.bottom() - self.bounds.y,
                 edit.font_size.max(16),
             ))
         }
@@ -1004,8 +1030,21 @@ mod win_impl {
                                 }
                             }
                             x if x == VK_RETURN.0 => {
-                                st.session.canvas.commit_text();
-                                st.present();
+                                if ctrl {
+                                    st.session.canvas.commit_text();
+                                    st.present();
+                                } else if st.session.canvas.push_text_char('\n') {
+                                    st.present();
+                                }
+                            }
+                            x if ctrl && x == b'V' as u16 => {
+                                if let Ok(Some(rustpin_platform::ClipboardContent::Text(text))) =
+                                    rustpin_platform::read_clipboard_content()
+                                {
+                                    if st.session.canvas.paste_text(&text) {
+                                        st.present();
+                                    }
+                                }
                             }
                             _ => {}
                         }

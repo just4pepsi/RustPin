@@ -767,7 +767,7 @@ impl OverlayShared {
             return self.take_effects();
         }
 
-        // 正在输入文字时，屏蔽单键快捷键，Esc 仅结束本次文字输入。
+        // 正在输入文字时，屏蔽单键快捷键：Enter 换行、Esc / Ctrl+Enter 提交、Ctrl+V 粘贴。
         if core.session.canvas.is_editing_text() {
             match key {
                 OverlayKey::Escape => {
@@ -775,13 +775,23 @@ impl OverlayShared {
                     self.mark_dirty();
                 }
                 OverlayKey::Return => {
-                    if core.session.canvas.push_text_char('\r') {
+                    if ctrl_down {
+                        core.session.canvas.commit_text();
+                        self.mark_dirty();
+                    } else if core.session.canvas.push_text_char('\n') {
                         self.mark_dirty();
                     }
                 }
                 OverlayKey::Backspace => {
                     if core.session.canvas.push_text_char('\x08') {
                         self.mark_dirty();
+                    }
+                }
+                OverlayKey::Char(ch) if ctrl_down && ch.eq_ignore_ascii_case(&'v') => {
+                    if let Ok(Some(ClipboardContent::Text(text))) = read_clipboard_content() {
+                        if core.session.canvas.paste_text(&text) {
+                            self.mark_dirty();
+                        }
                     }
                 }
                 OverlayKey::Char(ch) if !ctrl_down && core.session.canvas.push_text_char(ch) => {

@@ -3,6 +3,7 @@
 use rustpin_core::PhysicalRect;
 
 use crate::canvas::{ShapeKind, StrokeMode};
+use crate::floating_ui::{draw_tooltip_card, measure_tooltip};
 use crate::icons::{
     draw_checkmark_icon, draw_corner_radius_icon, draw_mode_brush_icon, draw_mode_rect_icon,
     draw_opacity_icon, draw_shape_ellipse_icon, draw_shape_rect_icon, draw_spacing_icon,
@@ -10,7 +11,7 @@ use crate::icons::{
 };
 use crate::session::{CaptureSession, PopupLayout, SliderTarget, StylePopover, StyleWidget};
 use crate::text::{TextAlign, TextRun, TextStyle};
-use crate::theme::{ACCENT, DANGER, WHITE};
+use crate::theme::{ToolbarTheme, ACCENT, DANGER, WHITE};
 
 use super::color_picker::draw_swatch_checkerboard;
 use super::primitives::{
@@ -18,7 +19,45 @@ use super::primitives::{
 };
 use super::surface::Surface;
 use super::{push_clamped, shadow_bounds};
+/// 计算二级样式条按钮的悬浮提示气泡位置：优先朝远离主工具栏一侧弹出，触边自动翻转。
+fn compute_style_tooltip_rect(
+    session: &CaptureSession,
+    layout: &crate::session::StyleBarLayout,
+    bar_local: PhysicalRect,
+    item_local: PhysicalRect,
+    mb: PhysicalRect,
+    scale: f32,
+    tip_size: (i32, i32),
+) -> PhysicalRect {
+    let (tip_w, tip_h) = tip_size;
+    let theme = ToolbarTheme::for_scale(scale);
+    let tip_x = (item_local.x + item_local.width as i32 / 2 - tip_w / 2)
+        .clamp(8, (mb.width as i32 - tip_w - 8).max(8));
+    let tip_gap = theme.tooltip_gap;
+    let prefer_above = session
+        .toolbar_layout()
+        .is_some_and(|tb| tb.bar_rect.y >= layout.bar_rect.bottom());
+    let below_y = bar_local.bottom() + tip_gap;
+    let above_y = bar_local.y - tip_gap - tip_h;
+    let tip_y = if prefer_above {
+        if above_y >= 4 {
+            above_y
+        } else {
+            below_y.min((mb.height as i32 - tip_h - 4).max(4))
+        }
+    } else if below_y + tip_h <= mb.height as i32 - 4 {
+        below_y
+    } else if above_y >= 4 {
+        above_y
+    } else {
+        below_y.min((mb.height as i32 - tip_h - 4).max(4))
+    };
+    PhysicalRect::new(tip_x, tip_y, tip_w as u32, tip_h as u32)
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(super) fn collect_style_bar_bounds(
+    session: &CaptureSession,
     layout: &crate::session::StyleBarLayout,
     popup: Option<&PopupLayout>,
     mb: PhysicalRect,
@@ -57,6 +96,35 @@ pub(super) fn collect_style_bar_bounds(
             );
         }
         push_clamped(out, sb, mon_local);
+        return;
+    }
+
+    if let Some(hovered_widget) = session.hovered_style {
+        if let Some(label) = hovered_widget.tooltip_label() {
+            if let Some(it) = layout.items.iter().find(|it| it.widget == hovered_widget) {
+                let item_local = PhysicalRect::new(
+                    it.rect.x - mb.x,
+                    it.rect.y - mb.y,
+                    it.rect.width,
+                    it.rect.height,
+                );
+                let (tip_w, tip_h, _, _) = measure_tooltip(label, &[], scale);
+                let tip_rect = compute_style_tooltip_rect(
+                    session,
+                    layout,
+                    bar_local,
+                    item_local,
+                    mb,
+                    scale,
+                    (tip_w, tip_h),
+                );
+                push_clamped(
+                    out,
+                    shadow_bounds(tip_rect, (2.5 * scale).round() as i32),
+                    mon_local,
+                );
+            }
+        }
     }
 }
 
@@ -90,11 +158,12 @@ pub(super) fn draw_style_bar(
 
     let div_y = bar_local.y + (8.0 * scale).round() as i32;
     let div_h = (bar_local.height as i32 - (16.0 * scale).round() as i32).max(4);
-    for dx in layout.dividers {
+    for &dx in &layout.dividers {
         surface.fill_rect(dx - mb.x, div_y, 1, div_h, crate::theme::palette().border);
     }
 
-    for item in layout.items {
+    let mut hovered_tip: Option<(&'static str, PhysicalRect)> = None;
+    for item in &layout.items {
         let local = PhysicalRect::new(
             item.rect.x - mb.x,
             item.rect.y - mb.y,
@@ -104,6 +173,11 @@ pub(super) fn draw_style_bar(
         let cx = local.x as f32 + local.width as f32 * 0.5;
         let cy = local.y as f32 + local.height as f32 * 0.5;
         let is_hovered = session.hovered_style == Some(item.widget);
+        if is_hovered {
+            if let Some(label) = item.widget.tooltip_label() {
+                hovered_tip = Some((label, local));
+            }
+        }
 
         match item.widget {
             StyleWidget::ShapeRect => {
@@ -772,6 +846,22 @@ pub(super) fn draw_style_bar(
                     surface.stroke_rounded_rect(local, swatch_r, (1.8 * scale).max(1.5), ACCENT);
                 }
             }
+        }
+    }
+
+    if session.style_popover == StylePopover::None {
+        if let Some((label, item_local)) = hovered_tip {
+            let (tip_w, tip_h, _, _) = measure_tooltip(label, &[], scale);
+            let tip_rect = compute_style_tooltip_rect(
+                session,
+                &layout,
+                bar_local,
+                item_local,
+                mb,
+                scale,
+                (tip_w, tip_h),
+            );
+            draw_tooltip_card(surface, tip_rect, label, &[], scale, true, texts);
         }
     }
 

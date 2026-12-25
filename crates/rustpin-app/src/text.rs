@@ -26,7 +26,7 @@ use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_WEIGHT_NORMAL,
     DWRITE_PARAGRAPH_ALIGNMENT_NEAR, DWRITE_PIXEL_GEOMETRY_FLAT, DWRITE_RENDERING_MODE_NATURAL,
     DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC, DWRITE_TEXT_ALIGNMENT_LEADING,
-    DWRITE_WORD_WRAPPING_NO_WRAP,
+    DWRITE_WORD_WRAPPING_EMERGENCY_BREAK, DWRITE_WORD_WRAPPING_NO_WRAP,
 };
 #[cfg(target_os = "windows")]
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
@@ -191,7 +191,7 @@ pub(crate) fn with_canvas_d2d<R>(
     })
 }
 
-/// 为画布标注文字（文本/序号）创建单行 DirectWrite 文本布局及准确排版度量。
+/// 为画布标注文字（文本/序号）创建 DirectWrite 文本布局及准确排版度量（支持按最大宽度自动换行）。
 #[cfg(target_os = "windows")]
 pub(crate) fn create_canvas_text_layout(
     dwrite: &IDWriteFactory,
@@ -199,6 +199,7 @@ pub(crate) fn create_canvas_text_layout(
     font_px: f32,
     bold: bool,
     italic: bool,
+    max_width: Option<f32>,
 ) -> Option<(IDWriteTextLayout, f32, f32, f32, f32)> {
     let wide: Vec<u16> = text.encode_utf16().collect();
     if wide.is_empty() {
@@ -228,16 +229,44 @@ pub(crate) fn create_canvas_text_layout(
                 w!("zh-CN"),
             )
             .ok()?;
-        let _ = fmt.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+        let (wrapping, layout_w, layout_h) = match max_width {
+            Some(mw) => (DWRITE_WORD_WRAPPING_EMERGENCY_BREAK, mw.max(16.0), 8192.0),
+            None => (DWRITE_WORD_WRAPPING_NO_WRAP, 4096.0, 1024.0),
+        };
+        let _ = fmt.SetWordWrapping(wrapping);
         let _ = fmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
         let _ = fmt.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
-        let layout = dwrite.CreateTextLayout(&wide, &fmt, 4096.0, 1024.0).ok()?;
+        let layout = dwrite
+            .CreateTextLayout(&wide, &fmt, layout_w, layout_h)
+            .ok()?;
         let mut metrics = Default::default();
         layout.GetMetrics(&mut metrics).ok()?;
         let text_w = metrics.widthIncludingTrailingWhitespace.max(metrics.width);
         let text_h = metrics.height;
         Some((layout, metrics.left, metrics.top, text_w, text_h))
     }
+}
+
+/// 精确测量画布标注文字的排版尺寸 `(width, height)`；Windows 优先走 DirectWrite 以与 D2D 绘制严格对齐。
+pub fn measure_canvas_text(
+    text: &str,
+    font_px: f32,
+    bold: bool,
+    italic: bool,
+    max_width: Option<f32>,
+) -> (f32, f32) {
+    let px = font_px.max(10.0);
+    if text.is_empty() {
+        return (0.0, (px * 1.32).ceil());
+    }
+    #[cfg(target_os = "windows")]
+    if let Some((_, _, _, tw, th)) =
+        with_dwrite(|eng| create_canvas_text_layout(&eng.dwrite, text, px, bold, italic, max_width))
+            .flatten()
+    {
+        return (tw, th.max(px * 1.2));
+    }
+    crate::text_engine::measure_canvas_text_parley(text, px, bold, italic, max_width)
 }
 
 #[cfg(target_os = "windows")]
@@ -256,6 +285,20 @@ pub fn measure_text_width(text: &str, style: TextStyle, scale: f32) -> f32 {
     crate::text_engine::measure_text_width(text, style, scale)
 }
 
+/// 跨平台离屏灰度抗锯齿渲染支持自动换行的多行文字遮罩，返回 `(mask, w, h, offset_x, offset_y)`。
+pub fn rasterize_text_mask_wrapped(
+    text: &str,
+    font_px: i32,
+    bold: bool,
+    italic: bool,
+    max_width: Option<f32>,
+    centered: bool,
+) -> Option<(Vec<u8>, usize, usize, i32, i32)> {
+    crate::text_engine::rasterize_text_mask_wrapped(
+        text, font_px, bold, italic, max_width, centered,
+    )
+}
+
 /// 跨平台离屏灰度抗锯齿渲染中文/英文/序号遮罩（统一走 `parley + swash`）。
 pub fn rasterize_text_mask(
     text: &str,
@@ -265,9 +308,4 @@ pub fn rasterize_text_mask(
     centered: bool,
 ) -> Option<(Vec<u8>, usize, usize)> {
     crate::text_engine::rasterize_text_mask(text, font_px, bold, italic, centered)
-}
-
-/// 测量单行文本输入光标 `|` 视觉中心相对 `rasterize_text_mask` 掩码左上角的像素偏移 `(cx, cy)`。
-pub fn measure_text_caret_offset(font_px: i32, bold: bool, italic: bool) -> (i32, i32) {
-    crate::text_engine::measure_text_caret_offset(font_px, bold, italic)
 }

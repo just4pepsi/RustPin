@@ -475,9 +475,33 @@ impl EditorSession {
                                 self.mark_canvas_dirty();
                             }
                         }
+                        EditorTool::Annotate(ToolKind::Text) => {
+                            if self.doc.canvas.select_text_at(img_pt).is_none() {
+                                if self.doc.canvas.editing_text.is_some() {
+                                    self.doc.canvas.commit_text();
+                                } else {
+                                    let min_w = crate::canvas::TEXT_BOX_MIN_WIDTH as i32;
+                                    let img_w = self.doc.width() as i32;
+                                    let img_h = self.doc.height() as i32;
+                                    let bx = img_pt.x.clamp(0, (img_w - min_w).max(0));
+                                    let est_h = (self.doc.canvas.text_size as f32 * 1.32).ceil()
+                                        as i32
+                                        + crate::canvas::TEXT_BOX_PAD_Y * 2;
+                                    let by =
+                                        (img_pt.y - est_h / 2).clamp(0, (img_h - est_h).max(0));
+                                    let avail_w = (img_w - bx).max(min_w) as u32;
+                                    self.doc.canvas.begin_text_box(
+                                        PhysicalPoint::new(bx, by),
+                                        avail_w,
+                                        false,
+                                    );
+                                }
+                            }
+                            self.mark_full_dirty();
+                        }
                         EditorTool::Annotate(kind) => {
                             self.doc.canvas.begin_draw(img_pt);
-                            if !matches!(kind, ToolKind::Text | ToolKind::Step) {
+                            if kind != ToolKind::Step {
                                 self.drag = DragAction::Annotating { anchor_img: img_pt };
                             }
                             self.mark_full_dirty();
@@ -597,7 +621,11 @@ impl EditorSession {
         // Slint 特殊按键字符编码：\n/\r=Enter, \u{1b}=Esc, \u{8}=Backspace
         if text == "\n" || text == "\r" {
             if self.doc.canvas.is_editing_text() {
-                self.doc.canvas.commit_text();
+                if ctrl {
+                    self.doc.canvas.commit_text();
+                } else {
+                    self.doc.canvas.push_text_char('\n');
+                }
                 dirty = true;
             } else if self.doc.apply_pending_cut() {
                 self.relayout();
@@ -810,6 +838,14 @@ impl EditorSession {
             }
             EditorControl::StyleTextBold => {
                 self.doc.canvas.toggle_text_bold();
+                EditorAction::None
+            }
+            EditorControl::StyleTextItalic => {
+                self.doc.canvas.toggle_text_italic();
+                EditorAction::None
+            }
+            EditorControl::StyleTextOutline => {
+                self.doc.canvas.toggle_text_outline();
                 EditorAction::None
             }
             EditorControl::StyleSizeMinus => {

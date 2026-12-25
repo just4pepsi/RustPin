@@ -21,7 +21,7 @@ use crate::controller_bus::{self, ControllerMsg};
 use crate::render::{render_monitor_incremental, MonitorCache, MonitorRenderState};
 use crate::session::{
     ArrowHit, CaptureOutcome, CaptureSession, DragMode, HitTarget, PolylineHit, ResizeHandle,
-    ShapeHit, TopBadgeButton,
+    ShapeHit, TextHit, TopBadgeButton,
 };
 use crate::size_editor::SizeEditorHit;
 use crate::text_engine::draw_runs_bgra;
@@ -656,8 +656,10 @@ impl OverlayShared {
         let core = self.core.as_ref()?;
         let mb = core.session.monitors.get(monitor_index)?.bounds;
         if let Some(edit) = &core.session.canvas.editing_text {
-            if mb.contains(edit.pos) {
-                return Some((edit.pos.x - mb.x, edit.pos.y - mb.y, edit.font_size.max(14)));
+            let rect = edit.box_rect();
+            let anchor = PhysicalPoint::new(rect.x, rect.bottom());
+            if mb.contains(edit.pos) || mb.contains(anchor) {
+                return Some((rect.x - mb.x, rect.bottom() - mb.y, edit.font_size.max(14)));
             }
         }
         if core.session.canvas.editing_watermark {
@@ -742,6 +744,19 @@ impl OverlayShared {
             OverlayCursor::Hand
         } else if s.point_in_toolbar_menu(gp) {
             OverlayCursor::Arrow
+        } else if let Some(hit) = s.hit_active_text(gp) {
+            match hit {
+                TextHit::LeftHandle | TextHit::RightHandle => OverlayCursor::SizeEw,
+                TextHit::Border => OverlayCursor::SizeAll,
+                TextHit::Inside => OverlayCursor::IBeam,
+            }
+        } else if matches!(
+            s.drag,
+            DragMode::MovingText { .. } | DragMode::MovingStep { .. }
+        ) {
+            OverlayCursor::SizeAll
+        } else if matches!(s.drag, DragMode::ResizingText { .. }) {
+            OverlayCursor::SizeEw
         } else if let Some(hit) = s
             .hit_active_shape(gp)
             .or_else(|| s.hit_active_mosaic_rect(gp))
@@ -761,6 +776,23 @@ impl OverlayShared {
                 PolylineHit::Vertex(_) | PolylineHit::CurveControl(_) => OverlayCursor::Hand,
                 PolylineHit::Segment => OverlayCursor::SizeAll,
             }
+        } else if s.hit_test(gp) == HitTarget::Inside
+            && match s.canvas.active_tool {
+                Some(ToolKind::Text) => s.canvas.has_text_at(gp),
+                Some(ToolKind::Arrow) => s.canvas.has_arrow_at(gp),
+                Some(ToolKind::Shape) => s.canvas.has_shape_at(gp),
+                Some(ToolKind::Polyline) => {
+                    !s.canvas.is_drawing_polyline() && s.canvas.has_polyline_at(gp)
+                }
+                Some(ToolKind::Mosaic) => {
+                    s.canvas.mosaic_mode == crate::canvas::StrokeMode::Rect
+                        && s.canvas.has_mosaic_rect_at(gp)
+                }
+                Some(ToolKind::Step) => s.canvas.has_step_at(gp),
+                _ => false,
+            }
+        {
+            OverlayCursor::SizeAll
         } else if s.ocr_overlay.is_ready() && s.ocr_overlay.hovered_chip.is_some() {
             OverlayCursor::Hand
         } else if (s.ocr_overlay.is_ready()

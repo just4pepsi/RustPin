@@ -10,7 +10,7 @@ use std::sync::{Mutex, OnceLock};
 
 use parley::{
     Alignment, AlignmentOptions, FontContext, FontFamily, FontFamilyName, FontStyle, FontWeight,
-    GenericFamily, Layout, LayoutContext, PositionedLayoutItem, StyleProperty,
+    GenericFamily, Layout, LayoutContext, OverflowWrap, PositionedLayoutItem, StyleProperty,
 };
 use rustpin_core::{PhysicalRect, Rgba};
 use swash::scale::{Render, ScaleContext, Source, StrikeWith};
@@ -39,7 +39,6 @@ struct ParleyEngine {
     layout_cx: LayoutContext<()>,
     scale_cx: ScaleContext,
     width_cache: HashMap<(TextStyle, u32, String), f32>,
-    caret_cache: HashMap<(i32, bool, bool), (i32, i32)>,
     glyph_cache: HashMap<GlyphCacheKey, Option<CachedGlyph>>,
 }
 
@@ -60,7 +59,6 @@ impl ParleyEngine {
             layout_cx: LayoutContext::new(),
             scale_cx: ScaleContext::new(),
             width_cache: HashMap::new(),
-            caret_cache: HashMap::new(),
             glyph_cache: HashMap::new(),
         }
     }
@@ -98,6 +96,10 @@ impl ParleyEngine {
         } else {
             FontStyle::Normal
         }));
+        if max_width.is_some() {
+            // 开启应急断词，确保长英文单词或 URL 超出文本框宽度时同样可靠自动换行。
+            builder.push_default(StyleProperty::OverflowWrap(OverflowWrap::Anywhere));
+        }
         let mut layout = builder.build(text);
         layout.break_all_lines(max_width);
         layout.align(Alignment::Start, AlignmentOptions::default());
@@ -144,9 +146,9 @@ impl ParleyEngine {
             renderer.embolden(style.embolden);
         }
         if let Some(angle_deg) = style.skew {
-            let shear = angle_deg.to_radians().tan();
+            // zeno::Transform::skew 内部会对传入角度取 tan()，此处直接传入角度避免双重 tan 扭曲。
             renderer.transform(Some(swash::zeno::Transform::skew(
-                swash::zeno::Angle::from_radians(shear),
+                swash::zeno::Angle::from_degrees(angle_deg),
                 swash::zeno::Angle::ZERO,
             )));
         }
@@ -368,14 +370,48 @@ fn collect_placed_glyphs(
     out
 }
 
-/// 跨平台生成灰度抗锯齿文字 Alpha 掩码（`R=G=B` 无彩边），供标注文字/水印/序号与键鼠 HUD 共用。
-pub fn rasterize_text_mask(
+/// 跨平台测量画布标注文字（支持粗斜体与按宽度自动换行）的排版尺寸 `(width, height)`。
+pub fn measure_canvas_text_parley(
+    text: &str,
+    font_px: f32,
+    bold: bool,
+    italic: bool,
+    max_width: Option<f32>,
+) -> (f32, f32) {
+    let px = font_px.max(10.0);
+    if text.is_empty() {
+        return (0.0, (px * 1.32).ceil());
+    }
+    with_engine(|eng| {
+        let weight = if bold {
+            FontWeight::BOLD
+        } else {
+            FontWeight::NORMAL
+        };
+        let layout = eng.build_layout(
+            text,
+            px,
+            weight,
+            italic,
+            false,
+            max_width.map(|w| w.max(16.0)),
+        );
+        let w = layout.full_width().max(layout.width());
+        let h = layout.height().max(px * 1.2);
+        (w, h)
+    })
+}
+
+/// 跨平台生成灰度抗锯齿文字 Alpha 掩码（`R=G=B` 无彩边），支持单行或按最大宽度自动换行。
+/// 返回 `(mask, width, height, offset_x, offset_y)`，其中 `offset_x/offset_y` 为布局原点在掩码中的像素偏移。
+pub fn rasterize_text_mask_wrapped(
     text: &str,
     font_px: i32,
     bold: bool,
     italic: bool,
+    max_width: Option<f32>,
     centered: bool,
-) -> Option<(Vec<u8>, usize, usize)> {
+) -> Option<(Vec<u8>, usize, usize, i32, i32)> {
     if text.is_empty() {
         return None;
     }
@@ -385,7 +421,14 @@ pub fn rasterize_text_mask(
         } else {
             FontWeight::NORMAL
         };
-        let layout = eng.build_layout(text, font_px.max(10) as f32, weight, italic, false, None);
+        let layout = eng.build_layout(
+            text,
+            font_px.max(10) as f32,
+            weight,
+            italic,
+            false,
+            max_width.map(|w| w.max(16.0)),
+        );
         let text_w = layout.full_width().max(layout.width()).ceil() as i32;
         let text_h = layout.height().ceil() as i32;
         let glyphs = collect_placed_glyphs(&mut eng.scale_cx, &mut eng.glyph_cache, &layout);
@@ -403,8 +446,8 @@ pub fn rasterize_text_mask(
 
         let pad_x = if italic { (font_px / 6).max(3) } else { 2 };
         let pad_y = 2i32;
-        let w = (max_x - min_x + pad_x * 2).clamp(4, 2048);
-        let h = (max_y - min_y + pad_y * 2).clamp(4, 512);
+        let w = (max_x - min_x + pad_x * 2).clamp(4, 4096);
+        let h = (max_y - min_y + pad_y * 2).clamp(4, 4096);
         let off_x = if centered {
             (w - text_w) / 2
         } else {
@@ -436,50 +479,20 @@ pub fn rasterize_text_mask(
                 }
             }
         }
-        Some((mask, w as usize, h as usize))
+        Some((mask, w as usize, h as usize, off_x, off_y))
     })
 }
 
-/// 测量单行文本光标 `|` 视觉中心相对 [`rasterize_text_mask`] 掩码左上角的像素偏移。
-pub fn measure_text_caret_offset(font_px: i32, bold: bool, italic: bool) -> (i32, i32) {
-    let px = font_px.max(10);
-    if let Some(cached) = with_engine(|eng| eng.caret_cache.get(&(px, bold, italic)).copied()) {
-        return cached;
-    }
-    let offset = if let Some((mask, mw, mh)) = rasterize_text_mask("|", px, bold, italic, false) {
-        let mut min_x = mw;
-        let mut max_x = 0usize;
-        let mut min_y = mh;
-        let mut max_y = 0usize;
-        for y in 0..mh {
-            let row = y * mw;
-            for x in 0..mw {
-                if mask[row + x] > 16 {
-                    min_x = min_x.min(x);
-                    max_x = max_x.max(x);
-                    min_y = min_y.min(y);
-                    max_y = max_y.max(y);
-                }
-            }
-        }
-        if min_x <= max_x && min_y <= max_y {
-            (
-                ((min_x + max_x) as f32 * 0.5).round() as i32,
-                ((min_y + max_y) as f32 * 0.5).round() as i32,
-            )
-        } else {
-            (2, (mh as f32 * 0.5).round() as i32)
-        }
-    } else {
-        (2, (px as f32 * 0.68).round() as i32)
-    };
-    with_engine(|eng| {
-        if eng.caret_cache.len() >= 64 {
-            eng.caret_cache.clear();
-        }
-        eng.caret_cache.insert((px, bold, italic), offset);
-    });
-    offset
+/// 跨平台生成灰度抗锯齿文字 Alpha 掩码（`R=G=B` 无彩边），供标注文字/水印/序号与键鼠 HUD 共用。
+pub fn rasterize_text_mask(
+    text: &str,
+    font_px: i32,
+    bold: bool,
+    italic: bool,
+    centered: bool,
+) -> Option<(Vec<u8>, usize, usize)> {
+    rasterize_text_mask_wrapped(text, font_px, bold, italic, None, centered)
+        .map(|(mask, w, h, _, _)| (mask, w, h))
 }
 
 /// 在纯 BGRA 像素缓冲上绘制多行自动换行文本（供全平台剪贴板贴图卡片等使用）。

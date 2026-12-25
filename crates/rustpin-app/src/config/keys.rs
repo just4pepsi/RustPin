@@ -91,6 +91,7 @@ pub(super) const fn arrow_style_key(s: ArrowStyle) -> &'static str {
         ArrowStyle::FilledSingle => "filled_single",
         ArrowStyle::FilledDouble => "filled_double",
         ArrowStyle::Tapered => "tapered",
+        ArrowStyle::TaperedHollow => "tapered_hollow",
         ArrowStyle::Dimension => "dimension",
         ArrowStyle::DimensionArrow => "dimension_arrow",
     }
@@ -102,6 +103,7 @@ pub(super) fn parse_arrow_style(s: &str) -> ArrowStyle {
         "filled_single" => ArrowStyle::FilledSingle,
         "filled_double" => ArrowStyle::FilledDouble,
         "tapered" => ArrowStyle::Tapered,
+        "tapered_hollow" => ArrowStyle::TaperedHollow,
         "dimension" => ArrowStyle::Dimension,
         "dimension_arrow" => ArrowStyle::DimensionArrow,
         _ => ArrowStyle::OpenSingle,

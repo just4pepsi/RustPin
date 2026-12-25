@@ -807,6 +807,10 @@ impl CaptureSession {
                 | DragMode::MovingPolylineVertex { .. }
                 | DragMode::BendingPolylineSegment { .. }
                 | DragMode::MovingPolyline { .. }
+                | DragMode::CreatingTextBox { .. }
+                | DragMode::MovingText { .. }
+                | DragMode::ResizingText { .. }
+                | DragMode::MovingStep { .. }
                 | DragMode::MovingWatermark { .. }
                 | DragMode::AdjustingCornerRadius
                 | DragMode::Sliding(_)
@@ -1132,5 +1136,273 @@ mod tests {
         assert!(session.canvas.active_tool.is_none());
         assert_eq!(session.on_right_click(), Some(CaptureOutcome::Cancelled));
         assert_eq!(session.selection, Some(sel));
+    }
+
+    #[test]
+    fn text_box_auto_wraps_at_selection_edge_and_supports_enter_newline() {
+        let mut session = dummy_demo_session();
+        session.selection = Some(PhysicalRect::new(100, 100, 320, 300));
+        session.canvas.select_tool(ToolKind::Text);
+        session.canvas.text_size = 28;
+
+        // 单击选区右侧附近创建文本框，可用宽度受选区右边界约束。
+        session.on_left_down(PhysicalPoint::new(260, 160));
+        session.on_left_up(PhysicalPoint::new(260, 160));
+        let (max_width, initial_box) = {
+            let edit_init = session
+                .canvas
+                .editing_text
+                .as_ref()
+                .expect("text edit opened");
+            assert!(!edit_init.fixed_width);
+            assert!(edit_init.max_width <= 160);
+            (edit_init.max_width, edit_init.box_rect())
+        };
+
+        // 连续输入长文本，超出框选右边界后自动换行并增高，同时宽度不越界。
+        for ch in "这是一段很长很长的自动换行测试文本ABCDEFGHIJKLMNOPQRSTUVWXYZ".chars()
+        {
+            assert!(session.canvas.push_text_char(ch));
+        }
+        let wrapped_box = session.canvas.editing_text.as_ref().unwrap().box_rect();
+        assert!(
+            wrapped_box.width <= max_width,
+            "wrapped box width {} exceeded max_width {}",
+            wrapped_box.width,
+            max_width
+        );
+        assert!(
+            wrapped_box.height > initial_box.height + 20,
+            "expected wrapped text box height {} > initial {}",
+            wrapped_box.height,
+            initial_box.height
+        );
+
+        // Enter 插入手动换行而非直接提交。
+        let before_nl = wrapped_box.height;
+        assert!(session.canvas.push_text_char('\n'));
+        assert!(session.canvas.editing_text.is_some());
+        let after_nl = session
+            .canvas
+            .editing_text
+            .as_ref()
+            .unwrap()
+            .box_rect()
+            .height;
+        assert!(after_nl > before_nl);
+
+        // 提交后虚线编辑框消失，仅保留文字图元。
+        session.canvas.commit_text();
+        assert!(session.canvas.active_text_box().is_none());
+        assert_eq!(session.canvas.items.len(), 1);
+    }
+
+    #[test]
+    fn mode_scoped_secondary_editing_isolates_text_arrow_and_shape() {
+        let mut session = dummy_demo_session();
+        session.selection = Some(PhysicalRect::new(0, 0, 1200, 800));
+
+        // 1. 放一个矩形、两个箭头、两个文本框。
+        session.canvas.select_tool(ToolKind::Shape);
+        session.on_left_down(PhysicalPoint::new(50, 50));
+        session.on_mouse_move(PhysicalPoint::new(200, 180));
+        session.on_left_up(PhysicalPoint::new(200, 180));
+
+        session.canvas.select_tool(ToolKind::Arrow);
+        session.on_left_down(PhysicalPoint::new(300, 100));
+        session.on_mouse_move(PhysicalPoint::new(500, 100));
+        session.on_left_up(PhysicalPoint::new(500, 100));
+        assert_eq!(session.drag, DragMode::Idle);
+
+        session.on_left_down(PhysicalPoint::new(300, 220));
+        session.on_mouse_move(PhysicalPoint::new(500, 220));
+        session.on_left_up(PhysicalPoint::new(500, 220));
+        assert_eq!(session.drag, DragMode::Idle);
+
+        session.canvas.select_tool(ToolKind::Text);
+        session.canvas.text_size = 26;
+        session.canvas.text_bold = false;
+        session.canvas.text_italic = false;
+        session
+            .canvas
+            .begin_text_box(PhysicalPoint::new(600, 100), 260, true);
+        for ch in "第一行文字\n第二行文字".chars() {
+            session.canvas.push_text_char(ch);
+        }
+        session.canvas.commit_text();
+
+        // 2. 文本模式下点击矩形与箭头，不能选中或移动它们；点击文本框可以选中并拖动二次编辑。
+        let shape_before = match &session.canvas.items[0] {
+            crate::canvas::Annotation::Shape { rect, .. } => *rect,
+            _ => panic!("expected shape"),
+        };
+        session.on_left_down(PhysicalPoint::new(50, 100));
+        session.on_mouse_move(PhysicalPoint::new(100, 150));
+        session.on_left_up(PhysicalPoint::new(100, 150));
+        // 刚刚拖拽新建了空文本框，先提交（空文本丢弃）。
+        session.canvas.commit_text();
+        let shape_after = match &session.canvas.items[0] {
+            crate::canvas::Annotation::Shape { rect, .. } => *rect,
+            _ => panic!("expected shape"),
+        };
+        assert_eq!(shape_before, shape_after, "Text mode must not move shapes");
+
+        // 点击已有文本框内部 -> 选中并拖动二次编辑。
+        session.on_left_down(PhysicalPoint::new(640, 120));
+        assert!(matches!(session.drag, DragMode::MovingText { .. }));
+        session.on_mouse_move(PhysicalPoint::new(690, 170));
+        session.on_left_up(PhysicalPoint::new(690, 170));
+        assert_eq!(session.drag, DragMode::Idle);
+        let edited = session
+            .canvas
+            .editing_text
+            .as_ref()
+            .expect("text selected for re-edit");
+        assert_eq!(edited.pos, PhysicalPoint::new(650, 150));
+
+        // 切换粗体/斜体作用于整个文本框（且不偏移坐标），提交后持久化回原图元。
+        session.canvas.toggle_text_bold();
+        session.canvas.toggle_text_italic();
+        let edited_styled = session.canvas.editing_text.as_ref().unwrap();
+        assert!(edited_styled.bold && edited_styled.italic);
+        assert_eq!(edited_styled.pos, PhysicalPoint::new(650, 150));
+        session.canvas.commit_text();
+        match &session.canvas.items[3] {
+            crate::canvas::Annotation::Text {
+                pos,
+                bold,
+                italic,
+                text,
+                ..
+            } => {
+                assert_eq!(*pos, PhysicalPoint::new(650, 150));
+                assert!(*bold && *italic);
+                assert_eq!(text, "第一行文字\n第二行文字");
+            }
+            _ => panic!("expected updated text annotation"),
+        }
+
+        // 3. 箭头模式下点击第一支箭头可重新选中并拖动，点击文本框不会拖动文本框。
+        session.canvas.select_tool(ToolKind::Arrow);
+        session.on_left_down(PhysicalPoint::new(400, 100));
+        assert!(matches!(session.drag, DragMode::MovingArrow { .. }));
+        session.on_mouse_move(PhysicalPoint::new(420, 130));
+        session.on_left_up(PhysicalPoint::new(420, 130));
+        assert_eq!(
+            session.drag,
+            DragMode::Idle,
+            "mouse up must return drag to Idle"
+        );
+        match &session.canvas.items[1] {
+            crate::canvas::Annotation::Arrow { start, end, .. } => {
+                assert_eq!(*start, PhysicalPoint::new(320, 130));
+                assert_eq!(*end, PhysicalPoint::new(520, 130));
+            }
+            _ => panic!("expected moved arrow"),
+        }
+
+        // 4. 校验粗体/斜体/描边样式按钮提示文案已配置。
+        assert_eq!(StyleWidget::TextBold.tooltip_label(), Some("加粗"));
+        assert_eq!(StyleWidget::TextItalic.tooltip_label(), Some("斜体"));
+        assert_eq!(StyleWidget::TextOutline.tooltip_label(), Some("文字描边"));
+    }
+
+    #[test]
+    fn text_bold_and_italic_render_distinctly_for_entire_box() {
+        fn render_text_ink(bold: bool, italic: bool) -> (f64, f64, f64) {
+            let mut canvas = AnnotationCanvas::default();
+            canvas.items.push(crate::canvas::Annotation::Text {
+                pos: PhysicalPoint::new(20, 20),
+                max_width: 300,
+                fixed_width: true,
+                text: "测试文字\nAbc123".into(),
+                color: Rgba::new(0x00, 0x00, 0x00, 0xFF),
+                font_size: 36,
+                bold,
+                italic,
+                outline: false,
+            });
+            let (w, h) = (360usize, 180usize);
+            let mut bgra = vec![0xFFu8; w * h * 4];
+            canvas.render_onto(&mut bgra, w, h, PhysicalPoint::new(0, 0), None, None);
+            let mut total_ink = 0.0f64;
+            let mut top_sum_x = 0.0f64;
+            let mut top_w = 0.0f64;
+            let mut bot_sum_x = 0.0f64;
+            let mut bot_w = 0.0f64;
+            for y in 0..h {
+                for x in 0..w {
+                    let ink = (255.0 - bgra[(y * w + x) * 4] as f64) / 255.0;
+                    if ink > 0.05 {
+                        total_ink += ink;
+                        // 取第一行文字上下半部计算质心横向偏移，验证斜体向右倾斜。
+                        if (26..42).contains(&y) {
+                            top_sum_x += x as f64 * ink;
+                            top_w += ink;
+                        } else if (48..64).contains(&y) {
+                            bot_sum_x += x as f64 * ink;
+                            bot_w += ink;
+                        }
+                    }
+                }
+            }
+            let top_cx = if top_w > 0.0 { top_sum_x / top_w } else { 0.0 };
+            let bot_cx = if bot_w > 0.0 { bot_sum_x / bot_w } else { 0.0 };
+            (total_ink, top_cx, bot_cx)
+        }
+
+        let (norm_ink, norm_top, norm_bot) = render_text_ink(false, false);
+        let (bold_ink, _, _) = render_text_ink(true, false);
+        let (_, ital_top, ital_bot) = render_text_ink(false, true);
+
+        assert!(
+            bold_ink > norm_ink * 1.15,
+            "bold ink ({bold_ink:.1}) should be visibly heavier than normal ({norm_ink:.1})"
+        );
+        let norm_slant = norm_top - norm_bot;
+        let ital_slant = ital_top - ital_bot;
+        assert!(
+            ital_slant > norm_slant + 2.0,
+            "italic top-vs-bottom x shift ({ital_slant:.2}) should lean right vs normal ({norm_slant:.2})"
+        );
+
+        // 同时验证 Parley + Swash 软件光栅化路径的粗体与斜体。
+        let (m_norm, _, _, _, _) = crate::text::rasterize_text_mask_wrapped(
+            "测试Abc",
+            36,
+            false,
+            false,
+            Some(280.0),
+            false,
+        )
+        .unwrap();
+        let (m_bold, _, _, _, _) = crate::text::rasterize_text_mask_wrapped(
+            "测试Abc",
+            36,
+            true,
+            false,
+            Some(280.0),
+            false,
+        )
+        .unwrap();
+        let (m_ital, iw, ih, _, _) = crate::text::rasterize_text_mask_wrapped(
+            "测试Abc",
+            36,
+            false,
+            true,
+            Some(280.0),
+            false,
+        )
+        .unwrap();
+        let sum_norm: u64 = m_norm.iter().map(|&v| v as u64).sum();
+        let sum_bold: u64 = m_bold.iter().map(|&v| v as u64).sum();
+        assert!(
+            sum_bold > sum_norm * 115 / 100,
+            "Parley bold ink ({sum_bold}) should exceed normal ({sum_norm})"
+        );
+        assert!(
+            iw > 0 && ih > 0 && m_ital != m_norm,
+            "Parley italic mask should differ from normal"
+        );
     }
 }

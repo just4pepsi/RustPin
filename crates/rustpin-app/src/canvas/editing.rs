@@ -4,8 +4,8 @@ use rustpin_core::{PhysicalPoint, PhysicalRect, Rgba};
 
 use super::draw::{dist_to_segment, snap_45_degrees};
 use super::types::{
-    compute_text_edit_pos, Annotation, ArrowStyle, LineStyle, MosaicEffect, PolylineDraft,
-    ShapeKind, StepFormat, StrokeMode, ToolKind,
+    compute_text_box_rect, Annotation, ArrowStyle, LineStyle, MosaicEffect, PolylineDraft,
+    ShapeKind, StepFormat, StrokeMode, TextEdit, ToolKind, TEXT_BOX_MIN_WIDTH,
 };
 use super::{dist_to_quad_bezier, AnnotationCanvas};
 
@@ -136,6 +136,25 @@ impl AnnotationCanvas {
             }) if points.len() >= 2 => Some((points.as_slice(), controls.as_slice())),
             _ => None,
         }
+    }
+
+    /// 判断点是否命中画布上任意已有折线/直线（供悬浮指针反馈）。
+    pub fn has_polyline_at(&self, pt: PhysicalPoint) -> bool {
+        self.items.iter().any(|item| match item {
+            Annotation::Polyline {
+                points,
+                controls,
+                thickness,
+                ..
+            } => {
+                let tol = (*thickness * 0.5 + 8.0).max(11.0);
+                points.windows(2).enumerate().any(|(seg_idx, w)| {
+                    let ctrl = controls.get(seg_idx).copied().flatten();
+                    dist_to_quad_bezier(pt, w[0], ctrl, w[1]) <= tol
+                })
+            }
+            _ => false,
+        })
     }
 
     /// 点击画布上任意已有折线/直线时将其重新选中，并同步样式条颜色、粗细与线型。
@@ -448,6 +467,20 @@ impl AnnotationCanvas {
         }
     }
 
+    /// 判断点是否命中画布上任意已有图形（供图形模式下悬浮指针反馈）。
+    pub fn has_shape_at(&self, pt: PhysicalPoint) -> bool {
+        self.items.iter().any(|item| match item {
+            Annotation::Shape {
+                kind,
+                rect,
+                thickness,
+                filled,
+                ..
+            } => shape_hit_for_select(*kind, *rect, *thickness, *filled, pt),
+            _ => false,
+        })
+    }
+
     /// 点击画布上任意已有形状（实心/紧凑图形命中内部，大型空心框命中边框附近）将其重新选中并同步样式。
     pub fn select_shape_at(&mut self, pt: PhysicalPoint) -> Option<PhysicalRect> {
         let idx = self.items.iter().rposition(|item| match item {
@@ -498,6 +531,38 @@ impl AnnotationCanvas {
         }
     }
 
+    /// 判断点是否命中指定箭头图元（箭身或箭头端翼附近均可可靠命中）。
+    fn arrow_hit_for_select(
+        start: PhysicalPoint,
+        end: PhysicalPoint,
+        control: Option<PhysicalPoint>,
+        thickness: f32,
+        pt: PhysicalPoint,
+    ) -> bool {
+        let tol = (thickness * 0.65 + 10.0).max(14.0);
+        if dist_to_quad_bezier(pt, start, control, end) <= tol {
+            return true;
+        }
+        let head_r = (thickness * 2.2).clamp(14.0, 36.0);
+        let d_end = ((pt.x - end.x) as f32).hypot((pt.y - end.y) as f32);
+        let d_start = ((pt.x - start.x) as f32).hypot((pt.y - start.y) as f32);
+        d_end <= head_r || d_start <= head_r
+    }
+
+    /// 判断点是否命中画布上任意已有箭头（供箭头模式下悬浮指针反馈）。
+    pub fn has_arrow_at(&self, pt: PhysicalPoint) -> bool {
+        self.items.iter().any(|item| match item {
+            Annotation::Arrow {
+                start,
+                end,
+                control,
+                thickness,
+                ..
+            } => Self::arrow_hit_for_select(*start, *end, *control, *thickness, pt),
+            _ => false,
+        })
+    }
+
     /// 点击画布上任意已有箭头时将其重新选中，并同步样式条参数（箭头样式、颜色、粗细）。
     pub fn select_arrow_at(
         &mut self,
@@ -510,10 +575,7 @@ impl AnnotationCanvas {
                 control,
                 thickness,
                 ..
-            } => {
-                let tol = (*thickness * 0.5 + 9.0).max(12.0);
-                dist_to_quad_bezier(pt, *start, *control, *end) <= tol
-            }
+            } => Self::arrow_hit_for_select(*start, *end, *control, *thickness, pt),
             _ => false,
         })?;
         self.last_drawn_index = Some(idx);
@@ -570,6 +632,18 @@ impl AnnotationCanvas {
             }) => Some(*rect),
             _ => None,
         }
+    }
+
+    /// 判断点是否命中画布上任意已有框选马赛克（供马赛克模式下悬浮指针反馈）。
+    pub fn has_mosaic_rect_at(&self, pt: PhysicalPoint) -> bool {
+        self.items.iter().any(|item| match item {
+            Annotation::Mosaic {
+                mode: StrokeMode::Rect,
+                rect,
+                ..
+            } => rect.contains(pt),
+            _ => false,
+        })
     }
 
     /// 点击已有框选马赛克区域时将其重新选中并同步样式条参数，便于二次移动或缩放打码区。
@@ -675,6 +749,204 @@ impl AnnotationCanvas {
         }
     }
 
+    /// 返回当前正在编辑或正在框选创建的文本框外框矩形（供绘制虚线边框与左右宽度缩放控点）。
+    pub fn active_text_box(&self) -> Option<PhysicalRect> {
+        if self.active_tool != Some(ToolKind::Text) {
+            return None;
+        }
+        if let Some(draft_rc) = self.text_draft_rect {
+            return Some(draft_rc);
+        }
+        self.editing_text.as_ref().map(TextEdit::box_rect)
+    }
+
+    /// 返回当前正在编辑中的文本框外框矩形（不含新建框选预览态）。
+    pub fn editing_text_box(&self) -> Option<PhysicalRect> {
+        if self.active_tool != Some(ToolKind::Text) {
+            return None;
+        }
+        self.editing_text.as_ref().map(TextEdit::box_rect)
+    }
+
+    fn find_text_at(&self, pt: PhysicalPoint, skip_idx: Option<usize>) -> Option<usize> {
+        const PAD: i32 = 4;
+        self.items.iter().enumerate().rposition(|(idx, item)| {
+            if Some(idx) == skip_idx {
+                return false;
+            }
+            match item {
+                Annotation::Text {
+                    pos,
+                    max_width,
+                    fixed_width,
+                    text,
+                    font_size,
+                    bold,
+                    italic,
+                    ..
+                } => {
+                    let r = compute_text_box_rect(
+                        *pos,
+                        *max_width,
+                        *fixed_width,
+                        text,
+                        *font_size,
+                        *bold,
+                        *italic,
+                        false,
+                    );
+                    pt.x >= r.x - PAD
+                        && pt.x <= r.right() + PAD
+                        && pt.y >= r.y - PAD
+                        && pt.y <= r.bottom() + PAD
+                }
+                _ => false,
+            }
+        })
+    }
+
+    /// 判断点是否命中画布上任意已有未编辑文字标注（仅匹配 Text，供文本模式下悬浮指针反馈）。
+    pub fn has_text_at(&self, pt: PhysicalPoint) -> bool {
+        let editing_idx = self.editing_text.as_ref().and_then(|e| e.editing_index);
+        self.find_text_at(pt, editing_idx).is_some()
+    }
+
+    /// 在文本模式下点击画布上任意已有文字标注时将其重新打开进入二次编辑态，并同步样式条参数。
+    /// 严格只匹配 `Annotation::Text`，不会选中矩形/箭头/折线等其他图元。
+    pub fn select_text_at(&mut self, pt: PhysicalPoint) -> Option<PhysicalRect> {
+        let current_idx = self.editing_text.as_ref().and_then(|e| e.editing_index);
+        self.find_text_at(pt, current_idx)?;
+        self.commit_text();
+        let idx = self.find_text_at(pt, None)?;
+        let Annotation::Text {
+            pos,
+            max_width,
+            fixed_width,
+            text,
+            color,
+            font_size,
+            bold,
+            italic,
+            outline,
+        } = self.items[idx].clone()
+        else {
+            return None;
+        };
+        self.color = color;
+        self.text_size = font_size;
+        self.text_bold = bold;
+        self.text_italic = italic;
+        self.text_outline = outline;
+        let edit = TextEdit {
+            pos,
+            max_width,
+            fixed_width,
+            text,
+            color,
+            font_size,
+            bold,
+            italic,
+            outline,
+            editing_index: Some(idx),
+        };
+        let rect = edit.box_rect();
+        self.editing_text = Some(edit);
+        self.last_drawn_index = None;
+        Some(rect)
+    }
+
+    /// 拖动当前编辑中的文本框位置（自动限制在选区范围内并同步调整最大换行宽度）。
+    pub fn move_editing_text(&mut self, next_pos: PhysicalPoint, clamp_bounds: PhysicalRect) {
+        let Some(edit) = self.editing_text.as_mut() else {
+            return;
+        };
+        let cur_rect = edit.box_rect();
+        let max_x = (clamp_bounds.right() - cur_rect.width.min(clamp_bounds.width) as i32)
+            .max(clamp_bounds.x);
+        let max_y = (clamp_bounds.bottom() - cur_rect.height.min(clamp_bounds.height) as i32)
+            .max(clamp_bounds.y);
+        let nx = next_pos.x.clamp(clamp_bounds.x, max_x);
+        let ny = next_pos.y.clamp(clamp_bounds.y, max_y);
+        edit.pos = PhysicalPoint::new(nx, ny);
+        let avail_w = (clamp_bounds.right() - nx).max(TEXT_BOX_MIN_WIDTH as i32) as u32;
+        if edit.fixed_width {
+            edit.max_width = edit.max_width.clamp(TEXT_BOX_MIN_WIDTH, avail_w);
+        } else {
+            edit.max_width = avail_w;
+        }
+    }
+
+    /// 拖拽文本框左右控点调节自动换行宽度（同时锁定为固定宽度模式）。
+    pub fn resize_editing_text_width(&mut self, next_x: i32, next_width: u32) {
+        let Some(edit) = self.editing_text.as_mut() else {
+            return;
+        };
+        edit.pos.x = next_x;
+        edit.max_width = next_width.max(TEXT_BOX_MIN_WIDTH);
+        edit.fixed_width = true;
+    }
+
+    /// 返回当前活动序号标注 `(center, size)`（供序号模式悬浮与二次移动）。
+    pub fn active_step(&self) -> Option<(PhysicalPoint, u32)> {
+        if self.active_tool != Some(ToolKind::Step) || self.draft.is_some() {
+            return None;
+        }
+        match self.last_drawn_index.and_then(|i| self.items.get(i)) {
+            Some(Annotation::Step { center, size, .. }) => Some((*center, *size)),
+            _ => None,
+        }
+    }
+
+    /// 判断点是否命中画布上任意已有序号标注（供序号模式下悬浮指针反馈）。
+    pub fn has_step_at(&self, pt: PhysicalPoint) -> bool {
+        self.items.iter().any(|item| match item {
+            Annotation::Step { center, size, .. } => {
+                let r = (*size as f32 * 0.5 + 4.0).max(12.0);
+                let dx = (pt.x - center.x) as f32;
+                let dy = (pt.y - center.y) as f32;
+                dx * dx + dy * dy <= r * r
+            }
+            _ => false,
+        })
+    }
+
+    /// 在序号模式下点击已有序号标注时重新选中并同步样式条参数，便于拖拽二次微调位置。
+    pub fn select_step_at(&mut self, pt: PhysicalPoint) -> Option<PhysicalPoint> {
+        let idx = self.items.iter().rposition(|item| match item {
+            Annotation::Step { center, size, .. } => {
+                let r = (*size as f32 * 0.5 + 4.0).max(12.0);
+                let dx = (pt.x - center.x) as f32;
+                let dy = (pt.y - center.y) as f32;
+                dx * dx + dy * dy <= r * r
+            }
+            _ => false,
+        })?;
+        self.last_drawn_index = Some(idx);
+        if let Annotation::Step {
+            center,
+            format,
+            color,
+            size,
+            ..
+        } = &self.items[idx]
+        {
+            self.step_format = *format;
+            self.color = *color;
+            self.step_size = *size;
+            return Some(*center);
+        }
+        None
+    }
+
+    /// 更新当前活动序号标注的中心位置。
+    pub fn update_active_step_center(&mut self, next_center: PhysicalPoint) {
+        if let Some(Annotation::Step { center, .. }) =
+            self.last_drawn_index.and_then(|i| self.items.get_mut(i))
+        {
+            *center = next_center;
+        }
+    }
+
     pub fn toggle_text_bold(&mut self) {
         self.text_bold = !self.text_bold;
         self.sync_active_text();
@@ -690,6 +962,7 @@ impl AnnotationCanvas {
         self.sync_active_text();
     }
 
+    /// 将当前样式条的加粗/斜体/描边/字号/颜色同步应用到整个活动文本框的所有内容（不偏移文本框左上角位置）。
     fn sync_active_text(&mut self) {
         if let Some(edit) = self.editing_text.as_mut() {
             edit.bold = self.text_bold;
@@ -697,7 +970,6 @@ impl AnnotationCanvas {
             edit.outline = self.text_outline;
             edit.font_size = self.text_size;
             edit.color = self.color;
-            edit.pos = compute_text_edit_pos(edit.anchor, edit.font_size, edit.bold, edit.italic);
         } else if let Some(Annotation::Text {
             bold,
             italic,
@@ -879,6 +1151,7 @@ impl AnnotationCanvas {
         self.commit_polyline();
         self.commit_eraser_stroke();
         self.draft = None;
+        self.text_draft_rect = None;
         self.eraser_rect = None;
         self.last_drawn_index = None;
         if self.active_tool == Some(tool) {
@@ -903,6 +1176,7 @@ impl AnnotationCanvas {
         self.commit_polyline();
         self.commit_eraser_stroke();
         self.draft = None;
+        self.text_draft_rect = None;
         self.eraser_rect = None;
         self.last_drawn_index = None;
         self.active_tool = Some(tool);

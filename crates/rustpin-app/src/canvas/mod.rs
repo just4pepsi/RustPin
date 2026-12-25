@@ -37,6 +37,8 @@ pub struct AnnotationCanvas {
     pub draft: Option<Annotation>,
     pub polyline_draft: Option<PolylineDraft>,
     pub editing_text: Option<TextEdit>,
+    /// 文字工具按住拖拽新建自定义宽度文本框时的实时虚线预览矩形。
+    pub text_draft_rect: Option<PhysicalRect>,
     pub editing_watermark: bool,
     pub eraser_rect: Option<PhysicalRect>,
     pub palette: [Rgba; 6],
@@ -81,6 +83,7 @@ impl Default for AnnotationCanvas {
             draft: None,
             polyline_draft: None,
             editing_text: None,
+            text_draft_rect: None,
             editing_watermark: false,
             eraser_rect: None,
             palette: COLOR_PALETTE,
@@ -130,6 +133,7 @@ impl AnnotationCanvas {
             draft: self.draft.clone(),
             polyline_draft: self.polyline_draft.clone(),
             editing_text: self.editing_text.clone(),
+            text_draft_rect: self.text_draft_rect,
             eraser_rect: self.eraser_rect,
             ..Self::default()
         }
@@ -247,6 +251,7 @@ impl AnnotationCanvas {
 
     pub fn clear_annotations(&mut self) {
         self.editing_text = None;
+        self.text_draft_rect = None;
         self.editing_watermark = false;
         self.draft = None;
         self.polyline_draft = None;
@@ -293,7 +298,7 @@ impl AnnotationCanvas {
             return true;
         }
         if ch == '\r' || ch == '\n' {
-            self.commit_text();
+            edit.text.push('\n');
             return true;
         }
         if !ch.is_control() {
@@ -301,6 +306,58 @@ impl AnnotationCanvas {
             return true;
         }
         false
+    }
+
+    /// 向当前正在编辑的文本框或水印输入栏粘贴剪贴板文字。
+    pub fn paste_text(&mut self, raw: &str) -> bool {
+        if raw.is_empty() {
+            return false;
+        }
+        if self.editing_watermark {
+            let mut changed = false;
+            for ch in raw.chars() {
+                if !ch.is_control() && self.watermark_text.chars().count() < 32 {
+                    self.watermark_text.push(ch);
+                    changed = true;
+                }
+            }
+            if changed {
+                self.ensure_watermark();
+                self.sync_active_watermark();
+            }
+            return changed;
+        }
+        let Some(edit) = self.editing_text.as_mut() else {
+            return false;
+        };
+        let normalized = raw.replace("\r\n", "\n").replace('\r', "\n");
+        let mut changed = false;
+        for ch in normalized.chars() {
+            if ch == '\n' || !ch.is_control() {
+                edit.text.push(ch);
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    /// 在指定位置与自动换行宽度上限处打开一个新的文本输入框（自动提交前一个未保存文本框）。
+    pub fn begin_text_box(&mut self, pos: PhysicalPoint, max_width: u32, fixed_width: bool) {
+        self.commit_text();
+        self.text_draft_rect = None;
+        self.last_drawn_index = None;
+        self.editing_text = Some(TextEdit {
+            pos,
+            max_width: max_width.max(TEXT_BOX_MIN_WIDTH),
+            fixed_width,
+            text: String::new(),
+            color: self.color,
+            font_size: self.text_size,
+            bold: self.text_bold,
+            italic: self.text_italic,
+            outline: self.text_outline,
+            editing_index: None,
+        });
     }
 
     pub fn commit_text(&mut self) {
@@ -314,9 +371,70 @@ impl AnnotationCanvas {
         let Some(edit) = self.editing_text.take() else {
             return;
         };
+        if let Some(idx) = edit.editing_index {
+            if idx < self.items.len() {
+                let prev_items = self.items.clone();
+                let prev_next_step = self.next_step;
+                if edit.text.trim().is_empty() {
+                    self.items.remove(idx);
+                    self.redo_stack.clear();
+                    self.history_redo.clear();
+                    self.history_undo.push(UndoOp::ReplaceItems {
+                        items: prev_items,
+                        next_step: prev_next_step,
+                    });
+                } else {
+                    let changed = !matches!(
+                        &self.items[idx],
+                        Annotation::Text {
+                            pos,
+                            max_width,
+                            fixed_width,
+                            text,
+                            color,
+                            font_size,
+                            bold,
+                            italic,
+                            outline,
+                        } if *pos == edit.pos
+                            && *max_width == edit.max_width
+                            && *fixed_width == edit.fixed_width
+                            && *text == edit.text
+                            && *color == edit.color
+                            && *font_size == edit.font_size
+                            && *bold == edit.bold
+                            && *italic == edit.italic
+                            && *outline == edit.outline
+                    );
+                    if changed {
+                        self.items[idx] = Annotation::Text {
+                            pos: edit.pos,
+                            max_width: edit.max_width,
+                            fixed_width: edit.fixed_width,
+                            text: edit.text,
+                            color: edit.color,
+                            font_size: edit.font_size,
+                            bold: edit.bold,
+                            italic: edit.italic,
+                            outline: edit.outline,
+                        };
+                        self.redo_stack.clear();
+                        self.history_redo.clear();
+                        self.history_undo.push(UndoOp::ReplaceItems {
+                            items: prev_items,
+                            next_step: prev_next_step,
+                        });
+                    }
+                }
+            }
+            self.last_drawn_index = None;
+            return;
+        }
         if !edit.text.trim().is_empty() {
             self.push_item(Annotation::Text {
                 pos: edit.pos,
+                max_width: edit.max_width,
+                fixed_width: edit.fixed_width,
                 text: edit.text,
                 color: edit.color,
                 font_size: edit.font_size,
@@ -325,6 +443,8 @@ impl AnnotationCanvas {
                 outline: edit.outline,
             });
         }
+        // 提交后取消选中态，隐藏虚线编辑框；再次点击文本框可重新选中并二次编辑。
+        self.last_drawn_index = None;
     }
 
     pub fn begin_draw(&mut self, pt: PhysicalPoint) {
@@ -368,19 +488,9 @@ impl AnnotationCanvas {
                 });
             }
             ToolKind::Text => {
-                self.commit_text();
-                let pos =
-                    compute_text_edit_pos(pt, self.text_size, self.text_bold, self.text_italic);
-                self.editing_text = Some(TextEdit {
-                    anchor: pt,
-                    pos,
-                    text: String::new(),
-                    color: self.color,
-                    font_size: self.text_size,
-                    bold: self.text_bold,
-                    italic: self.text_italic,
-                    outline: self.text_outline,
-                });
+                let est_h = (self.text_size as f32 * 1.32).ceil() as i32 + TEXT_BOX_PAD_Y * 2;
+                let pos = PhysicalPoint::new(pt.x, pt.y - est_h / 2);
+                self.begin_text_box(pos, TEXT_BOX_DEFAULT_MAX_WIDTH, false);
             }
             ToolKind::Watermark => {
                 self.ensure_watermark();
@@ -685,6 +795,7 @@ impl AnnotationCanvas {
             || self.draft.is_some()
             || self.polyline_draft.is_some()
             || self.editing_text.is_some()
+            || self.text_draft_rect.is_some()
             || self.eraser_rect.is_some()
     }
 
@@ -712,9 +823,25 @@ impl AnnotationCanvas {
         }
         self.editing_text.is_some().hash(&mut h);
         if let Some(e) = &self.editing_text {
-            (e.pos.x, e.pos.y, e.font_size, e.bold, e.italic, e.outline).hash(&mut h);
+            (
+                e.pos.x,
+                e.pos.y,
+                e.max_width,
+                e.fixed_width,
+                e.font_size,
+                e.bold,
+                e.italic,
+                e.outline,
+                e.editing_index,
+            )
+                .hash(&mut h);
             (e.color.r, e.color.g, e.color.b, e.color.a).hash(&mut h);
             e.text.hash(&mut h);
+        }
+        if let Some(r) = self.text_draft_rect {
+            (1u8, r.x, r.y, r.width, r.height).hash(&mut h);
+        } else {
+            0u8.hash(&mut h);
         }
         if let Some(r) = self.eraser_rect {
             (1u8, r.x, r.y, r.width, r.height).hash(&mut h);
@@ -737,7 +864,40 @@ impl AnnotationCanvas {
         clip: Option<PhysicalRect>,
         watermark_origin: Option<PhysicalPoint>,
     ) {
-        for item in self.items.iter().chain(self.draft.iter()) {
+        let editing_idx = self.editing_text.as_ref().and_then(|e| e.editing_index);
+        for (idx, item) in self.items.iter().enumerate() {
+            if Some(idx) == editing_idx {
+                continue;
+            }
+            match item {
+                Annotation::Mosaic {
+                    mode,
+                    rect,
+                    points,
+                    brush_radius,
+                    effect,
+                    strength,
+                    cutouts,
+                } => {
+                    draw_mosaic_transparent_preview(
+                        *mode,
+                        *rect,
+                        points,
+                        *brush_radius,
+                        *effect,
+                        *strength,
+                        cutouts,
+                        bgra,
+                        width,
+                        height,
+                        origin,
+                        clip,
+                    );
+                }
+                _ => draw_annotation(item, bgra, width, height, origin, clip, watermark_origin),
+            }
+        }
+        if let Some(item) = &self.draft {
             match item {
                 Annotation::Mosaic {
                     mode,
@@ -784,7 +944,14 @@ impl AnnotationCanvas {
         if d2d::render_canvas_d2d(self, bgra, width, height, origin, clip, watermark_origin) {
             return;
         }
-        for item in self.items.iter().chain(self.draft.iter()) {
+        let editing_idx = self.editing_text.as_ref().and_then(|e| e.editing_index);
+        for (idx, item) in self.items.iter().enumerate() {
+            if Some(idx) == editing_idx {
+                continue;
+            }
+            draw_annotation(item, bgra, width, height, origin, clip, watermark_origin);
+        }
+        if let Some(item) = &self.draft {
             draw_annotation(item, bgra, width, height, origin, clip, watermark_origin);
         }
         self.render_draft_overlays(bgra, width, height, origin, clip);
@@ -908,6 +1075,7 @@ impl AnnotationCanvas {
             let display = format!("{}|", edit.text);
             draw_text_label(
                 edit.pos,
+                edit.max_width,
                 &display,
                 edit.color,
                 edit.font_size,
@@ -1068,6 +1236,8 @@ fn hash_annotation(item: &Annotation, h: &mut DefaultHasher) {
         }
         Annotation::Text {
             pos,
+            max_width,
+            fixed_width,
             text,
             color,
             font_size,
@@ -1076,7 +1246,17 @@ fn hash_annotation(item: &Annotation, h: &mut DefaultHasher) {
             outline,
         } => {
             3u8.hash(h);
-            (pos.x, pos.y, font_size, bold, italic, outline).hash(h);
+            (
+                pos.x,
+                pos.y,
+                max_width,
+                fixed_width,
+                font_size,
+                bold,
+                italic,
+                outline,
+            )
+                .hash(h);
             (color.r, color.g, color.b, color.a).hash(h);
             text.hash(h);
         }

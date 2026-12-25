@@ -34,7 +34,10 @@ use windows::Win32::Graphics::Gdi::{
 use crate::text::{create_canvas_text_layout, with_canvas_d2d};
 
 use super::draw::{draw_mosaic_annotation, draw_watermark_tile};
-use super::{Annotation, AnnotationCanvas, ArrowStyle, LineStyle, ShapeKind, StrokeMode, WHITE};
+use super::{
+    text_inner_wrap_width, Annotation, AnnotationCanvas, ArrowStyle, LineStyle, ShapeKind,
+    StrokeMode, TEXT_BOX_PAD_X, TEXT_BOX_PAD_Y, WHITE,
+};
 
 // 保留导入防止未来渐变扩展或编译校验告警
 #[allow(dead_code)]
@@ -276,7 +279,15 @@ pub(super) fn render_canvas_d2d(
 
         // 按精确 Z 序合并连续矢量批次送入 Direct2D，遇到像素特效（马赛克/水印）时先结束当前 D2D 批次
         // 并释放 `DWRITE_ENGINE` 借用，避免水印首次生成文字遮罩时触发线程级 RefCell 重入。
-        let all_items: Vec<&Annotation> = canvas.items.iter().chain(canvas.draft.iter()).collect();
+        let editing_idx = canvas.editing_text.as_ref().and_then(|e| e.editing_index);
+        let all_items: Vec<&Annotation> = canvas
+            .items
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| Some(*i) != editing_idx)
+            .map(|(_, item)| item)
+            .chain(canvas.draft.iter())
+            .collect();
         let mut cursor = 0usize;
         while cursor < all_items.len() {
             match all_items[cursor] {
@@ -454,6 +465,7 @@ pub(super) fn render_canvas_d2d(
                         brush,
                         set_text_mode,
                         edit.pos,
+                        edit.max_width,
                         &display,
                         edit.color,
                         edit.font_size,
@@ -646,7 +658,7 @@ unsafe fn draw_vector_item_d2d(
                 .round()
                 .clamp(11.0, 48.0);
             if let Some((layout, left, top, tw, th)) =
-                create_canvas_text_layout(dwrite, &label, font_px, true, false)
+                create_canvas_text_layout(dwrite, &label, font_px, true, false, None)
             {
                 set_text_mode(font_px);
                 brush.SetColor(&rgba_to_d2d(text_color));
@@ -663,12 +675,14 @@ unsafe fn draw_vector_item_d2d(
         }
         Annotation::Text {
             pos,
+            max_width,
             text,
             color,
             font_size,
             bold,
             italic,
             outline,
+            ..
         } => {
             draw_text_d2d(
                 dwrite,
@@ -676,6 +690,7 @@ unsafe fn draw_vector_item_d2d(
                 brush,
                 set_text_mode,
                 *pos,
+                *max_width,
                 text,
                 *color,
                 *font_size,
@@ -863,6 +878,9 @@ unsafe fn draw_arrow_d2d(
     brush.SetColor(&rgba_to_d2d(color));
 
     let draw_shaft_trimmed = |trim_start: f32, trim_end: f32| {
+        if trim_start + trim_end >= approx_len - 0.5 {
+            return;
+        }
         let t0 = (trim_start / approx_len.max(1.0)).clamp(0.0, 0.45);
         let t1 = (1.0 - trim_end / approx_len.max(1.0)).clamp(t0 + 0.02, 1.0);
         if let Some(c) = ctrl_f {
@@ -880,6 +898,9 @@ unsafe fn draw_arrow_d2d(
                 }
             }
         } else {
+            if trim_start + trim_end >= chord_len - 0.5 {
+                return;
+            }
             let p0 = D2D_POINT_2F {
                 x: s.x + base_ux * trim_start,
                 y: s.y + base_uy * trim_start,
@@ -951,17 +972,32 @@ unsafe fn draw_arrow_d2d(
     };
 
     match style {
-        ArrowStyle::Tapered => {
-            // 锥形单路径闭合多边形（支持直线与二次贝塞尔弯曲），一次 FillGeometry 彻底零接缝零锯齿。
-            let t1 = (1.0 - (head * 0.78) / approx_len.max(1.0)).clamp(0.1, 1.0);
+        ArrowStyle::Tapered | ArrowStyle::TaperedHollow => {
+            // 锥形单路径闭合多边形（支持直线与二次贝塞尔弯曲），实心一次 FillGeometry、空心一次 DrawGeometry 零接缝。
+            let hollow = style == ArrowStyle::TaperedHollow;
+            let eff_head = if hollow {
+                (thickness * 3.8).clamp(16.0, 62.0)
+            } else {
+                head
+            };
+            let eff_wing = if hollow { eff_head * 0.62 } else { wing };
+            let t1 = (1.0 - (eff_head * 0.78) / approx_len.max(1.0)).clamp(0.1, 1.0);
             let c_eff = ctrl_f.unwrap_or(D2D_POINT_2F {
                 x: (s.x + e.x) * 0.5,
                 y: (s.y + e.y) * 0.5,
             });
             let (q0, qc, q1) = sub_quad_bezier((s.x, s.y), (c_eff.x, c_eff.y), (e.x, e.y), 0.0, t1);
             let steps = if ctrl_f.is_some() { 24usize } else { 2usize };
-            let r_start = (thickness * 0.14).max(0.7);
-            let r_end = thickness * 0.58;
+            let r_start = if hollow {
+                0.0
+            } else {
+                (thickness * 0.14).max(0.7)
+            };
+            let r_end = if hollow {
+                (thickness * 0.72).max(3.0)
+            } else {
+                thickness * 0.58
+            };
             let mut left_pts = Vec::with_capacity(steps + 1);
             let mut right_pts = Vec::with_capacity(steps + 1);
             for i in 0..=steps {
@@ -986,30 +1022,45 @@ unsafe fn draw_arrow_d2d(
             }
             if let Ok(path) = d2d.CreatePathGeometry() {
                 if let Ok(sink) = path.Open() {
-                    sink.BeginFigure(left_pts[0], D2D1_FIGURE_BEGIN_FILLED);
+                    let fig_begin = if hollow {
+                        D2D1_FIGURE_BEGIN_HOLLOW
+                    } else {
+                        D2D1_FIGURE_BEGIN_FILLED
+                    };
+                    sink.BeginFigure(left_pts[0], fig_begin);
                     for &p in &left_pts[1..] {
                         sink.AddLine(p);
                     }
-                    // 顺滑衔接箭头实心三角翼与尖端，整支锥形箭头单次填充完成！
-                    let bx = e.x - ux1 * head;
-                    let by = e.y - uy1 * head;
+                    let bx = e.x - ux1 * eff_head;
+                    let by = e.y - uy1 * eff_head;
                     let head_left = D2D_POINT_2F {
-                        x: bx - uy1 * wing,
-                        y: by + ux1 * wing,
+                        x: bx - uy1 * eff_wing,
+                        y: by + ux1 * eff_wing,
                     };
                     let head_right = D2D_POINT_2F {
-                        x: bx + uy1 * wing,
-                        y: by - ux1 * wing,
+                        x: bx + uy1 * eff_wing,
+                        y: by - ux1 * eff_wing,
                     };
                     sink.AddLine(head_left);
                     sink.AddLine(e);
                     sink.AddLine(head_right);
-                    for &p in right_pts.iter().rev() {
+                    let rev_slice = if hollow {
+                        // 空心箭头尾端已在 left_pts[0] 汇聚为单点，跳过重复尾部顶点避免多余零长段。
+                        &right_pts[1..]
+                    } else {
+                        &right_pts[..]
+                    };
+                    for &p in rev_slice.iter().rev() {
                         sink.AddLine(p);
                     }
                     sink.EndFigure(D2D1_FIGURE_END_CLOSED);
                     let _ = sink.Close();
-                    dc_rt.FillGeometry(&path, brush, None);
+                    if hollow {
+                        let outline_w = (thickness * 0.34).clamp(1.8, 8.0);
+                        dc_rt.DrawGeometry(&path, brush, outline_w, round_stroke.as_ref());
+                    } else {
+                        dc_rt.FillGeometry(&path, brush, None);
+                    }
                 }
             }
         }
@@ -1133,7 +1184,7 @@ unsafe fn draw_pen_smooth_d2d(
     dc_rt.DrawGeometry(&path, brush, thickness, stroke.as_ref());
 }
 
-/// Direct2D 直接渲染画布标注文字：
+/// Direct2D 直接渲染画布标注文字（支持按文本框最大宽度自动换行与整个文本框统一的粗斜体/描边效果）：
 /// - 无描边：直接合成到底图，利用 DirectWrite 原生伽马抗锯齿，零发糊灰边；
 /// - 带描边：通过 `PushLayer` 统一透明度层 + 16 向亚像素圆周偏置绘制丝滑圆润外描边，再叠加锐利正文。
 #[allow(clippy::too_many_arguments)]
@@ -1143,6 +1194,7 @@ unsafe fn draw_text_d2d(
     brush: &ID2D1SolidColorBrush,
     set_text_mode: &dyn Fn(f32),
     pos: PhysicalPoint,
+    max_width: u32,
     text: &str,
     color: Rgba,
     font_size: u32,
@@ -1155,16 +1207,14 @@ unsafe fn draw_text_d2d(
         return;
     }
     let font_px = font_size.max(10) as f32;
-    let Some((layout, left, top, _, _)) =
-        create_canvas_text_layout(dwrite, text, font_px, bold, italic)
+    let inner_max = text_inner_wrap_width(max_width);
+    let Some((layout, _, _, _, _)) =
+        create_canvas_text_layout(dwrite, text, font_px, bold, italic, Some(inner_max))
     else {
         return;
     };
-    let overhang = layout.GetOverhangMetrics().unwrap_or_default();
-    let pad_left = overhang.left.max(0.0).ceil() + 2.0;
-    let pad_top = overhang.top.max(0.0).ceil() + 2.0;
-    let draw_x = ((pos.x - origin.x) as f32 + pad_left - left).round();
-    let draw_y = ((pos.y - origin.y) as f32 + pad_top - top).round();
+    let draw_x = (pos.x + TEXT_BOX_PAD_X - origin.x) as f32;
+    let draw_y = (pos.y + TEXT_BOX_PAD_Y - origin.y) as f32;
 
     set_text_mode(font_px);
 
