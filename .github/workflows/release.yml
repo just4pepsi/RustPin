@@ -30,7 +30,6 @@ jobs:
       channel: ${{ steps.meta.outputs.channel }}
       is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
       exe_name: ${{ steps.meta.outputs.exe_name }}
-      zip_name: ${{ steps.meta.outputs.zip_name }}
       artifact_name: ${{ steps.meta.outputs.artifact_name }}
     steps:
       - name: Checkout
@@ -49,13 +48,11 @@ jobs:
             CHANNEL="dev"
             IS_PRE="true"
             EXE_NAME="rustpin-dev.exe"
-            ZIP_NAME="RustPin-dev-windows-x64.zip"
             ARTIFACT_NAME="rustpin-dev-windows-x64"
           else
             CHANNEL="release"
             IS_PRE="false"
             EXE_NAME="rustpin.exe"
-            ZIP_NAME="RustPin-windows-x64.zip"
             ARTIFACT_NAME="rustpin-release-windows-x64"
           fi
 
@@ -64,7 +61,6 @@ jobs:
             echo "channel=${CHANNEL}"
             echo "is_prerelease=${IS_PRE}"
             echo "exe_name=${EXE_NAME}"
-            echo "zip_name=${ZIP_NAME}"
             echo "artifact_name=${ARTIFACT_NAME}"
           } >> "$GITHUB_OUTPUT"
 
@@ -90,7 +86,7 @@ jobs:
 
           - **构建时间**：${BUILT_AT}
           - **对应提交**：\`${SHORT_SHA}\` ${SUBJECT}
-          - **产物清单**：\`${EXE_NAME}\`、\`${EXE_NAME}.sha256\`（GitHub 另附 \`${ZIP_NAME}\`）
+          - **产物清单**：\`${EXE_NAME}\`、\`${EXE_NAME}.sha256\`
 
           如需稳定版本，请下载 [Latest Release](https://github.com/${GITHUB_REPOSITORY}/releases/latest)。
           EOF
@@ -100,7 +96,7 @@ jobs:
 
           - **构建时间**：${BUILT_AT}
           - **对应提交**：\`${SHORT_SHA}\` ${SUBJECT}
-          - **产物清单**：\`${EXE_NAME}\`、\`${EXE_NAME}.sha256\`（GitHub 另附 \`${ZIP_NAME}\`）
+          - **产物清单**：\`${EXE_NAME}\`、\`${EXE_NAME}.sha256\`
           EOF
             fi
           fi
@@ -179,13 +175,11 @@ jobs:
         shell: pwsh
         run: |
           $exeName = "${{ needs.prepare.outputs.exe_name }}"
-          $zipName = "${{ needs.prepare.outputs.zip_name }}"
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           Remove-Item -Path "dist/*" -Force -Recurse -ErrorAction SilentlyContinue
           Copy-Item target/release/rustpin.exe "dist/$exeName" -Force
           $hash = (Get-FileHash -LiteralPath "dist/$exeName" -Algorithm SHA256).Hash.ToLowerInvariant()
           "$hash  $exeName" | Set-Content -LiteralPath "dist/$exeName.sha256" -Encoding ascii
-          Compress-Archive -Path "dist/$exeName" -DestinationPath "dist/$zipName" -Force
 
       - name: Upload GitHub Actions artifact
         uses: actions/upload-artifact@v4
@@ -194,7 +188,6 @@ jobs:
           path: |
             dist/${{ needs.prepare.outputs.exe_name }}
             dist/${{ needs.prepare.outputs.exe_name }}.sha256
-            dist/${{ needs.prepare.outputs.zip_name }}
 
       - name: Upload assets to draft GitHub Release
         env:
@@ -205,7 +198,6 @@ jobs:
           gh release upload "${{ needs.prepare.outputs.tag }}" \
             "dist/${{ needs.prepare.outputs.exe_name }}" \
             "dist/${{ needs.prepare.outputs.exe_name }}.sha256" \
-            "dist/${{ needs.prepare.outputs.zip_name }}" \
             --repo "${GITHUB_REPOSITORY}" \
             --clobber
 
