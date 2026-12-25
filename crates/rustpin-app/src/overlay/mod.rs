@@ -149,6 +149,7 @@ pub(crate) struct MonitorFrame {
     render_state: MonitorRenderState,
     last_monitor_bounds: PhysicalRect,
     last_rendered_epoch: u64,
+    last_bg_epoch: u64,
     presented_once: bool,
 }
 
@@ -175,6 +176,7 @@ impl MonitorFrame {
                 render_state: MonitorRenderState::default(),
                 last_monitor_bounds: bounds,
                 last_rendered_epoch: u64::MAX,
+                last_bg_epoch: session.demo_bg_epoch,
                 presented_once: false,
             }
         };
@@ -195,6 +197,7 @@ impl MonitorFrame {
                 render_state: MonitorRenderState::default(),
                 last_monitor_bounds: bounds,
                 last_rendered_epoch: u64::MAX,
+                last_bg_epoch: session.demo_bg_epoch,
                 presented_once: false,
             }
         }
@@ -215,9 +218,12 @@ impl MonitorFrame {
             return None;
         }
         let monitor = &session.monitors[self.monitor_index];
-        if self.last_monitor_bounds != monitor.bounds {
+        if self.last_monitor_bounds != monitor.bounds || self.last_bg_epoch != session.demo_bg_epoch
+        {
+            self.cache = MonitorCache::build(&session.snapshot, monitor);
             self.render_state = MonitorRenderState::default();
             self.last_monitor_bounds = monitor.bounds;
+            self.last_bg_epoch = session.demo_bg_epoch;
             self.presented_once = false;
         }
         let buf = &mut dst_bgra[..expected];
@@ -239,9 +245,13 @@ impl MonitorFrame {
             return false;
         }
         let monitor = &session.monitors[self.monitor_index];
-        if self.last_monitor_bounds != monitor.bounds {
+        if self.last_monitor_bounds != monitor.bounds || self.last_bg_epoch != session.demo_bg_epoch
+        {
+            self.cache = MonitorCache::build(&session.snapshot, monitor);
             self.render_state = MonitorRenderState::default();
             self.last_monitor_bounds = monitor.bounds;
+            self.last_bg_epoch = session.demo_bg_epoch;
+            self.presented_once = false;
         }
         let output = render_monitor_incremental(
             session,
@@ -839,6 +849,8 @@ pub struct OverlayOptions {
     pub show_shortcut_guide: bool,
     pub default_window_snap: bool,
     pub quick_copy_mode: bool,
+    pub record_select_mode: bool,
+    pub demo_canvas_mode: bool,
     pub last_selection: Option<PhysicalRect>,
     pub initial_selection: Option<PhysicalRect>,
     pub annotation_prefs: AnnotationPrefs,
@@ -875,7 +887,21 @@ impl ActiveOverlay {
             options.last_selection,
         );
         session.quick_copy_mode = options.quick_copy_mode;
+        session.record_select_mode = options.record_select_mode;
         session.apply_annotation_prefs(&options.annotation_prefs);
+        if options.demo_canvas_mode {
+            let mon_bounds = monitors
+                .iter()
+                .find(|m| m.bounds.contains(cursor))
+                .or_else(|| monitors.iter().find(|m| m.is_primary))
+                .or_else(|| monitors.first())
+                .map(|m| m.bounds);
+            session.demo_canvas_mode = true;
+            session.selection = mon_bounds;
+            session.hovered_snap = None;
+            session.show_guide_enabled = false;
+            session.canvas.active_tool = Some(crate::canvas::ToolKind::Pen);
+        }
         if let Some(sel) = options.initial_selection {
             session.selection = Some(sel);
             session.hovered_snap = None;

@@ -20,6 +20,10 @@ pub const CMD_IGNORE_UPDATE: usize = 1010;
 pub const CMD_DISABLE_UPDATE_NOTIFY: usize = 1011;
 pub const CMD_DELAYED_CAPTURE_BASE: usize = 1012;
 pub const CAPTURE_DELAY_SECONDS: [u32; 3] = [3, 5, 10];
+pub const CMD_FULLSCREEN_CAPTURE: usize = 1015;
+pub const CMD_RECORD_SCREEN: usize = 1016;
+pub const CMD_DEMO_CANVAS: usize = 1017;
+pub const CMD_IMAGE_EDITOR: usize = 1018;
 pub const CMD_RECENT_COLOR_BASE: usize = 1100;
 
 pub struct MacosTray {

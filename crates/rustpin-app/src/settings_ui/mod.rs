@@ -17,6 +17,7 @@ pub struct ActiveHotkeys {
     pub capture_extra: Vec<Option<String>>,
     pub quick_copy: Option<String>,
     pub delayed_capture: Option<String>,
+    pub record: Option<String>,
     pub pin: Option<String>,
     pub toggle_pins: Option<String>,
 }
@@ -59,6 +60,11 @@ pub fn update_is_busy() -> bool {
 /// 当前设置中心窗口是否处于打开状态。
 pub fn is_open() -> bool {
     slint_bridge::is_open()
+}
+
+/// 进程退出前读取设置中心当前坐标，以便未先关窗直接退出时也能持久化拖动位置。
+pub fn current_window_pos_for_persist() -> Option<Option<rustpin_core::PhysicalPoint>> {
+    slint_bridge::current_window_pos_for_persist()
 }
 
 /// 当前设置中心是否正在录制全局快捷键。
@@ -213,6 +219,10 @@ pub(crate) fn show_stitch_preview(snap: crate::stitch_ui::StitchPreviewSnapshot)
 
 pub(crate) fn open_image_editor(frame: rustpin_core::CapturedFrame) -> Result<(), PlatformError> {
     slint_bridge::open_image_editor(frame)
+}
+
+pub(crate) fn open_empty_image_editor() -> Result<(), PlatformError> {
+    slint_bridge::open_empty_image_editor()
 }
 
 pub(crate) fn open_overlay(

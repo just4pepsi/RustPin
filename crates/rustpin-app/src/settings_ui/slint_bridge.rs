@@ -81,7 +81,10 @@ use pin_host::{
     refresh_pin_styles_on_slint_thread, replace_pin_frame_on_slint_thread,
     set_all_pins_hidden_on_slint_thread, spawn_pin_on_slint_thread,
 };
-use settings_helpers::{apply_config_to_ui, config_prefers_dark, format_bytes_mb, open_url};
+use settings_helpers::{
+    apply_config_to_ui, apply_settings_window_position, config_prefers_dark, format_bytes_mb,
+    open_url, read_settings_window_pos, should_skip_pos_save,
+};
 use settings_window::ensure_settings_window;
 use toast_host::{
     hide_toast_on_slint_thread, show_record_result_on_slint_thread, show_toast_on_slint_thread,
@@ -121,12 +124,16 @@ thread_local! {
 
 struct SlintUiCtx {
     win: Option<slint::Weak<SettingsWindow>>,
+    settings_visible: bool,
+    /// 默认居中打开或恢复默认设置时的窗口坐标基线；若关闭前未移动超过阈值则跳过写盘。
+    settings_unchanged_pos: Option<rustpin_core::PhysicalPoint>,
     state: std::rc::Rc<RefCell<AppConfig>>,
     reset_confirm: std::rc::Rc<RefCell<bool>>,
     banner: Option<slint::Weak<TopBanner>>,
     banner_timer: slint::Timer,
     banner_delay: Option<(std::time::Instant, std::time::Duration)>,
     banner_hwnd: Option<isize>,
+    banner_size_logical: (f32, f32),
     countdown: Option<slint::Weak<CountdownOverlay>>,
     countdown_hwnd: Option<isize>,
     toast: Option<slint::Weak<ToastCard>>,
@@ -150,6 +157,8 @@ struct SlintUiCtx {
     pin_menu_target: std::rc::Rc<RefCell<Option<u64>>>,
     record_bar_win: Option<slint::Weak<RecordBarWindow>>,
     record_popup_win: Option<slint::Weak<RecordPopupWindow>>,
+    record_popup_hwnd: Option<isize>,
+    record_popup_shown: bool,
     stitch_bar_win: Option<slint::Weak<StitchBarWindow>>,
     stitch_preview_win: Option<slint::Weak<StitchPreviewWindow>>,
     image_editor_wins: HashMap<u64, ImageEditorSlot>,
@@ -215,7 +224,7 @@ enum UiCmd {
     HideRecordBar,
     ShowStitchBar(Box<crate::stitch_ui::StitchBarSnapshot>),
     ShowStitchPreview(Box<crate::stitch_ui::StitchPreviewSnapshot>),
-    OpenImageEditor(rustpin_core::CapturedFrame),
+    OpenImageEditor(Option<rustpin_core::CapturedFrame>),
     OpenOverlay(std::sync::Arc<std::sync::Mutex<crate::overlay::OverlayShared>>),
     WakeOverlay(u64),
     CloseOverlay(u64),
@@ -284,6 +293,23 @@ fn request_save(cfg: AppConfig) {
 
 pub fn is_open() -> bool {
     IS_OPEN.load(Ordering::SeqCst)
+}
+
+/// 进程退出前读取设置中心当前坐标，以便在窗口未先关闭时也能持久化拖动后的位置。
+pub fn current_window_pos_for_persist() -> Option<Option<rustpin_core::PhysicalPoint>> {
+    SLINT_CTX.with(|slot| {
+        let borrow = slot.borrow();
+        let ctx = borrow.as_ref()?;
+        if !ctx.settings_visible {
+            return None;
+        }
+        let w = ctx.win.as_ref()?.upgrade()?;
+        let pos = read_settings_window_pos(&w)?;
+        if should_skip_pos_save(pos, ctx.settings_unchanged_pos) {
+            return None;
+        }
+        Some(Some(pos))
+    })
 }
 
 pub fn update_is_busy() -> bool {
@@ -608,7 +634,19 @@ pub(crate) fn show_stitch_preview(snap: crate::stitch_ui::StitchPreviewSnapshot)
 }
 
 pub(crate) fn open_image_editor(frame: rustpin_core::CapturedFrame) -> Result<(), PlatformError> {
-    let cmd = UiCmd::OpenImageEditor(frame);
+    let cmd = UiCmd::OpenImageEditor(Some(frame));
+    if !SLINT_STARTED.load(Ordering::SeqCst) {
+        if let Ok(mut queue) = pending_ui_cmds().lock() {
+            queue.push(cmd);
+        }
+        return ensure_slint_thread();
+    }
+    enqueue_ui_cmd(cmd);
+    Ok(())
+}
+
+pub(crate) fn open_empty_image_editor() -> Result<(), PlatformError> {
+    let cmd = UiCmd::OpenImageEditor(None);
     if !SLINT_STARTED.load(Ordering::SeqCst) {
         if let Ok(mut queue) = pending_ui_cmds().lock() {
             queue.push(cmd);
@@ -773,12 +811,15 @@ fn init_slint_ctx_on_current_thread() {
         }
         *slot.borrow_mut() = Some(SlintUiCtx {
             win: None,
+            settings_visible: false,
+            settings_unchanged_pos: None,
             state: std::rc::Rc::new(RefCell::new(AppConfig::default())),
             reset_confirm: std::rc::Rc::new(RefCell::new(false)),
             banner: None,
             banner_timer: slint::Timer::default(),
             banner_delay: None,
             banner_hwnd: None,
+            banner_size_logical: (240.0, 48.0),
             countdown: None,
             countdown_hwnd: None,
             toast: None,
@@ -806,6 +847,8 @@ fn init_slint_ctx_on_current_thread() {
             pin_menu_target: std::rc::Rc::new(RefCell::new(None)),
             record_bar_win: None,
             record_popup_win: None,
+            record_popup_hwnd: None,
+            record_popup_shown: false,
             stitch_bar_win: None,
             stitch_preview_win: None,
             image_editor_wins: HashMap::new(),
@@ -1009,13 +1052,14 @@ fn drain_ui_cmds() {
                     continue;
                 }
                 SLINT_CTX.with(|slot| {
-                    let borrow = slot.borrow();
-                    let Some(ctx) = borrow.as_ref() else {
+                    let mut borrow = slot.borrow_mut();
+                    let Some(ctx) = borrow.as_mut() else {
                         return;
                     };
                     let Some(w) = ctx.win.as_ref().and_then(|wk| wk.upgrade()) else {
                         return;
                     };
+                    let was_visible = ctx.settings_visible;
                     *ctx.state.borrow_mut() = (*cfg).clone();
                     w.set_active_tab(tab);
                     w.set_notice_text("".into());
@@ -1024,12 +1068,19 @@ fn drain_ui_cmds() {
                     w.set_history_clear_confirm_open(false);
                     w.set_history_filter_popover_open(false);
                     apply_config_to_ui(&w, &cfg);
+                    if !was_visible {
+                        let applied =
+                            apply_settings_window_position(&w, cfg.settings_window_pos, true);
+                        ctx.settings_unchanged_pos =
+                            applied.and_then(|(pos, fallback)| fallback.then_some(pos));
+                    }
                     let is_hist = tab == 5;
                     HISTORY_OPEN.store(is_hist, Ordering::SeqCst);
                     if is_hist {
                         sync_history_page_for_win(&w, true);
                     }
                     let _ = w.show();
+                    ctx.settings_visible = true;
                     IS_OPEN.store(true, Ordering::SeqCst);
                 });
                 continue;

@@ -61,6 +61,7 @@ enum LucideIcon {
     SquareDashed,
     SquareRoundCorner,
     SquareSplitHorizontal,
+    Trash2,
     Type,
     TypeOutline,
     Undo2,
@@ -110,6 +111,7 @@ impl LucideIcon {
             Self::SquareSplitHorizontal => {
                 include_bytes!("../../../assets/icons/square-split-horizontal.svg")
             }
+            Self::Trash2 => include_bytes!("../../../assets/icons/trash-2.svg"),
             Self::Type => include_bytes!("../../../assets/icons/type.svg"),
             Self::TypeOutline => include_bytes!("../../../assets/icons/type-outline.svg"),
             Self::Undo2 => include_bytes!("../../../assets/icons/undo-2.svg"),
@@ -215,6 +217,8 @@ pub(crate) fn draw_toolbar_icon_sized(
         ToolbarAction::Tool(ToolKind::Mosaic) => LucideIcon::Mosaic,
         ToolbarAction::Tool(ToolKind::Eraser) => LucideIcon::Eraser,
         ToolbarAction::Undo => LucideIcon::Undo2,
+        ToolbarAction::ToggleWhiteboard => LucideIcon::LayoutGrid,
+        ToolbarAction::ClearCanvas => LucideIcon::Trash2,
         ToolbarAction::LongScreenshot => LucideIcon::SquareArrowDownExit,
         ToolbarAction::RecordScreen => LucideIcon::Video,
         ToolbarAction::CopyText => LucideIcon::ScanText,

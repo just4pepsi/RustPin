@@ -5,6 +5,7 @@ pub const HOTKEY_PIN_ID: i32 = 2;
 pub const HOTKEY_TOGGLE_PINS_ID: i32 = 3;
 pub const HOTKEY_QUICK_COPY_ID: i32 = 4;
 pub const HOTKEY_DELAYED_CAPTURE_ID: i32 = 5;
+pub const HOTKEY_RECORD_ID: i32 = 6;
 pub const HOTKEY_CAPTURE_EXTRA_BASE_ID: i32 = 100;
 pub const MAX_EXTRA_CAPTURE_HOTKEYS: usize = 5;
 

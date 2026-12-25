@@ -64,6 +64,7 @@ struct AppController {
     capture_extra_hotkeys: Vec<Option<HotKeyRegistration>>,
     quick_copy_hotkey: Option<HotKeyRegistration>,
     delayed_capture_hotkey: Option<HotKeyRegistration>,
+    record_hotkey: Option<HotKeyRegistration>,
     pin_hotkey: Option<HotKeyRegistration>,
     toggle_pins_hotkey: Option<HotKeyRegistration>,
     overlay: Option<ActiveOverlay>,
@@ -188,6 +189,7 @@ impl AppController {
                 .delayed_capture_hotkey
                 .as_ref()
                 .map(|h| h.label().to_string()),
+            record: self.record_hotkey.as_ref().map(|h| h.label().to_string()),
             toggle_pins: self
                 .toggle_pins_hotkey
                 .as_ref()
@@ -238,6 +240,7 @@ impl AppController {
         self.capture_extra_hotkeys.clear();
         self.quick_copy_hotkey = None;
         self.delayed_capture_hotkey = None;
+        self.record_hotkey = None;
         self.pin_hotkey = None;
         self.toggle_pins_hotkey = None;
 
@@ -274,6 +277,15 @@ impl AppController {
                 }
             }
         }
+        if !self.config.hotkey_record.trim().is_empty() {
+            match HotKeyRegistration::register_record(owner, &self.config.hotkey_record) {
+                Ok(reg) => self.record_hotkey = Some(reg),
+                Err(err) => {
+                    warn!("failed to bind record hotkey: {err}");
+                    any_conflict = true;
+                }
+            }
+        }
         match HotKeyRegistration::register_pin(owner, &self.config.hotkey_pin) {
             Ok(reg) => self.pin_hotkey = Some(reg),
             Err(err) => {
@@ -300,6 +312,7 @@ impl AppController {
             || self.config.hotkey_capture_extra != next.hotkey_capture_extra
             || self.config.hotkey_quick_copy != next.hotkey_quick_copy
             || self.config.hotkey_delayed_capture != next.hotkey_delayed_capture
+            || self.config.hotkey_record != next.hotkey_record
             || self.config.hotkey_pin != next.hotkey_pin
             || self.config.hotkey_toggle_pins != next.hotkey_toggle_pins;
         let auto_check_changed = self.config.update_check_interval != next.update_check_interval;
@@ -348,6 +361,15 @@ impl AppController {
             self.config.last_selection = Some(rect);
             if let Err(err) = self.config.save() {
                 warn!("failed to persist last selection: {err}");
+            }
+        }
+    }
+
+    fn remember_settings_window_pos(&mut self, pos: Option<PhysicalPoint>) {
+        if self.config.settings_window_pos != pos {
+            self.config.settings_window_pos = pos;
+            if let Err(err) = self.config.save() {
+                warn!("failed to persist settings window position: {err}");
             }
         }
     }
@@ -413,6 +435,87 @@ impl AppController {
     }
 
     fn start_capture_with_mode(&mut self, quick_copy_mode: bool) {
+        self.start_overlay_mode(quick_copy_mode, false, false);
+    }
+
+    fn start_record_select(&mut self) {
+        if record_ui::is_active() {
+            toast::show_pill_error("当前正在录屏，请先结束当前录制".into());
+            return;
+        }
+        self.start_overlay_mode(false, true, false);
+    }
+
+    fn start_demo_canvas(&mut self) {
+        self.start_overlay_mode(false, false, true);
+    }
+
+    /// 截取当前鼠标所在显示器（单屏直接整帧），复制到剪贴板并记录历史。
+    fn capture_fullscreen(&mut self) {
+        if toast::hide_capture_feedback() {
+            wait_compositor_frame();
+            wait_compositor_frame();
+        }
+        let monitors = match enumerate_monitors() {
+            Ok(m) if !m.is_empty() => m,
+            Ok(_) => {
+                warn!("no display monitors detected");
+                return;
+            }
+            Err(err) => {
+                error!("monitor enumeration failed: {err}");
+                toast::show_pill_error("截取全屏失败".into());
+                return;
+            }
+        };
+        let snapshot = match capture_desktop(&monitors) {
+            Ok(frame) => frame,
+            Err(err) => {
+                error!("fullscreen capture failed: {err}");
+                toast::show_pill_error("截取全屏失败".into());
+                return;
+            }
+        };
+        let target_bounds = {
+            let cursor = current_cursor_pos_fallback(&monitors);
+            monitors
+                .iter()
+                .find(|m| m.bounds.contains(cursor))
+                .or_else(|| monitors.iter().find(|m| m.is_primary))
+                .or_else(|| monitors.first())
+                .map(|m| m.bounds)
+                .unwrap_or(snapshot.bounds)
+        };
+        let frame = if snapshot.bounds == target_bounds {
+            snapshot
+        } else if let Some(cropped) = capture_image(snapshot, target_bounds) {
+            cropped
+        } else {
+            return;
+        };
+        self.archive_capture(&frame, HistoryCategory::Screenshot, "全屏截图", true);
+        match write_image_to_clipboard(&frame) {
+            Ok(()) => {
+                toast::show_pill_success("已截取全屏并复制到剪贴板".into());
+                info!(
+                    width = frame.width(),
+                    height = frame.height(),
+                    "captured fullscreen to clipboard"
+                );
+            }
+            Err(err) => {
+                error!("clipboard write failed: {err}");
+                toast::show_pill_error("写入剪贴板失败".into());
+            }
+        }
+    }
+
+    fn start_overlay_mode(
+        &mut self,
+        quick_copy_mode: bool,
+        record_select_mode: bool,
+        demo_canvas_mode: bool,
+    ) {
         let had_delay = self.delayed_capture_at.take().is_some();
         if had_delay {
             self.delayed_capture_timer.stop();
@@ -463,9 +566,11 @@ impl AppController {
             snapshot,
             snap_rects,
             OverlayOptions {
-                show_shortcut_guide: self.config.show_shortcut_guide,
+                show_shortcut_guide: self.config.show_shortcut_guide && !demo_canvas_mode,
                 default_window_snap: self.config.default_window_snap,
                 quick_copy_mode,
+                record_select_mode,
+                demo_canvas_mode,
                 last_selection: self.config.last_selection,
                 initial_selection: None,
                 annotation_prefs: self.config.annotation.clone(),
@@ -539,6 +644,8 @@ impl AppController {
                 show_shortcut_guide: false,
                 default_window_snap: true,
                 quick_copy_mode: false,
+                record_select_mode: false,
+                demo_canvas_mode: false,
                 last_selection: self.config.last_selection,
                 initial_selection,
                 annotation_prefs: self.config.annotation.clone(),
@@ -1044,6 +1151,9 @@ fn run_app() -> Result<(), PlatformError> {
             HotKeyRegistration::register_delayed_capture(owner, &config.hotkey_delayed_capture).ok()
         })
         .flatten();
+    let record_hotkey = (!config.hotkey_record.trim().is_empty())
+        .then(|| HotKeyRegistration::register_record(owner, &config.hotkey_record).ok())
+        .flatten();
     let pin_hotkey = HotKeyRegistration::register_pin(owner, &config.hotkey_pin).ok();
     let toggle_pins_hotkey =
         HotKeyRegistration::register_toggle_pins(owner, &config.hotkey_toggle_pins).ok();
@@ -1095,6 +1205,7 @@ fn run_app() -> Result<(), PlatformError> {
         capture_extra_hotkeys,
         quick_copy_hotkey,
         delayed_capture_hotkey,
+        record_hotkey,
         pin_hotkey,
         toggle_pins_hotkey,
         overlay: None,
@@ -1166,6 +1277,7 @@ fn dispatch_controller_msg(msg: ControllerMsg) {
                     owner,
                     &TrayMenuState {
                         capture_hotkey: &capture_summary,
+                        record_hotkey: active.record.as_deref(),
                         pin_hotkey: active.pin.as_deref(),
                         toggle_pins_hotkey: active.toggle_pins.as_deref(),
                         pins_hidden: crate::pin::are_pins_hidden(),
@@ -1249,6 +1361,9 @@ fn dispatch_controller_msg(msg: ControllerMsg) {
             with_controller(AppController::refresh_tray_tooltip);
         }
         ControllerMsg::SettingsApply => settings_ui::handle_apply_message(),
+        ControllerMsg::SaveSettingsWindowPos(pos) => {
+            with_controller_mut(|c| c.remember_settings_window_pos(pos));
+        }
         ControllerMsg::HistoryPin(frame) => {
             if let Err(err) = pin::spawn_pin_window(frame) {
                 error!("failed to pin history image: {err}");
@@ -1370,6 +1485,20 @@ fn dispatch_app_event(event: AppEvent) {
         AppEvent::DelayedCapture(seconds) => {
             with_controller_mut(|c| c.schedule_delayed_capture(seconds));
         }
+        AppEvent::CaptureFullscreen => {
+            with_controller_mut(AppController::capture_fullscreen);
+        }
+        AppEvent::RecordScreen => {
+            with_controller_mut(AppController::start_record_select);
+        }
+        AppEvent::DemoCanvas => {
+            with_controller_mut(AppController::start_demo_canvas);
+        }
+        AppEvent::OpenImageEditor => {
+            if let Err(err) = image_editor::open_empty_image_editor() {
+                error!("failed to open image editor: {err}");
+            }
+        }
         AppEvent::PinClipboard => {
             if let Err(err) = crate::pin::pin_from_clipboard() {
                 error!("failed to pin clipboard: {err}");
@@ -1460,8 +1589,34 @@ fn dispatch_app_event(event: AppEvent) {
                 settings_ui::sync_external_update_prefs(false, &ignored);
             }
         }
-        AppEvent::Exit => settings_ui::quit_event_loop(),
+        AppEvent::Exit => {
+            if let Some(pos) = settings_ui::current_window_pos_for_persist() {
+                with_controller_mut(|c| c.remember_settings_window_pos(pos));
+            }
+            settings_ui::quit_event_loop();
+        }
     }
+}
+
+fn current_cursor_pos_fallback(monitors: &[rustpin_core::MonitorInfo]) -> PhysicalPoint {
+    #[cfg(target_os = "windows")]
+    {
+        let mut pt = windows::Win32::Foundation::POINT::default();
+        if unsafe { windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut pt) }.is_ok() {
+            return PhysicalPoint::new(pt.x, pt.y);
+        }
+    }
+    monitors
+        .iter()
+        .find(|m| m.is_primary)
+        .or_else(|| monitors.first())
+        .map(|m| {
+            PhysicalPoint::new(
+                m.bounds.x + m.bounds.width as i32 / 2,
+                m.bounds.y + m.bounds.height as i32 / 2,
+            )
+        })
+        .unwrap_or(PhysicalPoint::new(0, 0))
 }
 
 fn capture_image(snapshot: CapturedFrame, rect: PhysicalRect) -> Option<CapturedFrame> {

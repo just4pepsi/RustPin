@@ -30,6 +30,7 @@ export component ShortcutsPage inherits FocusScope {
     in-out property <string> hotkey-capture: "F1";
     in-out property <string> hotkey-quick-copy: "";
     in-out property <string> hotkey-delayed: "";
+    in-out property <string> hotkey-record: "";
     in-out property <string> hotkey-pin: "F3";
     in-out property <string> hotkey-toggle-pins: "";
     in-out property <string> recording-target: "";
@@ -158,6 +159,25 @@ export component ShortcutsPage inherits FocusScope {
                         text: "清空";
                         min-w: 52px;
                         clicked => { root.clear-hotkey("delayed"); }
+                    }
+                }
+
+                HotkeyRow {
+                    title: "屏幕录制";
+                    hotkey-value: root.hotkey-record;
+                    recording: root.recording-target == "record";
+                    record-toggle-clicked => {
+                        if (root.recording-target == "record") {
+                            root.cancel-hotkey-record();
+                        } else {
+                            root.start-hotkey-record("record");
+                            root.focus();
+                        }
+                    }
+                    if root.hotkey-record != "": ActionButton {
+                        text: "清空";
+                        min-w: 52px;
+                        clicked => { root.clear-hotkey("record"); }
                     }
                 }
 

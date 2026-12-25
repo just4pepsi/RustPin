@@ -22,14 +22,15 @@ use crate::updater::{
 
 use super::history_host::{bind_history_callbacks, sync_history_page_for_win};
 use super::settings_helpers::{
-    apply_config_to_ui, config_prefers_dark, format_bytes_mb, open_folder, open_url,
-    os_env_badge_and_copy_text, pp_ocr_status_summary, slint_key_to_hotkey_spec,
+    apply_config_to_ui, apply_settings_window_position, config_prefers_dark, format_bytes_mb,
+    open_folder, open_url, os_env_badge_and_copy_text, pp_ocr_status_summary,
+    read_settings_window_pos, should_skip_pos_save, slint_key_to_hotkey_spec,
     sync_translation_provider_to_ui,
 };
 use super::{
-    request_save, send_ui_cmd, SettingsWindow, UiCmd, DETECT_OCR_BUSY, FEEDBACK_URL, HISTORY_OPEN,
-    ISSUES_URL, IS_OPEN, PP_OCR_DOWNLOADING, RECORDING_HOTKEY, RELEASES_URL, REPO_URL, SLINT_CTX,
-    UPDATE_BUSY,
+    controller_bus, request_save, send_ui_cmd, ControllerMsg, SettingsWindow, UiCmd,
+    DETECT_OCR_BUSY, FEEDBACK_URL, HISTORY_OPEN, ISSUES_URL, IS_OPEN, PP_OCR_DOWNLOADING,
+    RECORDING_HOTKEY, RELEASES_URL, REPO_URL, SLINT_CTX, UPDATE_BUSY,
 };
 
 pub(super) fn ensure_settings_window(
@@ -48,12 +49,17 @@ pub(super) fn ensure_settings_window(
     let win = SettingsWindow::new().map_err(|e| format!("创建 SettingsWindow 失败: {e}"))?;
     win.set_active_tab(initial_tab);
     apply_config_to_ui(&win, &initial_cfg);
+    let initial_saved_pos = initial_cfg.settings_window_pos;
+    let initial_applied = apply_settings_window_position(&win, initial_saved_pos, false);
 
     let (state, reset_confirm) = SLINT_CTX.with(|slot| {
         let mut borrow = slot.borrow_mut();
         let ctx = borrow.as_mut().expect("SLINT_CTX initialized");
         *ctx.state.borrow_mut() = initial_cfg;
         ctx.win = Some(win.as_weak());
+        ctx.settings_visible = true;
+        ctx.settings_unchanged_pos =
+            initial_applied.and_then(|(pos, fallback)| fallback.then_some(pos));
         (ctx.state.clone(), ctx.reset_confirm.clone())
     });
 
@@ -72,8 +78,30 @@ pub(super) fn ensure_settings_window(
             RECORDING_HOTKEY.store(false, Ordering::SeqCst);
             *reset_flag.borrow_mut() = false;
             if let Some(w) = win_weak.upgrade() {
+                let current_pos = read_settings_window_pos(&w);
+                let persist_pos = SLINT_CTX.with(|slot| {
+                    let mut borrow = slot.borrow_mut();
+                    let ctx = borrow.as_mut()?;
+                    ctx.settings_visible = false;
+                    let pos = current_pos?;
+                    if should_skip_pos_save(pos, ctx.settings_unchanged_pos) {
+                        return None;
+                    }
+                    ctx.settings_unchanged_pos = None;
+                    ctx.state.borrow_mut().settings_window_pos = Some(pos);
+                    Some(pos)
+                });
+                if let Some(pos) = persist_pos {
+                    controller_bus::send(ControllerMsg::SaveSettingsWindowPos(Some(pos)));
+                }
                 w.set_history_clear_confirm_open(false);
                 w.set_history_filter_popover_open(false);
+            } else {
+                SLINT_CTX.with(|slot| {
+                    if let Some(ctx) = slot.borrow_mut().as_mut() {
+                        ctx.settings_visible = false;
+                    }
+                });
             }
             if let Some(cache) = &thumb_cache {
                 cache.borrow_mut().clear();
@@ -298,6 +326,7 @@ pub(super) fn ensure_settings_window(
             match target.as_str() {
                 "quick_copy" => cfg.hotkey_quick_copy.clear(),
                 "delayed" => cfg.hotkey_delayed_capture.clear(),
+                "record" => cfg.hotkey_record.clear(),
                 "toggle_pins" => cfg.hotkey_toggle_pins.clear(),
                 _ => return,
             }
@@ -336,6 +365,7 @@ pub(super) fn ensure_settings_window(
                 "pin" => cfg.hotkey_pin = combo.clone(),
                 "quick_copy" => cfg.hotkey_quick_copy = combo.clone(),
                 "delayed" => cfg.hotkey_delayed_capture = combo.clone(),
+                "record" => cfg.hotkey_record = combo.clone(),
                 "toggle_pins" => cfg.hotkey_toggle_pins = combo.clone(),
                 _ => return,
             }
@@ -754,6 +784,16 @@ pub(super) fn ensure_settings_window(
             let defaults = AppConfig::default();
             *st.borrow_mut() = defaults.clone();
             request_save(defaults.clone());
+            // 记录点击恢复默认时的窗口位置：若用户未再手动拖动就关闭，不覆写已清空的默认居中设置。
+            let pos_on_reset = win_weak
+                .upgrade()
+                .and_then(|w| read_settings_window_pos(&w));
+            SLINT_CTX.with(|slot| {
+                if let Some(ctx) = slot.borrow_mut().as_mut() {
+                    ctx.settings_unchanged_pos = pos_on_reset;
+                }
+            });
+            controller_bus::send(ControllerMsg::SaveSettingsWindowPos(None));
             if let Some(w) = win_weak.upgrade() {
                 w.set_reset_confirming(false);
                 apply_config_to_ui(&w, &defaults);
@@ -812,7 +852,13 @@ pub(super) fn ensure_settings_window(
         _ => open_url(REPO_URL),
     });
 
-    win.show()
-        .map_err(|e| format!("显示 SettingsWindow 失败: {e}"))?;
+    if let Err(err) = win.show() {
+        SLINT_CTX.with(|slot| {
+            if let Some(ctx) = slot.borrow_mut().as_mut() {
+                ctx.settings_visible = false;
+            }
+        });
+        return Err(format!("显示 SettingsWindow 失败: {err}"));
+    }
     Ok(win)
 }

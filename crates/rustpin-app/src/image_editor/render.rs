@@ -41,6 +41,7 @@ pub enum EditorControl {
     Tool(EditorTool),
     Undo,
     Redo,
+    ImportImage,
     Pin,
     Save,
     Copy,
@@ -86,6 +87,7 @@ impl EditorControl {
             Self::Tool(EditorTool::Annotate(ToolKind::Eraser)) => Some(("橡皮擦", &[])),
             Self::Undo => Some(("撤销", &["Ctrl+Z"])),
             Self::Redo => Some(("重做", &["Ctrl+Y"])),
+            Self::ImportImage => Some(("导入图片（也支持直接拖入窗口）", &["Ctrl+O"])),
             Self::Pin => Some(("贴图到桌面", &[])),
             Self::Save => Some(("保存图片", &["Ctrl+S"])),
             Self::Copy => Some(("复制图片", &["Ctrl+C"])),
@@ -199,7 +201,12 @@ impl EditorLayout {
                 EditorControl::Tool(EditorTool::Annotate(ToolKind::Eraser)),
             ],
             &[EditorControl::Undo, EditorControl::Redo],
-            &[EditorControl::Pin, EditorControl::Save, EditorControl::Copy],
+            &[
+                EditorControl::ImportImage,
+                EditorControl::Pin,
+                EditorControl::Save,
+                EditorControl::Copy,
+            ],
         ];
 
         let total_btns: usize = groups.iter().map(|g| g.len()).sum();
@@ -652,6 +659,317 @@ fn rect_difference(outer: PhysicalRect, inner: PhysicalRect) -> [Option<Physical
         ));
     }
     out
+}
+
+/// 为空态「导入 / 拖入图片」界面计算轻量几何布局。
+pub fn compute_empty_layout(width: i32, height: i32, scale: f32) -> EditorLayout {
+    let s = scale.clamp(1.0, 3.0);
+    let title_h = (42.0 * s).round() as i32;
+    let footer_h = (42.0 * s).round() as i32;
+    let pad_x = (14.0 * s).round() as i32;
+    let canvas_w = (width - pad_x * 2).max(120);
+    let canvas_h = (height - title_h - footer_h).max(120);
+    let canvas_rect = PhysicalRect::new(pad_x, title_h, canvas_w as u32, canvas_h as u32);
+
+    let mut hits = Vec::with_capacity(4);
+    let cap_w = (32.0 * s).round() as i32;
+    let cap_h = (28.0 * s).round() as i32;
+    let cap_gap = (4.0 * s).round() as i32;
+    let cap_y = (title_h - cap_h) / 2;
+    let close_x = width - pad_x - cap_w;
+    let min_x = close_x - cap_gap - cap_w;
+    let pin_x = min_x - cap_gap - cap_w;
+    hits.push(ControlHit {
+        id: EditorControl::ToggleTopmost,
+        rect: PhysicalRect::new(pin_x, cap_y, cap_w as u32, cap_h as u32),
+    });
+    hits.push(ControlHit {
+        id: EditorControl::Minimize,
+        rect: PhysicalRect::new(min_x, cap_y, cap_w as u32, cap_h as u32),
+    });
+    hits.push(ControlHit {
+        id: EditorControl::Close,
+        rect: PhysicalRect::new(close_x, cap_y, cap_w as u32, cap_h as u32),
+    });
+
+    // 中央圆角虚线卡片内的蓝色主按钮「导入图片」
+    let btn_w = (148.0 * s).round() as i32;
+    let btn_h = (40.0 * s).round() as i32;
+    let bx = canvas_rect.x + (canvas_rect.width as i32 - btn_w) / 2;
+    let by = canvas_rect.y + (canvas_rect.height as i32 / 2) + (42.0 * s).round() as i32;
+    hits.push(ControlHit {
+        id: EditorControl::ImportImage,
+        rect: PhysicalRect::new(bx, by, btn_w as u32, btn_h as u32),
+    });
+
+    EditorLayout {
+        scale: s,
+        width,
+        height,
+        title_h,
+        footer_h,
+        canvas_rect,
+        style_bar_rect: None,
+        dividers: Vec::new(),
+        hits,
+    }
+}
+
+/// 渲染空态「拖入或点击导入图片」引导页，复用标题栏与点阵圆角画布风格。
+pub fn render_empty_editor_to_backbuffer(
+    backbuffer: &mut EditorBackBuffer,
+    layout: &EditorLayout,
+    topmost: bool,
+    hovered: Option<EditorControl>,
+) {
+    let w = layout.width;
+    let h = layout.height;
+    let s = layout.scale;
+    if w <= 0 || h <= 0 || backbuffer.size() != (w, h) {
+        return;
+    }
+
+    let canvas_rc = layout.canvas_rect;
+    let canvas_r = 10.0 * s;
+    let mut texts = Vec::with_capacity(8);
+
+    {
+        let mut surface = Surface::new(w as usize, h as usize, backbuffer.pixels_mut());
+        surface.fill_rect(0, 0, w, h, WHITE);
+        surface.fill_rect(
+            canvas_rc.x,
+            canvas_rc.y,
+            canvas_rc.width as i32,
+            canvas_rc.height as i32,
+            CANVAS_BG,
+        );
+        draw_dotted_grid(&mut surface, canvas_rc, None, s);
+
+        // 中央圆角引导卡片
+        let card_w = (460.0 * s).round().min(canvas_rc.width as f32 - 48.0 * s) as i32;
+        let card_h = (252.0 * s).round().min(canvas_rc.height as f32 - 48.0 * s) as i32;
+        let card_x = canvas_rc.x + (canvas_rc.width as i32 - card_w) / 2;
+        let card_y = canvas_rc.y + (canvas_rc.height as i32 - card_h) / 2;
+        let card_rc = PhysicalRect::new(
+            card_x,
+            card_y,
+            card_w.max(120) as u32,
+            card_h.max(120) as u32,
+        );
+        let card_r = 14.0 * s;
+        surface.draw_soft_shadow(card_rc, card_r, (4.0 * s).round() as i32);
+        surface.fill_rounded_rect(card_rc, card_r, WHITE);
+        surface.stroke_rounded_rect(card_rc, card_r, 1.5, CONTROL_BORDER);
+
+        // 顶部柔和圆形徽标 + 导入图标
+        let icon_bg_sz = (56.0 * s).round() as i32;
+        let icon_bg_x = card_rc.x + (card_rc.width as i32 - icon_bg_sz) / 2;
+        let icon_bg_y = card_rc.y + (34.0 * s).round() as i32;
+        let icon_bg = PhysicalRect::new(icon_bg_x, icon_bg_y, icon_bg_sz as u32, icon_bg_sz as u32);
+        surface.fill_rounded_rect(icon_bg, icon_bg_sz as f32 * 0.5, TOOLBAR_ACTIVE);
+        draw_import_icon(
+            &mut surface,
+            icon_bg.x as f32 + icon_bg.width as f32 * 0.5,
+            icon_bg.y as f32 + icon_bg.height as f32 * 0.5,
+            24.0 * s,
+            ACCENT,
+        );
+
+        let title_y = icon_bg.bottom() + (16.0 * s).round() as i32;
+        texts.push(TextRun {
+            x: card_rc.x + (20.0 * s).round() as i32,
+            y: title_y,
+            width: (card_rc.width as i32 - (40.0 * s).round() as i32).max(80),
+            height: (26.0 * s).round() as i32,
+            text: "拖入图片到此处开始编辑".into(),
+            style: TextStyle::UiBodySemibold,
+            align: TextAlign::Center,
+            color: TOOLBAR_ICON,
+        });
+
+        let sub_y = title_y + (28.0 * s).round() as i32;
+        texts.push(TextRun {
+            x: card_rc.x + (20.0 * s).round() as i32,
+            y: sub_y,
+            width: (card_rc.width as i32 - (40.0 * s).round() as i32).max(80),
+            height: (22.0 * s).round() as i32,
+            text: "支持 PNG / JPG / BMP / GIF / WEBP · 条带裁切、裁剪与标注".into(),
+            style: TextStyle::UiRegular,
+            align: TextAlign::Center,
+            color: TEXT_MUTED,
+        });
+
+        // 蓝色主按钮「导入图片」
+        if let Some(btn_hit) = layout
+            .hits
+            .iter()
+            .find(|h| h.id == EditorControl::ImportImage)
+        {
+            let hov = hovered == Some(EditorControl::ImportImage);
+            let br = 8.0 * s;
+            surface.fill_rounded_rect(btn_hit.rect, br, if hov { ACCENT_HOVER } else { ACCENT });
+            texts.push(TextRun {
+                x: btn_hit.rect.x,
+                y: btn_hit.rect.y,
+                width: btn_hit.rect.width as i32,
+                height: btn_hit.rect.height as i32,
+                text: "导入图片".into(),
+                style: TextStyle::UiBodySemibold,
+                align: TextAlign::Center,
+                color: WHITE,
+            });
+        }
+
+        clip_rounded_corners_to_white(&mut surface, canvas_rc, canvas_r);
+        surface.stroke_rounded_rect(canvas_rc, canvas_r, 1.0, TOOLBAR_BORDER);
+
+        // 顶部标题栏
+        let pad_x = (14.0 * s).round() as i32;
+        let icon_sz = (22.0 * s).round() as i32;
+        let icon_rect = PhysicalRect::new(
+            pad_x,
+            (layout.title_h - icon_sz) / 2,
+            icon_sz as u32,
+            icon_sz as u32,
+        );
+        draw_app_icon(&mut surface, icon_rect);
+        let title_x = icon_rect.right() + (8.0 * s).round() as i32;
+        let title_right = layout
+            .hits
+            .iter()
+            .find(|h| h.id == EditorControl::ToggleTopmost)
+            .map(|h| h.rect.x - (10.0 * s).round() as i32)
+            .unwrap_or(w - 120);
+        texts.push(TextRun {
+            x: title_x,
+            y: 0,
+            width: (title_right - title_x).max(60),
+            height: layout.title_h,
+            text: "图像编辑 · 导入图片".into(),
+            style: TextStyle::UiBodySemibold,
+            align: TextAlign::LeftEllipsis,
+            color: TOOLBAR_ICON,
+        });
+
+        let btn_r = 6.0 * s;
+        let cap_icon_box = (15.0 * s).round();
+        for hit in &layout.hits {
+            let hov = hovered == Some(hit.id);
+            let cx = hit.rect.x as f32 + hit.rect.width as f32 * 0.5;
+            let cy = hit.rect.y as f32 + hit.rect.height as f32 * 0.5;
+            match hit.id {
+                EditorControl::ToggleTopmost => {
+                    draw_small_btn_bg(&mut surface, hit.rect, topmost, hov, btn_r);
+                    let fg = if topmost { ACCENT } else { TOOLBAR_ICON };
+                    draw_toolbar_icon_sized(
+                        &mut surface,
+                        ToolbarAction::Pin,
+                        cx,
+                        cy,
+                        cap_icon_box,
+                        fg,
+                    );
+                }
+                EditorControl::Minimize => {
+                    draw_small_btn_bg(&mut surface, hit.rect, false, hov, btn_r);
+                    draw_minimize_icon(&mut surface, cx, cy, cap_icon_box, TOOLBAR_ICON);
+                }
+                EditorControl::Close => {
+                    let bg = if hov {
+                        DANGER_BTN_HOVER
+                    } else {
+                        Rgba::new(0, 0, 0, 0)
+                    };
+                    if bg.a > 0 {
+                        surface.fill_rounded_rect(hit.rect, btn_r, bg);
+                    }
+                    let fg = if hov { WHITE } else { TOOLBAR_ICON };
+                    draw_toolbar_icon_sized(
+                        &mut surface,
+                        ToolbarAction::Cancel,
+                        cx,
+                        cy,
+                        cap_icon_box,
+                        fg,
+                    );
+                }
+                _ => {}
+            }
+        }
+
+        // 底部提示栏
+        texts.push(TextRun {
+            x: pad_x,
+            y: h - layout.footer_h,
+            width: (w - pad_x * 2).max(120),
+            height: layout.footer_h,
+            text: "等待导入图片 · 快捷键 Ctrl+O 打开本地图片，Esc 关闭窗口".into(),
+            style: TextStyle::UiRegular,
+            align: TextAlign::Center,
+            color: TEXT_HINT,
+        });
+    }
+
+    if !texts.is_empty() {
+        crate::text_engine::draw_runs_bgra(
+            backbuffer.pixels_mut(),
+            w as usize,
+            h as usize,
+            s,
+            &texts,
+        );
+    }
+}
+
+/// 绘制简洁的上传/导入图标（向上箭头 + 底部托盘）。
+fn draw_import_icon(surface: &mut Surface<'_>, cx: f32, cy: f32, size: f32, color: Rgba) {
+    let half = size * 0.42;
+    let stroke = (size * 0.11).max(1.5);
+    // 箭头竖干
+    surface.draw_line_aa(cx, cy + half * 0.32, cx, cy - half * 0.85, stroke, color);
+    // 箭头两翼
+    surface.draw_line_aa(
+        cx - half * 0.46,
+        cy - half * 0.36,
+        cx,
+        cy - half * 0.85,
+        stroke,
+        color,
+    );
+    surface.draw_line_aa(
+        cx + half * 0.46,
+        cy - half * 0.36,
+        cx,
+        cy - half * 0.85,
+        stroke,
+        color,
+    );
+    // 底部 U 形托盘
+    let tray_y = cy + half * 0.78;
+    surface.draw_line_aa(
+        cx - half * 0.78,
+        cy + half * 0.25,
+        cx - half * 0.78,
+        tray_y,
+        stroke,
+        color,
+    );
+    surface.draw_line_aa(
+        cx + half * 0.78,
+        cy + half * 0.25,
+        cx + half * 0.78,
+        tray_y,
+        stroke,
+        color,
+    );
+    surface.draw_line_aa(
+        cx - half * 0.78,
+        tray_y,
+        cx + half * 0.78,
+        tray_y,
+        stroke,
+        color,
+    );
 }
 
 /// 将完整或局部图像编辑器帧光栅化到持久化 BGRA 后备缓冲并叠加 `parley + swash` 文本。
@@ -2049,6 +2367,16 @@ fn draw_chrome_and_toolbar_buttons(
                     TOOLBAR_ICON
                 };
                 draw_redo_icon(surface, cx, cy, icon_box, fg);
+            }
+            EditorControl::ImportImage => {
+                draw_small_btn_bg(surface, hit.rect, false, hov, btn_r);
+                draw_import_icon(
+                    surface,
+                    cx,
+                    cy,
+                    icon_box,
+                    if hov { ACCENT } else { TOOLBAR_ICON },
+                );
             }
             EditorControl::Pin => {
                 draw_small_btn_bg(surface, hit.rect, false, hov, btn_r);

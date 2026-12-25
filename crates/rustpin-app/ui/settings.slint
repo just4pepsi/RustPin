@@ -120,6 +120,7 @@ export component SettingsWindow inherits Window {
     in-out property <string> hotkey-capture: "F1";
     in-out property <string> hotkey-quick-copy: "";
     in-out property <string> hotkey-delayed: "";
+    in-out property <string> hotkey-record: "";
     in-out property <string> hotkey-pin: "F3";
     in-out property <string> hotkey-toggle-pins: "";
     in-out property <string> recording-target: "";
@@ -498,6 +499,7 @@ export component SettingsWindow inherits Window {
                 hotkey-capture <=> root.hotkey-capture;
                 hotkey-quick-copy <=> root.hotkey-quick-copy;
                 hotkey-delayed <=> root.hotkey-delayed;
+                hotkey-record <=> root.hotkey-record;
                 hotkey-pin <=> root.hotkey-pin;
                 hotkey-toggle-pins <=> root.hotkey-toggle-pins;
                 recording-target <=> root.recording-target;

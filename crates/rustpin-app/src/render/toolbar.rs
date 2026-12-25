@@ -16,6 +16,36 @@ use crate::theme::{ToolbarTheme, ACCENT, ACCENT_SOFT, SUCCESS_GREEN, SUCCESS_SOF
 use super::primitives::draw_toolbar_grip;
 use super::surface::Surface;
 use super::{push_clamped, shadow_bounds};
+/// 计算主工具栏悬停提示气泡在显示器局部坐标系中的位置：
+/// 优先置于工具栏上方；若上方空间不足需下翻，则自动避让紧贴下方的二级样式条，防止遮挡重影。
+fn compute_toolbar_tooltip_rect(
+    session: &CaptureSession,
+    layout: &crate::session::ToolbarLayout,
+    bar_local: PhysicalRect,
+    btn_local: PhysicalRect,
+    mb: PhysicalRect,
+    scale: f32,
+    tip_size: (i32, i32),
+) -> PhysicalRect {
+    let (tip_w, tip_h) = tip_size;
+    let theme = ToolbarTheme::for_scale(scale);
+    let tip_x = (btn_local.x + btn_local.width as i32 / 2 - tip_w / 2)
+        .clamp(8, (mb.width as i32 - tip_w - 8).max(8));
+    let tip_gap = theme.tooltip_gap;
+    let tip_y = if bar_local.y - tip_gap - tip_h >= 4 {
+        bar_local.y - tip_gap - tip_h
+    } else {
+        let below_y = match session.style_bar_layout() {
+            Some(sb) if sb.bar_rect.y >= layout.bar_rect.bottom() => {
+                (sb.bar_rect.bottom() - mb.y) + tip_gap
+            }
+            _ => bar_local.bottom() + tip_gap,
+        };
+        below_y.min((mb.height as i32 - tip_h - 4).max(4))
+    };
+    PhysicalRect::new(tip_x, tip_y, tip_w as u32, tip_h as u32)
+}
+
 pub(super) fn collect_toolbar_bounds(
     session: &CaptureSession,
     layout: &crate::session::ToolbarLayout,
@@ -100,19 +130,18 @@ pub(super) fn collect_toolbar_bounds(
                 })
         };
         if let Some(btn_local) = anchor_local {
-            let theme = ToolbarTheme::for_scale(scale);
             let (label, keys) = hovered_action.tooltip_parts();
             if !label.is_empty() {
                 let (tip_w, tip_h, _, _) = measure_tooltip(label, keys, scale);
-                let tip_x = (btn_local.x + btn_local.width as i32 / 2 - tip_w / 2)
-                    .clamp(8, (mb.width as i32 - tip_w - 8).max(8));
-                let tip_gap = theme.tooltip_gap;
-                let tip_y = if bar_local.y - tip_gap - tip_h >= 4 {
-                    bar_local.y - tip_gap - tip_h
-                } else {
-                    (bar_local.bottom() + tip_gap).min((mb.height as i32 - tip_h - 4).max(4))
-                };
-                let tip_rect = PhysicalRect::new(tip_x, tip_y, tip_w as u32, tip_h as u32);
+                let tip_rect = compute_toolbar_tooltip_rect(
+                    session,
+                    layout,
+                    bar_local,
+                    btn_local,
+                    mb,
+                    scale,
+                    (tip_w, tip_h),
+                );
                 push_clamped(
                     out,
                     shadow_bounds(tip_rect, (2.5 * scale).round() as i32),
@@ -191,8 +220,10 @@ pub(super) fn draw_toolbar(
             btn.action,
             ToolbarAction::Tool(t) if session.canvas.active_tool == Some(t)
         ) || (btn.action == ToolbarAction::Translate
-            && session.ocr_overlay.is_active());
-        let disabled = btn.action == ToolbarAction::Undo && !session.canvas.can_undo();
+            && session.ocr_overlay.is_active())
+            || (btn.action == ToolbarAction::ToggleWhiteboard && session.whiteboard_mode);
+        let disabled = (btn.action == ToolbarAction::Undo && !session.canvas.can_undo())
+            || (btn.action == ToolbarAction::ClearCanvas && !session.canvas.has_renderables());
         let hovered = session.hovered_action == Some(btn.action);
 
         if active {
@@ -557,16 +588,15 @@ pub(super) fn draw_toolbar(
         let (label, keys) = action.tooltip_parts();
         if !label.is_empty() {
             let (tip_w, tip_h, _, _) = measure_tooltip(label, keys, scale);
-            let tip_x = (btn_local.x + btn_local.width as i32 / 2 - tip_w / 2)
-                .clamp(8, (mb.width as i32 - tip_w - 8).max(8));
-            let tip_gap = theme.tooltip_gap;
-            let tip_y = if bar_local.y - tip_gap - tip_h >= 4 {
-                bar_local.y - tip_gap - tip_h
-            } else {
-                (bar_local.bottom() + tip_gap).min((mb.height as i32 - tip_h - 4).max(4))
-            };
-
-            let tip_rect = PhysicalRect::new(tip_x, tip_y, tip_w as u32, tip_h as u32);
+            let tip_rect = compute_toolbar_tooltip_rect(
+                session,
+                &layout,
+                bar_local,
+                btn_local,
+                mb,
+                scale,
+                (tip_w, tip_h),
+            );
             draw_tooltip_card(surface, tip_rect, label, keys, scale, true, texts);
         }
     }

@@ -88,6 +88,8 @@ impl CaptureSession {
     /// 返回当前截图选区右上角内侧的可拖动圆角控点坐标（与矩形标注圆角控点视觉一致）。
     pub fn selection_corner_handle(&self) -> Option<PhysicalPoint> {
         if self.quick_copy_mode
+            || self.record_select_mode
+            || self.demo_canvas_mode
             || self.pin_image_bounds.is_some()
             || self.canvas.active_tool.is_some()
             || self.size_editor.is_some()
@@ -407,7 +409,7 @@ impl CaptureSession {
                 } else if self.canvas.active_tool.is_some() {
                     self.canvas.begin_draw(pt);
                     self.drag = DragMode::Drawing { anchor: pt };
-                } else if self.pin_image_bounds.is_none() {
+                } else if self.pin_image_bounds.is_none() && !self.demo_canvas_mode {
                     if let Some(origin) = self.selection {
                         self.clear_qr();
                         self.drag = DragMode::Moving { origin, grab: pt };
@@ -417,6 +419,9 @@ impl CaptureSession {
             HitTarget::Outside => {
                 if self.canvas.is_drawing_polyline() {
                     self.canvas.commit_polyline();
+                    return;
+                }
+                if self.demo_canvas_mode {
                     return;
                 }
                 let snap_candidate = if self.selection.is_none() {

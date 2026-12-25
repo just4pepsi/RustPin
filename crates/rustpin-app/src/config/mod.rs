@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use rustpin_core::{PhysicalRect, Rgba};
+use rustpin_core::{PhysicalPoint, PhysicalRect, Rgba};
 use rustpin_ocr::{
     AiApiProtocol, AiVisionOcrConfig, LocalOcrConfig, OcrConfig, OcrProviderKind, PpOcrConfig,
     TranslationConfig, TranslationProviderKind, WindowsOcrConfig,
@@ -209,10 +209,14 @@ pub struct AppConfig {
     pub hotkey_quick_copy: String,
     /// 延迟截图的全局快捷键，留空表示未绑定。
     pub hotkey_delayed_capture: String,
+    /// 屏幕录制的全局快捷键，留空表示未绑定。
+    pub hotkey_record: String,
     pub hotkey_pin: String,
     pub hotkey_toggle_pins: String,
     pub recent_colors: Vec<String>,
     pub last_selection: Option<PhysicalRect>,
+    /// 设置中心窗口上次拖动后的物理坐标（左上角）；`None` 表示首次打开时按主屏工作区居中。
+    pub settings_window_pos: Option<PhysicalPoint>,
     pub annotation: AnnotationPrefs,
     /// 上次录屏选择的容器格式：`mp4` / `gif`。
     pub record_format: String,
@@ -294,10 +298,12 @@ impl Default for AppConfig {
             hotkey_capture_extra: Vec::new(),
             hotkey_quick_copy: String::new(),
             hotkey_delayed_capture: String::new(),
+            hotkey_record: String::new(),
             hotkey_pin: String::new(),
             hotkey_toggle_pins: String::new(),
             recent_colors: Vec::new(),
             last_selection: None,
+            settings_window_pos: None,
             annotation: AnnotationPrefs::default(),
         }
     }

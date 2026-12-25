@@ -1,7 +1,93 @@
 //! Slint 独立图像编辑窗口宿主模块。
 
 use super::*;
-use crate::image_editor::{EditorAction, EditorSession};
+use crate::image_editor::{decode_local_image, EditorAction, EditorSession};
+use rustpin_platform::{pick_file_dialog, WindowHandle};
+
+const IMAGE_OPEN_FILTER: &str = "图片文件 (*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.webp;*.tif;*.tiff)\0*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.webp;*.tif;*.tiff\0所有文件 (*.*)\0*.*\0\0";
+
+fn load_image_path_into_editor(id: u64, path: &std::path::Path) {
+    let frame = match decode_local_image(path) {
+        Ok(f) => f,
+        Err(err) => {
+            warn!(path = %path.display(), "导入图片失败: {err}");
+            crate::toast::show_pill_error(format!("无法打开图片：{err}"));
+            return;
+        }
+    };
+    SLINT_CTX.with(|slot| {
+        let borrow = slot.borrow();
+        let Some(ctx) = borrow.as_ref() else { return };
+        let Some(entry) = ctx.image_editor_wins.get(&id) else {
+            return;
+        };
+        let Some(w) = entry.win.upgrade() else { return };
+        let mut st = entry.session.borrow_mut();
+        st.load_frame(frame);
+        present_editor_frame(&w, &mut st);
+    });
+}
+
+#[cfg(target_os = "windows")]
+mod drop_target {
+    use std::path::PathBuf;
+    use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+    use windows::Win32::UI::Shell::{
+        DefSubclassProc, DragAcceptFiles, DragFinish, DragQueryFileW, RemoveWindowSubclass,
+        SetWindowSubclass, HDROP,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{WM_DROPFILES, WM_NCDESTROY};
+
+    const SUBCLASS_ID: usize = 0x5250_494D;
+
+    unsafe extern "system" fn subclass_proc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+        uid: usize,
+        ref_data: usize,
+    ) -> LRESULT {
+        if msg == WM_DROPFILES {
+            let hdrop = HDROP(wparam.0 as *mut _);
+            let count = DragQueryFileW(hdrop, u32::MAX, None);
+            let mut picked: Option<PathBuf> = None;
+            if count > 0 {
+                let len = DragQueryFileW(hdrop, 0, None) as usize;
+                if len > 0 {
+                    let mut buf = vec![0u16; len + 1];
+                    let written = DragQueryFileW(hdrop, 0, Some(&mut buf)) as usize;
+                    if written > 0 {
+                        picked = Some(PathBuf::from(String::from_utf16_lossy(&buf[..written])));
+                    }
+                }
+            }
+            DragFinish(hdrop);
+            if let Some(path) = picked {
+                let editor_id = ref_data as u64;
+                let _ = slint::invoke_from_event_loop(move || {
+                    super::load_image_path_into_editor(editor_id, &path);
+                });
+            }
+            return LRESULT(0);
+        }
+        if msg == WM_NCDESTROY {
+            let _ = RemoveWindowSubclass(hwnd, Some(subclass_proc), uid);
+        }
+        DefSubclassProc(hwnd, msg, wparam, lparam)
+    }
+
+    pub(super) fn install(win: &slint::Window, editor_id: u64) {
+        let Some(raw) = super::native_hwnd(win) else {
+            return;
+        };
+        let hwnd = HWND(raw as *mut _);
+        unsafe {
+            DragAcceptFiles(hwnd, true);
+            let _ = SetWindowSubclass(hwnd, Some(subclass_proc), SUBCLASS_ID, editor_id as usize);
+        }
+    }
+}
 
 pub(super) struct ImageEditorSlot {
     #[allow(dead_code)]
@@ -87,13 +173,30 @@ fn handle_editor_action(id: u64, win: &ImageEditorWindow, action: EditorAction) 
         EditorAction::SetTopmost(topmost) => {
             win.set_topmost(topmost);
         }
+        EditorAction::ImportImage => {
+            // 模态文件对话框会运行嵌套消息循环，调用前不应持有任何 RefCell 借用。
+            let owner = {
+                #[cfg(target_os = "windows")]
+                {
+                    native_hwnd(win.window()).map_or(WindowHandle::NONE, WindowHandle::new)
+                }
+                #[cfg(not(target_os = "windows"))]
+                {
+                    WindowHandle::NONE
+                }
+            };
+            if let Some(path) = pick_file_dialog(owner, "选择要编辑的图片", IMAGE_OPEN_FILTER, None)
+            {
+                load_image_path_into_editor(id, &path);
+            }
+        }
         other => {
             crate::image_editor::execute_export_action(other);
         }
     }
 }
 
-pub(super) fn open_image_editor_on_slint_thread(frame: rustpin_core::CapturedFrame) {
+pub(super) fn open_image_editor_on_slint_thread(frame: Option<rustpin_core::CapturedFrame>) {
     let win = match ImageEditorWindow::new() {
         Ok(w) => w,
         Err(err) => {
@@ -104,7 +207,11 @@ pub(super) fn open_image_editor_on_slint_thread(frame: rustpin_core::CapturedFra
 
     let (x, y, win_w, win_h, scale) = initial_editor_geometry();
     let id = crate::image_editor::register_open();
-    let session = std::rc::Rc::new(RefCell::new(EditorSession::new(frame, win_w, win_h, scale)));
+    let sess_inner = match frame {
+        Some(f) => EditorSession::new(f, win_w, win_h, scale),
+        None => EditorSession::new_empty(win_w, win_h, scale),
+    };
+    let session = std::rc::Rc::new(RefCell::new(sess_inner));
     let drag_anchor = std::rc::Rc::new(RefCell::new(None::<(f32, f32)>));
     let flush_timer = std::rc::Rc::new(slint::Timer::default());
     let render_pending = std::rc::Rc::new(std::cell::Cell::new(false));
@@ -375,5 +482,8 @@ pub(super) fn open_image_editor_on_slint_thread(frame: rustpin_core::CapturedFra
     if let Err(err) = win.show() {
         error!("显示 ImageEditorWindow 失败: {err}");
         close_editor_slot(id, &win);
+    } else {
+        #[cfg(target_os = "windows")]
+        drop_target::install(win.window(), id);
     }
 }

@@ -50,6 +50,7 @@ pub struct SnapWindow {
 #[derive(Debug, Clone)]
 pub struct TrayMenuState<'a> {
     pub capture_hotkey: &'a str,
+    pub record_hotkey: Option<&'a str>,
     pub pin_hotkey: Option<&'a str>,
     pub toggle_pins_hotkey: Option<&'a str>,
     pub pins_hidden: bool,
@@ -123,6 +124,11 @@ pub trait DialogService {
         default_name: &str,
         initial_dir: Option<&Path>,
     ) -> Option<PathBuf>;
+
+    /// 使用系统原生解码器将本地图片文件解码为 32 位 BGRA 帧（Windows 通过 WIC 支持常见格式）。
+    fn decode_image_file(&self, _path: &Path) -> Result<CapturedFrame, PlatformError> {
+        Err(PlatformError::Unsupported("native image decode"))
+    }
 }
 
 /// 显示器枚举与 DPI 能力 Trait。

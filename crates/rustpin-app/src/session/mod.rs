@@ -33,6 +33,15 @@ pub struct CaptureSession {
     pub show_ruler: bool,
     /// 一键框选直拷模式（默认 F4 触发）：框选/点选完区域立即复制到剪贴板并关闭，不弹出任何工具栏。
     pub quick_copy_mode: bool,
+    /// 框选录屏模式（托盘「屏幕录制」或录屏快捷键触发）：框选完成立即进入录屏会话。
+    pub record_select_mode: bool,
+    /// 演示画板模式（托盘「演示画布」触发）：顶部居中操作栏、隐藏选区框、支持白板切换与一键清空。
+    pub demo_canvas_mode: bool,
+    /// 演示画板是否处于纯白点阵白板模式（false 表示叠加在当前桌面画面上演示）。
+    pub whiteboard_mode: bool,
+    /// 演示画板底图切换版本号（用于触发增量渲染器全屏刷新底图）。
+    pub demo_bg_epoch: u64,
+    demo_desktop_snapshot: Option<CapturedFrame>,
     pub last_selection: Option<PhysicalRect>,
     pub snap_level: usize,
     pub hovered_snap: Option<PhysicalRect>,
@@ -83,6 +92,11 @@ impl CaptureSession {
             show_guide_enabled: true,
             show_ruler: false,
             quick_copy_mode: false,
+            record_select_mode: false,
+            demo_canvas_mode: false,
+            whiteboard_mode: false,
+            demo_bg_epoch: 0,
+            demo_desktop_snapshot: None,
             last_selection: None,
             snap_level: 0,
             hovered_snap: None,
@@ -126,9 +140,33 @@ impl CaptureSession {
     }
 
     pub fn region_frame(&self) -> Option<(PhysicalRect, bool)> {
+        if self.demo_canvas_mode {
+            return None;
+        }
         self.selection
             .map(|rect| (rect, self.pin_image_bounds.is_none()))
             .or_else(|| self.hovered_snap.map(|rect| (rect, false)))
+    }
+
+    /// 在演示画板模式下切换「洁净点阵白板」与「原始桌面画面」，同时保留全部已有矢量标注。
+    pub fn toggle_whiteboard(&mut self) {
+        if !self.demo_canvas_mode {
+            return;
+        }
+        if !self.whiteboard_mode {
+            if self.demo_desktop_snapshot.is_none() {
+                self.demo_desktop_snapshot = Some(self.snapshot.clone());
+            }
+            let target = self.selection.unwrap_or(self.snapshot.bounds);
+            paint_whiteboard_region(&mut self.snapshot, target);
+            self.whiteboard_mode = true;
+        } else {
+            if let Some(orig) = &self.demo_desktop_snapshot {
+                self.snapshot.bgra.copy_from_slice(&orig.bgra);
+            }
+            self.whiteboard_mode = false;
+        }
+        self.demo_bg_epoch = self.demo_bg_epoch.wrapping_add(1);
     }
 
     pub fn region_label(&self, rect: PhysicalRect) -> String {
@@ -409,9 +447,11 @@ impl CaptureSession {
         self.qr_copied = false;
     }
 
-    /// 一键框选直拷模式下，一旦选区确定立即产出复制结果（不展示工具栏与样式条）。
+    /// 一键框选直拷或框选录屏模式下，一旦选区确定立即产出结果（不展示工具栏与样式条）。
     pub fn finish_quick_copy_if_ready(&self) -> Option<CaptureOutcome> {
-        if self.quick_copy_mode {
+        if self.record_select_mode {
+            self.selection.map(CaptureOutcome::RecordScreen)
+        } else if self.quick_copy_mode {
             self.selection.map(CaptureOutcome::CopyImage)
         } else {
             None
@@ -745,6 +785,7 @@ impl CaptureSession {
         if self.color_picker.is_some()
             || self.size_editor.is_some()
             || self.pin_image_bounds.is_some()
+            || self.demo_canvas_mode
         {
             return false;
         }
@@ -960,5 +1001,94 @@ impl CaptureSession {
 
     pub fn confirm_copy_color(&self) -> Option<CaptureOutcome> {
         self.formatted_color().map(CaptureOutcome::CopyColor)
+    }
+}
+
+/// 将指定屏幕区域填充为洁净点阵白板（纯白底 + 24px 间距淡灰圆点网格，BGRA）。
+fn paint_whiteboard_region(frame: &mut CapturedFrame, region: PhysicalRect) {
+    let Some(inter) = region.intersect(&frame.bounds) else {
+        return;
+    };
+    let stride = frame.width() as usize;
+    let x0 = (inter.x - frame.bounds.x) as usize;
+    let y0 = (inter.y - frame.bounds.y) as usize;
+    let w = inter.width as usize;
+    let h = inter.height as usize;
+
+    // 淡灰圆点（#DCE3EC -> BGRA: 0xEC, 0xE3, 0xDC, 0xFF）与纯白底（#FFFFFF）
+    const BG: [u8; 4] = [0xFF, 0xFF, 0xFF, 0xFF];
+    const DOT: [u8; 4] = [0xEC, 0xE3, 0xDC, 0xFF];
+    const GRID: usize = 24;
+
+    for dy in 0..h {
+        let row_off = (y0 + dy) * stride;
+        let is_dot_y = (dy % GRID) == (GRID / 2) || (dy % GRID) == (GRID / 2 + 1);
+        for dx in 0..w {
+            let idx = (row_off + x0 + dx) * 4;
+            let px = if is_dot_y && ((dx % GRID) == (GRID / 2) || (dx % GRID) == (GRID / 2 + 1)) {
+                DOT
+            } else {
+                BG
+            };
+            frame.bgra[idx..idx + 4].copy_from_slice(&px);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dummy_demo_session() -> CaptureSession {
+        let bounds = PhysicalRect::new(0, 0, 1920, 1080);
+        let bgra = vec![0x33u8; 1920 * 1080 * 4];
+        let frame = CapturedFrame::new(bounds, bgra).unwrap();
+        let monitor = MonitorInfo {
+            id: 0,
+            name: "PRIMARY".into(),
+            bounds,
+            dpi: 96,
+            is_primary: true,
+        };
+        let mut session = CaptureSession::new(
+            frame,
+            vec![monitor],
+            Vec::new(),
+            PhysicalPoint::new(100, 100),
+        );
+        session.demo_canvas_mode = true;
+        session.selection = Some(bounds);
+        session.canvas.active_tool = Some(ToolKind::Pen);
+        session
+    }
+
+    #[test]
+    fn demo_canvas_places_toolbar_at_top_center_and_hides_region_frame() {
+        let session = dummy_demo_session();
+        assert!(session.region_frame().is_none());
+        let bar = session.toolbar_layout().expect("demo toolbar present");
+        assert!(bar.bar_rect.y < 60, "toolbar should sit at top of monitor");
+        let center_x = bar.bar_rect.x + bar.bar_rect.width as i32 / 2;
+        assert!(
+            (center_x - 960).abs() <= 2,
+            "toolbar should be horizontally centered"
+        );
+    }
+
+    #[test]
+    fn demo_canvas_whiteboard_toggles_background_and_restores_desktop() {
+        let mut session = dummy_demo_session();
+        assert!(!session.whiteboard_mode);
+        assert_eq!(&session.snapshot.bgra[0..4], &[0x33, 0x33, 0x33, 0x33]);
+
+        session.toggle_whiteboard();
+        assert!(session.whiteboard_mode);
+        assert_eq!(session.demo_bg_epoch, 1);
+        assert_eq!(&session.snapshot.bgra[0..4], &[0xFF, 0xFF, 0xFF, 0xFF]);
+
+        session.toggle_whiteboard();
+        assert!(!session.whiteboard_mode);
+        assert_eq!(session.demo_bg_epoch, 2);
+        assert_eq!(&session.snapshot.bgra[0..4], &[0x33, 0x33, 0x33, 0x33]);
     }
 }

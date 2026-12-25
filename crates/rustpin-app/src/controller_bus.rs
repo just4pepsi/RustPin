@@ -32,6 +32,7 @@ pub(crate) enum ControllerMsg {
     StitchBarEvent(crate::stitch_ui::StitchBarEvent),
     UpdateStateChanged,
     SettingsApply,
+    SaveSettingsWindowPos(Option<rustpin_core::PhysicalPoint>),
     HistoryPin(CapturedFrame),
     HistoryPinText(String),
     ArchiveHistory {

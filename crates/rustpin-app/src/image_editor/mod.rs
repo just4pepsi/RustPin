@@ -21,8 +21,8 @@ use crate::pin;
 use crate::toast;
 
 use self::render::{
-    render_editor_to_backbuffer, CompositeCache, EditorBackBuffer, EditorControl, EditorLayout,
-    RenderScope,
+    compute_empty_layout, render_editor_to_backbuffer, render_empty_editor_to_backbuffer,
+    CompositeCache, EditorBackBuffer, EditorControl, EditorLayout, RenderScope,
 };
 use self::state::{
     CropHandle, EditorTool, ImageEditorDoc, StripAxisMode, StripOrientation, StripSelection,
@@ -56,6 +56,24 @@ pub fn open_image_editor(frame: CapturedFrame) -> Result<(), PlatformError> {
     crate::settings_ui::open_image_editor(frame)
 }
 
+/// 打开空的独立 Slint 图像编辑窗口，支持点击导入或直接拖入本地图片后进入长截图编辑模式。
+pub fn open_empty_image_editor() -> Result<(), PlatformError> {
+    crate::settings_ui::open_empty_image_editor()
+}
+
+/// 解码本地图片文件（Windows 使用系统 WIC 支持 PNG/JPG/BMP/GIF/WEBP/TIFF；其他平台回退 PNG）。
+pub fn decode_local_image(path: &std::path::Path) -> Result<CapturedFrame, String> {
+    match rustpin_platform::decode_image_file(path) {
+        Ok(frame) => Ok(frame),
+        Err(PlatformError::Unsupported(_)) => {
+            let bytes = std::fs::read(path).map_err(|e| format!("读取图片失败: {e}"))?;
+            CapturedFrame::decode_png(PhysicalPoint::new(0, 0), &bytes)
+                .ok_or_else(|| "解码图片失败".to_string())
+        }
+        Err(err) => Err(format!("解码图片失败: {err}")),
+    }
+}
+
 /// 与 Slint `ImageEditorWindow.cursor-kind` 一一对应的光标枚举。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(i32)]
@@ -78,6 +96,7 @@ pub enum EditorAction {
     Minimize,
     StartTitleDrag,
     SetTopmost(bool),
+    ImportImage,
     Pin(CapturedFrame),
     Save(CapturedFrame),
     Copy(CapturedFrame),
@@ -122,6 +141,7 @@ pub struct EditorSession {
     pub width: i32,
     pub height: i32,
     pub topmost: bool,
+    empty_mode: bool,
     backbuffer: EditorBackBuffer,
     backbuffer_ready: bool,
     chrome_dirty: bool,
@@ -150,6 +170,7 @@ impl EditorSession {
             width: w,
             height: h,
             topmost: true,
+            empty_mode: false,
             backbuffer: EditorBackBuffer::new(w, h),
             backbuffer_ready: false,
             chrome_dirty: true,
@@ -162,6 +183,55 @@ impl EditorSession {
             drag: DragAction::Idle,
             last_pointer: PhysicalPoint::new(0, 0),
         }
+    }
+
+    /// 创建无图片空态编辑会话（展示导入/拖入引导页，导入图片后调用 [`Self::load_frame`] 进入编辑）。
+    pub fn new_empty(width: i32, height: i32, scale: f32) -> Self {
+        let s = scale.clamp(1.0, 3.0);
+        let w = width.max(1);
+        let h = height.max(1);
+        let placeholder =
+            CapturedFrame::new(PhysicalRect::new(0, 0, 16, 16), vec![0xFFu8; 16 * 16 * 4])
+                .expect("16x16 placeholder frame is valid");
+        let doc = ImageEditorDoc::new(placeholder);
+        let layout = compute_empty_layout(w, h, s);
+        Self {
+            scale: s,
+            width: w,
+            height: h,
+            topmost: true,
+            empty_mode: true,
+            backbuffer: EditorBackBuffer::new(w, h),
+            backbuffer_ready: false,
+            chrome_dirty: true,
+            canvas_dirty: true,
+            doc,
+            cache: CompositeCache::default(),
+            layout,
+            hovered: None,
+            hovered_handle: None,
+            drag: DragAction::Idle,
+            last_pointer: PhysicalPoint::new(0, 0),
+        }
+    }
+
+    /// 加载或替换当前编辑的图片，自动切换至完整长截图编辑模式并自适应视口。
+    pub fn load_frame(&mut self, frame: CapturedFrame) {
+        self.doc = ImageEditorDoc::new(frame);
+        self.empty_mode = false;
+        self.cache = CompositeCache::default();
+        self.hovered = None;
+        self.hovered_handle = None;
+        self.drag = DragAction::Idle;
+        self.relayout();
+        self.doc.viewport.fit_to_canvas(
+            self.doc.width(),
+            self.doc.height(),
+            self.layout.canvas_rect,
+            self.scale,
+        );
+        self.relayout();
+        self.mark_full_dirty();
     }
 
     pub fn resize(&mut self, width: i32, height: i32, scale: f32) {
@@ -200,7 +270,7 @@ impl EditorSession {
         if let Some(h) = self.hovered_handle {
             return cursor_for_handle(h, self.doc.strip.map(|s| s.orientation));
         }
-        if self.layout.canvas_rect.contains(self.last_pointer) {
+        if self.layout.canvas_rect.contains(self.last_pointer) && !self.empty_mode {
             return match self.doc.active_tool {
                 None => EditorCursor::SizeAll,
                 Some(EditorTool::Annotate(ToolKind::Text)) => EditorCursor::IBeam,
@@ -221,6 +291,19 @@ impl EditorSession {
         } else {
             return None;
         };
+        if self.empty_mode {
+            render_empty_editor_to_backbuffer(
+                &mut self.backbuffer,
+                &self.layout,
+                self.topmost,
+                self.hovered,
+            );
+            self.chrome_dirty = false;
+            self.canvas_dirty = false;
+            self.backbuffer_ready = true;
+            let (w, h) = self.backbuffer.size();
+            return Some((w as u32, h as u32, self.backbuffer.pixels()));
+        }
         render_editor_to_backbuffer(
             &mut self.backbuffer,
             &self.layout,
@@ -249,21 +332,22 @@ impl EditorSession {
             return;
         }
         let next_hov = self.layout.hit_test(pt).map(|h| h.id);
-        let next_handle = if next_hov.is_none() && self.layout.canvas_rect.contains(pt) {
-            match self.doc.active_tool {
-                Some(EditorTool::StripCut) => {
-                    self.doc
-                        .hit_strip_handle(pt, self.layout.canvas_rect, self.scale)
+        let next_handle =
+            if !self.empty_mode && next_hov.is_none() && self.layout.canvas_rect.contains(pt) {
+                match self.doc.active_tool {
+                    Some(EditorTool::StripCut) => {
+                        self.doc
+                            .hit_strip_handle(pt, self.layout.canvas_rect, self.scale)
+                    }
+                    Some(EditorTool::RectCrop) => {
+                        self.doc
+                            .hit_crop_handle(pt, self.layout.canvas_rect, self.scale)
+                    }
+                    Some(EditorTool::Annotate(_)) | None => None,
                 }
-                Some(EditorTool::RectCrop) => {
-                    self.doc
-                        .hit_crop_handle(pt, self.layout.canvas_rect, self.scale)
-                }
-                Some(EditorTool::Annotate(_)) | None => None,
-            }
-        } else {
-            None
-        };
+            } else {
+                None
+            };
         if next_hov != self.hovered {
             self.hovered = next_hov;
             self.hovered_handle = next_handle;
@@ -284,6 +368,9 @@ impl EditorSession {
     pub fn pointer_down(&mut self, pt: PhysicalPoint, button: i32) -> EditorAction {
         self.last_pointer = pt;
         if button == 2 {
+            if self.empty_mode {
+                return EditorAction::None;
+            }
             if self.layout.canvas_rect.contains(pt) {
                 if self.hovered.take().is_some() {
                     self.mark_full_dirty();
@@ -311,6 +398,9 @@ impl EditorSession {
             return EditorAction::StartTitleDrag;
         }
 
+        if self.empty_mode {
+            return EditorAction::None;
+        }
         if self.layout.canvas_rect.contains(pt) {
             let cleared_hover = self.hovered.take().is_some();
             let canvas_rc = self.layout.canvas_rect;
@@ -540,10 +630,12 @@ impl EditorSession {
                     self.relayout();
                     dirty = true;
                 }
-            } else if lower == "c" {
+            } else if lower == "c" && !self.empty_mode {
                 action = EditorAction::Copy(self.doc.export_frame());
-            } else if lower == "s" {
+            } else if lower == "s" && !self.empty_mode {
                 action = EditorAction::Save(self.doc.export_frame());
+            } else if lower == "o" {
+                action = EditorAction::ImportImage;
             } else if lower == "0" {
                 self.fit_to_canvas();
                 self.relayout();
@@ -588,7 +680,11 @@ impl EditorSession {
     }
 
     fn relayout(&mut self) {
-        self.layout = EditorLayout::compute(self.width, self.height, self.scale, &self.doc);
+        self.layout = if self.empty_mode {
+            compute_empty_layout(self.width, self.height, self.scale)
+        } else {
+            EditorLayout::compute(self.width, self.height, self.scale, &self.doc)
+        };
     }
 
     fn sync_cut_confirm_button(&mut self) {
@@ -620,6 +716,7 @@ impl EditorSession {
             }
             EditorControl::Minimize => EditorAction::Minimize,
             EditorControl::Close => EditorAction::Close,
+            EditorControl::ImportImage => EditorAction::ImportImage,
             EditorControl::ZoomReset => {
                 if (self.doc.viewport.zoom - 1.0).abs() < 0.02 {
                     self.fit_to_canvas();

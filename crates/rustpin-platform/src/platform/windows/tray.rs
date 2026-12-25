@@ -37,6 +37,10 @@ pub const CMD_IGNORE_UPDATE: usize = 1010;
 pub const CMD_DISABLE_UPDATE_NOTIFY: usize = 1011;
 pub const CMD_DELAYED_CAPTURE_BASE: usize = 1012;
 pub const CAPTURE_DELAY_SECONDS: [u32; 3] = [3, 5, 10];
+pub const CMD_FULLSCREEN_CAPTURE: usize = 1015;
+pub const CMD_RECORD_SCREEN: usize = 1016;
+pub const CMD_DEMO_CANVAS: usize = 1017;
+pub const CMD_IMAGE_EDITOR: usize = 1018;
 pub const CMD_RECENT_COLOR_BASE: usize = 1100;
 
 pub struct TrayIcon {
@@ -120,6 +124,7 @@ impl TrayHandle for TrayIcon {
     fn show_context_menu(owner: WindowHandle, state: &TrayMenuState<'_>) {
         let hwnd = to_hwnd(owner);
         let capture_hotkey = state.capture_hotkey;
+        let record_hotkey = state.record_hotkey;
         let toggle_pins_hotkey = state.toggle_pins_hotkey;
         let pins_hidden = state.pins_hidden;
         let available_update = state.available_update;
@@ -152,8 +157,7 @@ impl TrayHandle for TrayIcon {
                         CMD_DISABLE_UPDATE_NOTIFY,
                         PCWSTR(disable_label.as_ptr()),
                     );
-                    let sub_label: Vec<u16> =
-                        format!("● 发现新版本 {tag}\0").encode_utf16().collect();
+                    let sub_label: Vec<u16> = format!("● 新版本 {tag}\0").encode_utf16().collect();
                     let _ = AppendMenuW(
                         menu,
                         MF_POPUP,
@@ -164,23 +168,46 @@ impl TrayHandle for TrayIcon {
                 }
             }
 
-            let capture_label: Vec<u16> = format!("截图 ({capture_hotkey})\0")
+            // 托盘菜单仅展示主快捷键并用 `\t` 右对齐，避免附加快捷键或括号把菜单拉得过宽。
+            let primary_capture = capture_hotkey
+                .split(" / ")
+                .next()
+                .unwrap_or(capture_hotkey)
+                .split(" (+")
+                .next()
+                .unwrap_or(capture_hotkey)
+                .trim();
+            let capture_label: Vec<u16> =
+                if primary_capture.is_empty() || primary_capture == "未绑定" {
+                    "截图\0".to_string()
+                } else {
+                    format!("截图\t{primary_capture}\0")
+                }
                 .encode_utf16()
                 .collect();
+            let fullscreen_label: Vec<u16> = "截取全屏\0".encode_utf16().collect();
+            let record_label: Vec<u16> = match record_hotkey {
+                Some(k) if !k.trim().is_empty() => format!("屏幕录制\t{k}\0"),
+                _ => "屏幕录制\0".to_string(),
+            }
+            .encode_utf16()
+            .collect();
+            let demo_label: Vec<u16> = "演示画布\0".encode_utf16().collect();
+            let editor_label: Vec<u16> = "图片编辑\0".encode_utf16().collect();
             let toggle_title = if pins_hidden {
-                "显示全部贴图"
+                "显示贴图"
             } else {
-                "隐藏全部贴图"
+                "隐藏贴图"
             };
             let toggle_label: Vec<u16> = match toggle_pins_hotkey {
-                Some(k) => format!("{toggle_title} ({k})\0"),
-                None => format!("{toggle_title}\0"),
+                Some(k) if !k.trim().is_empty() => format!("{toggle_title}\t{k}\0"),
+                _ => format!("{toggle_title}\0"),
             }
             .encode_utf16()
             .collect();
             let history_label: Vec<u16> = "历史记录\0".encode_utf16().collect();
             let settings_label: Vec<u16> = if available_update.is_some() {
-                "设置中心（有新版本）\0"
+                "设置中心 ●\0"
             } else {
                 "设置中心\0"
             }
@@ -203,6 +230,30 @@ impl TrayHandle for TrayIcon {
                     let _ = DestroyMenu(delay_menu);
                 }
             }
+            let _ = AppendMenuW(
+                menu,
+                MF_STRING,
+                CMD_FULLSCREEN_CAPTURE,
+                PCWSTR(fullscreen_label.as_ptr()),
+            );
+            let _ = AppendMenuW(
+                menu,
+                MF_STRING,
+                CMD_RECORD_SCREEN,
+                PCWSTR(record_label.as_ptr()),
+            );
+            let _ = AppendMenuW(
+                menu,
+                MF_STRING,
+                CMD_DEMO_CANVAS,
+                PCWSTR(demo_label.as_ptr()),
+            );
+            let _ = AppendMenuW(
+                menu,
+                MF_STRING,
+                CMD_IMAGE_EDITOR,
+                PCWSTR(editor_label.as_ptr()),
+            );
             let _ = AppendMenuW(
                 menu,
                 MF_STRING,

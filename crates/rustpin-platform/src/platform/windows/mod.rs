@@ -3,6 +3,7 @@
 mod clipboard;
 mod dpi;
 mod hotkey;
+mod image_decode;
 mod instance;
 mod memory;
 mod monitor;
@@ -27,9 +28,9 @@ pub use hotkey::WinHotKey;
 pub use instance::SingleInstance as WinInstance;
 pub use tray::{
     TrayIcon as WinTrayIcon, CAPTURE_DELAY_SECONDS, CMD_CAPTURE, CMD_DELAYED_CAPTURE_BASE,
-    CMD_DISABLE_UPDATE_NOTIFY, CMD_EXIT, CMD_HISTORY, CMD_IGNORE_UPDATE, CMD_PIN_CLIPBOARD,
-    CMD_RECENT_COLOR_BASE, CMD_RESTORE_PIN, CMD_SETTINGS, CMD_TOGGLE_PINS, CMD_UPDATE,
-    WM_TRAY_ICON,
+    CMD_DEMO_CANVAS, CMD_DISABLE_UPDATE_NOTIFY, CMD_EXIT, CMD_FULLSCREEN_CAPTURE, CMD_HISTORY,
+    CMD_IGNORE_UPDATE, CMD_IMAGE_EDITOR, CMD_PIN_CLIPBOARD, CMD_RECENT_COLOR_BASE,
+    CMD_RECORD_SCREEN, CMD_RESTORE_PIN, CMD_SETTINGS, CMD_TOGGLE_PINS, CMD_UPDATE, WM_TRAY_ICON,
 };
 
 /// 将平台无关的 [`WindowHandle`] 还原为 Win32 `HWND`。
@@ -109,6 +110,10 @@ impl DialogService for WindowsPlatform {
             default_name,
             initial_dir,
         )
+    }
+
+    fn decode_image_file(&self, path: &Path) -> Result<CapturedFrame, PlatformError> {
+        image_decode::decode_image_file(path)
     }
 }
 

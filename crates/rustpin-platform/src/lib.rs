@@ -22,8 +22,8 @@ pub use hotkey_parse::{
     format_hotkey, format_hotkey_with_meta, is_capture_hotkey_id, parse_hotkey, HotKeyModifiers,
     ParsedHotKey, DEFAULT_CAPTURE_HOTKEY, DEFAULT_PIN_HOTKEY, DEFAULT_QUICK_COPY_HOTKEY,
     DEFAULT_TOGGLE_PINS_HOTKEY, HOTKEY_CAPTURE_EXTRA_BASE_ID, HOTKEY_CAPTURE_ID,
-    HOTKEY_DELAYED_CAPTURE_ID, HOTKEY_PIN_ID, HOTKEY_QUICK_COPY_ID, HOTKEY_TOGGLE_PINS_ID,
-    MAX_EXTRA_CAPTURE_HOTKEYS,
+    HOTKEY_DELAYED_CAPTURE_ID, HOTKEY_PIN_ID, HOTKEY_QUICK_COPY_ID, HOTKEY_RECORD_ID,
+    HOTKEY_TOGGLE_PINS_ID, MAX_EXTRA_CAPTURE_HOTKEYS,
 };
 pub use platform::NativePlatform;
 pub use traits::{
@@ -33,16 +33,18 @@ pub use traits::{
 
 #[cfg(target_os = "windows")]
 pub use platform::{
-    CAPTURE_DELAY_SECONDS, CMD_CAPTURE, CMD_DELAYED_CAPTURE_BASE, CMD_DISABLE_UPDATE_NOTIFY,
-    CMD_EXIT, CMD_HISTORY, CMD_IGNORE_UPDATE, CMD_PIN_CLIPBOARD, CMD_RECENT_COLOR_BASE,
-    CMD_RESTORE_PIN, CMD_SETTINGS, CMD_TOGGLE_PINS, CMD_UPDATE, WM_TRAY_ICON,
+    CAPTURE_DELAY_SECONDS, CMD_CAPTURE, CMD_DELAYED_CAPTURE_BASE, CMD_DEMO_CANVAS,
+    CMD_DISABLE_UPDATE_NOTIFY, CMD_EXIT, CMD_FULLSCREEN_CAPTURE, CMD_HISTORY, CMD_IGNORE_UPDATE,
+    CMD_IMAGE_EDITOR, CMD_PIN_CLIPBOARD, CMD_RECENT_COLOR_BASE, CMD_RECORD_SCREEN, CMD_RESTORE_PIN,
+    CMD_SETTINGS, CMD_TOGGLE_PINS, CMD_UPDATE, WM_TRAY_ICON,
 };
 
 #[cfg(target_os = "macos")]
 pub use platform::{
-    CAPTURE_DELAY_SECONDS, CMD_CAPTURE, CMD_DELAYED_CAPTURE_BASE, CMD_DISABLE_UPDATE_NOTIFY,
-    CMD_EXIT, CMD_HISTORY, CMD_IGNORE_UPDATE, CMD_PIN_CLIPBOARD, CMD_RECENT_COLOR_BASE,
-    CMD_RESTORE_PIN, CMD_SETTINGS, CMD_TOGGLE_PINS, CMD_UPDATE, WM_TRAY_ICON,
+    CAPTURE_DELAY_SECONDS, CMD_CAPTURE, CMD_DELAYED_CAPTURE_BASE, CMD_DEMO_CANVAS,
+    CMD_DISABLE_UPDATE_NOTIFY, CMD_EXIT, CMD_FULLSCREEN_CAPTURE, CMD_HISTORY, CMD_IGNORE_UPDATE,
+    CMD_IMAGE_EDITOR, CMD_PIN_CLIPBOARD, CMD_RECENT_COLOR_BASE, CMD_RECORD_SCREEN, CMD_RESTORE_PIN,
+    CMD_SETTINGS, CMD_TOGGLE_PINS, CMD_UPDATE, WM_TRAY_ICON,
 };
 
 /// 获取当前目标平台的零成本单例实现（实现了 [`Platform`] 及全部子 Trait）。
@@ -96,6 +98,10 @@ impl HotKeyRegistration {
         spec: &str,
     ) -> Result<Self, PlatformError> {
         Self::register_spec(owner, HOTKEY_DELAYED_CAPTURE_ID, spec)
+    }
+
+    pub fn register_record(owner: WindowHandle, spec: &str) -> Result<Self, PlatformError> {
+        Self::register_spec(owner, HOTKEY_RECORD_ID, spec)
     }
 
     pub fn register_pin(owner: WindowHandle, preferred: &str) -> Result<Self, PlatformError> {
@@ -264,6 +270,11 @@ pub fn save_file_dialog(
     initial_dir: Option<&Path>,
 ) -> Option<PathBuf> {
     native().save_file(owner, title, filter, def_ext, default_name, initial_dir)
+}
+
+#[inline]
+pub fn decode_image_file(path: &Path) -> Result<CapturedFrame, PlatformError> {
+    native().decode_image_file(path)
 }
 
 #[inline]

@@ -815,6 +815,12 @@ impl OverlayShared {
                 core.session.toggle_ruler();
                 self.mark_dirty();
             }
+            OverlayKey::Char(ch)
+                if !ctrl_down && core.session.demo_canvas_mode && ch.eq_ignore_ascii_case(&'b') =>
+            {
+                core.session.toggle_whiteboard();
+                self.mark_dirty();
+            }
             // WASD 逐像素微调光标位置，便于精准取色与对齐。
             OverlayKey::Char(ch) if !ctrl_down && ch.eq_ignore_ascii_case(&'w') => {
                 self.nudge_cursor(0, -1);

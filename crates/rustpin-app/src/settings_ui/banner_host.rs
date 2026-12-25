@@ -145,35 +145,46 @@ fn position_banner_top_center_fallback(banner: &TopBanner, logical_w: f32, logic
 
 /// `i-slint-backend-winit` 在窗口首次 `show()` 时仅将其加入 `inactive_windows`，
 /// 真实 Win32 `HWND` 延迟到本次事件循环末尾 `about_to_wait` 才创建；
-/// 此回调在创建完成后立刻补齐禁动画、捕获排除与穿透样式，并缓存 `banner_hwnd`。
+/// `invoke_from_event_loop` 会在 `about_to_wait` 之前被消费，因此这里改用 `Timer::single_shot`
+/// 在窗口实际创建完成后立即补齐样式、捕获排除与顶部居中坐标，必要时短暂重试。
 #[cfg(target_os = "windows")]
-fn finalize_banner_hwnd_after_show(logical_w: f32, logical_h: f32) {
-    let styled = SLINT_CTX.with(|slot| {
-        let mut borrow = slot.borrow_mut();
-        let ctx = borrow.as_mut()?;
-        let banner = ctx.banner.as_ref()?.upgrade()?;
-        let hwnd = if let Some(r) = ctx.banner_hwnd {
-            HWND(r as *mut _)
-        } else {
-            let h = style_banner_hwnd(banner.window())?;
-            ctx.banner_hwnd = Some(h.0 as isize);
-            h
+fn schedule_finalize_banner_hwnd(attempt: u8) {
+    let delay_ms = if attempt == 0 { 1 } else { 16 };
+    slint::Timer::single_shot(std::time::Duration::from_millis(delay_ms), move || {
+        let state = SLINT_CTX.with(|slot| {
+            let mut borrow = slot.borrow_mut();
+            let ctx = borrow.as_mut()?;
+            let banner = ctx.banner.as_ref()?.upgrade()?;
+            let size = ctx.banner_size_logical;
+            let hwnd = if let Some(r) = ctx.banner_hwnd {
+                Some(HWND(r as *mut _))
+            } else if let Some(h) = style_banner_hwnd(banner.window()) {
+                ctx.banner_hwnd = Some(h.0 as isize);
+                Some(h)
+            } else {
+                None
+            };
+            Some((hwnd, size))
+        });
+        let Some((hwnd_opt, (logical_w, logical_h))) = state else {
+            return;
         };
-        Some(hwnd)
-    });
-    if let Some(hwnd) = styled {
-        if BANNER_VISIBLE.load(Ordering::SeqCst) {
-            position_banner_top_center(hwnd, logical_w, logical_h);
-        } else {
-            hollow_frame_host::set_window_cloaked(hwnd, true);
-            unsafe {
-                let _ = windows::Win32::UI::WindowsAndMessaging::ShowWindow(
-                    hwnd,
-                    windows::Win32::UI::WindowsAndMessaging::SW_HIDE,
-                );
+        if let Some(hwnd) = hwnd_opt {
+            if BANNER_VISIBLE.load(Ordering::SeqCst) {
+                position_banner_top_center(hwnd, logical_w, logical_h);
+            } else {
+                hollow_frame_host::set_window_cloaked(hwnd, true);
+                unsafe {
+                    let _ = windows::Win32::UI::WindowsAndMessaging::ShowWindow(
+                        hwnd,
+                        windows::Win32::UI::WindowsAndMessaging::SW_HIDE,
+                    );
+                }
             }
+        } else if attempt < 10 {
+            schedule_finalize_banner_hwnd(attempt + 1);
         }
-    }
+    });
 }
 
 fn ensure_banner_window() -> Option<TopBanner> {
@@ -266,6 +277,11 @@ pub(super) fn apply_banner_request(req: BannerRequest) {
         }
     };
 
+    SLINT_CTX.with(|slot| {
+        if let Some(ctx) = slot.borrow_mut().as_mut() {
+            ctx.banner_size_logical = (logical_w, logical_h);
+        }
+    });
     let first_show = SLINT_CTX.with(|slot| {
         slot.borrow()
             .as_ref()
@@ -306,10 +322,8 @@ pub(super) fn apply_banner_request(req: BannerRequest) {
             });
             position_banner_top_center(hwnd, logical_w, logical_h);
         } else {
-            // Slint/winit 首次 show() 将 HWND 创建推迟至 about_to_wait，下一拍立即补齐样式与捕获排除。
-            let _ = slint::invoke_from_event_loop(move || {
-                finalize_banner_hwnd_after_show(logical_w, logical_h);
-            });
+            // Slint/winit 首次 show() 将 HWND 创建推迟至 about_to_wait，待其就绪后立即补齐样式与顶部居中坐标。
+            schedule_finalize_banner_hwnd(0);
         }
     } else {
         let raw = SLINT_CTX.with(|slot| slot.borrow().as_ref().and_then(|ctx| ctx.banner_hwnd));

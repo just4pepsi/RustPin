@@ -38,17 +38,19 @@ fn report_record_bar_rects() {
                 rustpin_core::PhysicalRect::new(p.x, p.y, s.width, s.height)
             })
             .unwrap_or_default();
-        let popup = ctx
-            .record_popup_win
-            .as_ref()
-            .and_then(|w| w.upgrade())
-            .filter(|w| w.window().is_visible())
-            .map(|w| {
-                let p = w.window().position();
-                let s = w.window().size();
-                rustpin_core::PhysicalRect::new(p.x, p.y, s.width, s.height)
-            })
-            .unwrap_or_default();
+        let popup = if ctx.record_popup_shown {
+            ctx.record_popup_win
+                .as_ref()
+                .and_then(|w| w.upgrade())
+                .map(|w| {
+                    let p = w.window().position();
+                    let s = w.window().size();
+                    rustpin_core::PhysicalRect::new(p.x, p.y, s.width, s.height)
+                })
+                .unwrap_or_default()
+        } else {
+            rustpin_core::PhysicalRect::default()
+        };
         (bar, popup)
     });
     crate::record_ui::post_bar_event(crate::record_ui::RecordBarEvent::BarRectChanged {
@@ -185,37 +187,120 @@ fn ensure_record_popup_window() -> Option<RecordPopupWindow> {
     Some(win)
 }
 
-/// 离屏完成首帧绘制后再解除 DWM 遮蔽，使浮动工具栏与蓝框尽量在同帧齐现。
+/// 预热选项弹层窗口的底层 Win32 HWND 与 OpenGL 渲染上下文，并在就绪后立即隐藏待命，
+/// 避免首次点击延迟/格式/帧率按钮时发生上下文初始化卡顿。
+#[cfg(target_os = "windows")]
+fn prewarm_record_popup_window() {
+    let already_warm = SLINT_CTX.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .is_some_and(|ctx| ctx.record_popup_hwnd.is_some() || ctx.record_popup_shown)
+    });
+    if already_warm {
+        return;
+    }
+    let Some(popup) = ensure_record_popup_window() else {
+        return;
+    };
+    popup.window().set_position(slint::WindowPosition::Physical(
+        slint::PhysicalPosition::new(-32000, -32000),
+    ));
+    let _ = popup.show();
+    schedule_finish_popup_prewarm(0);
+}
+
+#[cfg(target_os = "windows")]
+fn schedule_finish_popup_prewarm(attempt: u8) {
+    let delay_ms = if attempt == 0 { 1 } else { 16 };
+    slint::Timer::single_shot(std::time::Duration::from_millis(delay_ms), move || {
+        let done = SLINT_CTX.with(|slot| {
+            let mut borrow = slot.borrow_mut();
+            let Some(ctx) = borrow.as_mut() else {
+                return true;
+            };
+            let Some(popup) = ctx.record_popup_win.as_ref().and_then(|w| w.upgrade()) else {
+                return true;
+            };
+            let Some(h_raw) = native_hwnd(popup.window()) else {
+                return false;
+            };
+            let hwnd = HWND(h_raw as *mut _);
+            hollow_frame_host::disable_window_transitions(hwnd);
+            apply_pin_win32_styles(h_raw);
+            ctx.record_popup_hwnd = Some(h_raw);
+            // 若用户已在预热完成前点开了弹层，则保持显示；否则仅 SW_HIDE 保留 GL 上下文。
+            if !ctx.record_popup_shown {
+                unsafe {
+                    let _ = windows::Win32::UI::WindowsAndMessaging::ShowWindow(
+                        hwnd,
+                        windows::Win32::UI::WindowsAndMessaging::SW_HIDE,
+                    );
+                }
+            }
+            true
+        });
+        if !done && attempt < 10 {
+            schedule_finish_popup_prewarm(attempt + 1);
+        }
+    });
+}
+
+/// 轻量隐藏选项弹层：Windows 上仅 `SW_HIDE` 保留已初始化的 HWND / OpenGL 上下文，
+/// 避免每次收起弹层后下次点击帧率/格式/延迟重新创建上下文导致卡顿。
+fn dismiss_popup_window_fast() {
+    SLINT_CTX.with(|slot| {
+        let mut borrow = slot.borrow_mut();
+        let Some(ctx) = borrow.as_mut() else {
+            return;
+        };
+        if !ctx.record_popup_shown {
+            return;
+        }
+        ctx.record_popup_shown = false;
+        let Some(popup) = ctx.record_popup_win.as_ref().and_then(|w| w.upgrade()) else {
+            return;
+        };
+        #[cfg(target_os = "windows")]
+        {
+            let hwnd_raw = ctx
+                .record_popup_hwnd
+                .or_else(|| native_hwnd(popup.window()));
+            if let Some(raw) = hwnd_raw {
+                ctx.record_popup_hwnd = Some(raw);
+                unsafe {
+                    let _ = windows::Win32::UI::WindowsAndMessaging::ShowWindow(
+                        HWND(raw as *mut _),
+                        windows::Win32::UI::WindowsAndMessaging::SW_HIDE,
+                    );
+                }
+                return;
+            }
+        }
+        let _ = popup.hide();
+    });
+}
+
+/// 离屏完成首帧准备并禁用系统开关窗动画。
 fn show_bar_window_synced<T: slint::ComponentHandle + 'static>(comp: &T) {
     let win = comp.window();
     #[cfg(target_os = "windows")]
-    let pre_hwnd = native_hwnd(win).map(|h| HWND(h as *mut _));
-    #[cfg(target_os = "windows")]
-    if let Some(h) = pre_hwnd {
-        hollow_frame_host::disable_window_transitions(h);
-        hollow_frame_host::set_window_cloaked(h, true);
+    if let Some(h_raw) = native_hwnd(win) {
+        hollow_frame_host::disable_window_transitions(HWND(h_raw as *mut _));
     }
     let _ = win.show();
     win.request_redraw();
     #[cfg(target_os = "windows")]
     {
         if let Some(h_raw) = native_hwnd(win) {
-            let h = HWND(h_raw as *mut _);
-            hollow_frame_host::disable_window_transitions(h);
+            hollow_frame_host::disable_window_transitions(HWND(h_raw as *mut _));
             apply_pin_win32_styles(h_raw);
-            hollow_frame_host::flush_window_paint(h);
-            hollow_frame_host::set_window_cloaked(h, false);
         } else {
-            if let Some(h) = pre_hwnd {
-                hollow_frame_host::set_window_cloaked(h, false);
-            }
-            // Slint/winit 首次 show() 在 about_to_wait 才创建真实 HWND，下一拍立即补齐工具窗样式。
+            // Slint/winit 首次 show() 在 about_to_wait 才创建真实 HWND，待创建完成后补齐样式。
             let weak = comp.as_weak();
-            let _ = slint::invoke_from_event_loop(move || {
+            slint::Timer::single_shot(std::time::Duration::from_millis(16), move || {
                 if let Some(c) = weak.upgrade() {
                     if let Some(h_raw) = native_hwnd(c.window()) {
-                        let h = HWND(h_raw as *mut _);
-                        hollow_frame_host::disable_window_transitions(h);
+                        hollow_frame_host::disable_window_transitions(HWND(h_raw as *mut _));
                         apply_pin_win32_styles(h_raw);
                     }
                 }
@@ -224,7 +309,8 @@ fn show_bar_window_synced<T: slint::ComponentHandle + 'static>(comp: &T) {
     }
 }
 
-/// 统一呈现录屏/长截图选项弹层：一次性定位、调尺寸、同步首帧绘制后再显现，消除延迟与闪烁。
+/// 统一呈现录屏/长截图选项弹层：复用常驻预热 HWND，单次 `SetWindowPos` 瞬时定位显现，
+/// 彻底消除同步 `UpdateWindow`/OpenGL 上下文重建带来的点击卡顿。
 fn present_popup_window(
     popup: &RecordPopupWindow,
     bar: &slint::Window,
@@ -240,86 +326,72 @@ fn present_popup_window(
     let popup_h_px = ((items.len() as f32 * 30.0 + 42.0) * scale).round() as i32;
     let px = bar_pos.x + (anchor_x * scale).round() as i32 - popup_w_px / 2;
     let py = (bar_pos.y - popup_h_px - 4).max(8);
-    let popup_was_visible = popup.window().is_visible();
     popup.set_dark_mode(theme::is_dark());
     popup.set_card_w(card_w);
     popup.set_popup_title(title.into());
     popup.set_items(slint::ModelRc::new(slint::VecModel::from(items)));
     popup.set_selected_index(selected_index);
-    popup.window().set_position(slint::WindowPosition::Physical(
-        slint::PhysicalPosition::new(px, py),
-    ));
-    popup
-        .window()
-        .set_size(slint::WindowSize::Physical(slint::PhysicalSize::new(
-            popup_w_px.max(1) as u32,
-            popup_h_px.max(1) as u32,
-        )));
+
+    SLINT_CTX.with(|slot| {
+        if let Some(ctx) = slot.borrow_mut().as_mut() {
+            ctx.record_popup_shown = true;
+        }
+    });
 
     #[cfg(target_os = "windows")]
-    if popup_was_visible {
-        if let Some(h) = native_hwnd(popup.window()) {
-            let hwnd = HWND(h as *mut _);
-            unsafe {
-                let _ = windows::Win32::UI::WindowsAndMessaging::SetWindowPos(
-                    hwnd,
-                    windows::Win32::UI::WindowsAndMessaging::HWND_TOPMOST,
-                    px,
-                    py,
-                    popup_w_px,
-                    popup_h_px,
-                    windows::Win32::UI::WindowsAndMessaging::SWP_NOACTIVATE
-                        | windows::Win32::UI::WindowsAndMessaging::SWP_SHOWWINDOW,
-                );
+    {
+        let cached_hwnd = SLINT_CTX.with(|slot| {
+            let mut borrow = slot.borrow_mut();
+            let ctx = borrow.as_mut()?;
+            let raw = ctx
+                .record_popup_hwnd
+                .or_else(|| native_hwnd(popup.window()));
+            if let Some(h) = raw {
+                ctx.record_popup_hwnd = Some(h);
             }
-            popup.window().request_redraw();
-            hollow_frame_host::flush_window_paint(hwnd);
-        }
-    } else {
-        let pre_hwnd = native_hwnd(popup.window()).map(|h| HWND(h as *mut _));
-        if let Some(h) = pre_hwnd {
-            hollow_frame_host::disable_window_transitions(h);
-            hollow_frame_host::set_window_cloaked(h, true);
-        }
-        let _ = popup.show();
-        if let Some(h_raw) = native_hwnd(popup.window()) {
+            raw
+        });
+        if let Some(h_raw) = cached_hwnd {
             let hwnd = HWND(h_raw as *mut _);
-            hollow_frame_host::disable_window_transitions(hwnd);
-            apply_pin_win32_styles(h_raw);
             unsafe {
                 let _ = windows::Win32::UI::WindowsAndMessaging::SetWindowPos(
                     hwnd,
                     windows::Win32::UI::WindowsAndMessaging::HWND_TOPMOST,
                     px,
                     py,
-                    popup_w_px,
-                    popup_h_px,
+                    popup_w_px.max(1),
+                    popup_h_px.max(1),
                     windows::Win32::UI::WindowsAndMessaging::SWP_NOACTIVATE
                         | windows::Win32::UI::WindowsAndMessaging::SWP_SHOWWINDOW,
                 );
             }
             popup.window().request_redraw();
-            hollow_frame_host::flush_window_paint(hwnd);
-            hollow_frame_host::set_window_cloaked(hwnd, false);
-        } else {
-            if let Some(h) = pre_hwnd {
-                hollow_frame_host::set_window_cloaked(h, false);
-            }
-            let weak = popup.as_weak();
-            let _ = slint::invoke_from_event_loop(move || {
-                if let Some(p) = weak.upgrade() {
-                    if let Some(h_raw) = native_hwnd(p.window()) {
-                        let h = HWND(h_raw as *mut _);
-                        hollow_frame_host::disable_window_transitions(h);
-                        apply_pin_win32_styles(h_raw);
-                    }
-                }
-            });
+            return;
         }
+        // 首次尚未完成预热时的冷启动路径：设置初始几何后 show 并在首拍缓存 HWND。
+        popup.window().set_position(slint::WindowPosition::Physical(
+            slint::PhysicalPosition::new(px, py),
+        ));
+        popup
+            .window()
+            .set_size(slint::WindowSize::Physical(slint::PhysicalSize::new(
+                popup_w_px.max(1) as u32,
+                popup_h_px.max(1) as u32,
+            )));
+        let _ = popup.show();
+        schedule_finish_popup_prewarm(0);
     }
     #[cfg(not(target_os = "windows"))]
     {
-        let _ = popup_was_visible;
+        popup.window().set_position(slint::WindowPosition::Physical(
+            slint::PhysicalPosition::new(px, py),
+        ));
+        popup
+            .window()
+            .set_size(slint::WindowSize::Physical(slint::PhysicalSize::new(
+                popup_w_px.max(1) as u32,
+                popup_h_px.max(1) as u32,
+            )));
         let _ = popup.show();
     }
 }
@@ -352,7 +424,10 @@ pub(super) fn show_record_bar_on_slint_thread(snap: crate::record_ui::RecordBarS
     // 仅在工具栏首次/重新显示时调用 show 与 Win32 样式设置，避免切换选项弹层时反复触发重绘卡顿。
     if !bar_already_visible || snap.pos.is_some() {
         show_bar_window_synced(&bar);
-        // 预热选项弹层窗口，消除首次点击延迟/格式/帧率时的上下文初始化卡顿。
+        // 离屏预热选项弹层窗口与 OpenGL 上下文，消除首次点击延迟/格式/帧率时的初始化卡顿。
+        #[cfg(target_os = "windows")]
+        prewarm_record_popup_window();
+        #[cfg(not(target_os = "windows"))]
         let _ = ensure_record_popup_window();
     }
 
@@ -371,22 +446,16 @@ pub(super) fn show_record_bar_on_slint_thread(snap: crate::record_ui::RecordBarS
             );
         }
     } else {
-        SLINT_CTX.with(|slot| {
-            if let Some(popup) = slot
-                .borrow()
-                .as_ref()
-                .and_then(|c| c.record_popup_win.as_ref()?.upgrade())
-            {
-                let _ = popup.hide();
-            }
-        });
+        dismiss_popup_window_fast();
     }
     report_record_bar_rects();
 }
 
 pub(super) fn hide_record_bar_on_slint_thread() {
     SLINT_CTX.with(|slot| {
-        if let Some(ctx) = slot.borrow().as_ref() {
+        if let Some(ctx) = slot.borrow_mut().as_mut() {
+            ctx.record_popup_shown = false;
+            ctx.record_popup_hwnd = None;
             if let Some(popup) = ctx.record_popup_win.as_ref().and_then(|w| w.upgrade()) {
                 let _ = popup.hide();
             }
@@ -534,7 +603,10 @@ pub(super) fn show_stitch_bar_on_slint_thread(snap: crate::stitch_ui::StitchBarS
     }
     if !bar_already_visible || snap.pos.is_some() {
         show_bar_window_synced(&bar);
-        // 预热方向弹层窗口，消除首次点击方向下拉时的初始化卡顿。
+        // 离屏预热方向弹层窗口，消除首次点击方向下拉时的初始化卡顿。
+        #[cfg(target_os = "windows")]
+        prewarm_record_popup_window();
+        #[cfg(not(target_os = "windows"))]
         let _ = ensure_record_popup_window();
     }
 
@@ -555,15 +627,7 @@ pub(super) fn show_stitch_bar_on_slint_thread(snap: crate::stitch_ui::StitchBarS
             );
         }
     } else {
-        SLINT_CTX.with(|slot| {
-            if let Some(popup) = slot
-                .borrow()
-                .as_ref()
-                .and_then(|c| c.record_popup_win.as_ref()?.upgrade())
-            {
-                let _ = popup.hide();
-            }
-        });
+        dismiss_popup_window_fast();
     }
     report_stitch_bar_hwnds();
 }
@@ -610,8 +674,10 @@ pub(super) fn show_stitch_preview_on_slint_thread(snap: crate::stitch_ui::Stitch
 
 pub(super) fn hide_stitch_bar_on_slint_thread() {
     SLINT_CTX.with(|slot| {
-        if let Some(ctx) = slot.borrow().as_ref() {
+        if let Some(ctx) = slot.borrow_mut().as_mut() {
             if ctx.popup_owner_stitch {
+                ctx.record_popup_shown = false;
+                ctx.record_popup_hwnd = None;
                 if let Some(popup) = ctx.record_popup_win.as_ref().and_then(|w| w.upgrade()) {
                     let _ = popup.hide();
                 }

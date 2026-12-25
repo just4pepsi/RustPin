@@ -5,9 +5,11 @@
 
 use rustpin_platform::{
     is_capture_hotkey_id, CAPTURE_DELAY_SECONDS, CMD_CAPTURE, CMD_DELAYED_CAPTURE_BASE,
-    CMD_DISABLE_UPDATE_NOTIFY, CMD_EXIT, CMD_HISTORY, CMD_IGNORE_UPDATE, CMD_PIN_CLIPBOARD,
-    CMD_RECENT_COLOR_BASE, CMD_RESTORE_PIN, CMD_SETTINGS, CMD_TOGGLE_PINS, CMD_UPDATE,
-    HOTKEY_DELAYED_CAPTURE_ID, HOTKEY_PIN_ID, HOTKEY_QUICK_COPY_ID, HOTKEY_TOGGLE_PINS_ID,
+    CMD_DEMO_CANVAS, CMD_DISABLE_UPDATE_NOTIFY, CMD_EXIT, CMD_FULLSCREEN_CAPTURE, CMD_HISTORY,
+    CMD_IGNORE_UPDATE, CMD_IMAGE_EDITOR, CMD_PIN_CLIPBOARD, CMD_RECENT_COLOR_BASE,
+    CMD_RECORD_SCREEN, CMD_RESTORE_PIN, CMD_SETTINGS, CMD_TOGGLE_PINS, CMD_UPDATE,
+    HOTKEY_DELAYED_CAPTURE_ID, HOTKEY_PIN_ID, HOTKEY_QUICK_COPY_ID, HOTKEY_RECORD_ID,
+    HOTKEY_TOGGLE_PINS_ID,
 };
 
 /// 跨平台主控制器事件枚举。
@@ -16,6 +18,10 @@ pub enum AppEvent {
     StartCapture,
     QuickCopyCapture,
     DelayedCapture(u32),
+    CaptureFullscreen,
+    RecordScreen,
+    DemoCanvas,
+    OpenImageEditor,
     PinClipboard,
     TogglePinsVisibility,
     RestoreLastPin,
@@ -36,6 +42,7 @@ pub fn hotkey_id_to_event(id: i32) -> Option<AppEvent> {
     match id {
         HOTKEY_QUICK_COPY_ID => Some(AppEvent::QuickCopyCapture),
         HOTKEY_DELAYED_CAPTURE_ID => Some(AppEvent::DelayedCapture(CAPTURE_DELAY_SECONDS[0])),
+        HOTKEY_RECORD_ID => Some(AppEvent::RecordScreen),
         HOTKEY_PIN_ID => Some(AppEvent::PinClipboard),
         HOTKEY_TOGGLE_PINS_ID => Some(AppEvent::TogglePinsVisibility),
         _ => None,
@@ -53,6 +60,10 @@ pub fn tray_command_to_event(cmd: usize) -> Option<AppEvent> {
                 CAPTURE_DELAY_SECONDS[c - CMD_DELAYED_CAPTURE_BASE],
             ))
         }
+        CMD_FULLSCREEN_CAPTURE => Some(AppEvent::CaptureFullscreen),
+        CMD_RECORD_SCREEN => Some(AppEvent::RecordScreen),
+        CMD_DEMO_CANVAS => Some(AppEvent::DemoCanvas),
+        CMD_IMAGE_EDITOR => Some(AppEvent::OpenImageEditor),
         CMD_PIN_CLIPBOARD => Some(AppEvent::PinClipboard),
         CMD_TOGGLE_PINS => Some(AppEvent::TogglePinsVisibility),
         CMD_RESTORE_PIN => Some(AppEvent::RestoreLastPin),
@@ -66,5 +77,34 @@ pub fn tray_command_to_event(cmd: usize) -> Option<AppEvent> {
         CMD_DISABLE_UPDATE_NOTIFY => Some(AppEvent::DisableUpdateNotify),
         CMD_EXIT => Some(AppEvent::Exit),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tray_and_record_hotkey_mappings_match() {
+        assert_eq!(
+            hotkey_id_to_event(HOTKEY_RECORD_ID),
+            Some(AppEvent::RecordScreen)
+        );
+        assert_eq!(
+            tray_command_to_event(CMD_FULLSCREEN_CAPTURE),
+            Some(AppEvent::CaptureFullscreen)
+        );
+        assert_eq!(
+            tray_command_to_event(CMD_RECORD_SCREEN),
+            Some(AppEvent::RecordScreen)
+        );
+        assert_eq!(
+            tray_command_to_event(CMD_DEMO_CANVAS),
+            Some(AppEvent::DemoCanvas)
+        );
+        assert_eq!(
+            tray_command_to_event(CMD_IMAGE_EDITOR),
+            Some(AppEvent::OpenImageEditor)
+        );
     }
 }

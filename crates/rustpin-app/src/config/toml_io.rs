@@ -1,6 +1,6 @@
 //! 手写零依赖 TOML 序列化与反序列化实现。
 
-use rustpin_core::{PhysicalRect, Rgba};
+use rustpin_core::{PhysicalPoint, PhysicalRect, Rgba};
 use rustpin_platform::MAX_EXTRA_CAPTURE_HOTKEYS;
 
 use super::keys::{
@@ -169,6 +169,10 @@ impl AppConfig {
             escape_toml(&self.hotkey_delayed_capture)
         ));
         out.push_str(&format!(
+            "hotkey_record = \"{}\"\n",
+            escape_toml(&self.hotkey_record)
+        ));
+        out.push_str(&format!(
             "hotkey_pin = \"{}\"\n",
             escape_toml(&self.hotkey_pin)
         ));
@@ -187,6 +191,9 @@ impl AppConfig {
                 "last_selection = \"{},{},{},{}\"\n",
                 r.x, r.y, r.width, r.height
             ));
+        }
+        if let Some(p) = self.settings_window_pos {
+            out.push_str(&format!("settings_window_pos = \"{},{}\"\n", p.x, p.y));
         }
         let a = &self.annotation;
         let palette_csv = a
@@ -542,6 +549,7 @@ impl AppConfig {
                 }
                 "hotkey_quick_copy" => cfg.hotkey_quick_copy = unescape_toml(val),
                 "hotkey_delayed_capture" => cfg.hotkey_delayed_capture = unescape_toml(val),
+                "hotkey_record" => cfg.hotkey_record = unescape_toml(val),
                 "hotkey_pin" => cfg.hotkey_pin = unescape_toml(val),
                 "hotkey_toggle_pins" => cfg.hotkey_toggle_pins = unescape_toml(val),
                 "recent_colors" => {
@@ -567,6 +575,18 @@ impl AppConfig {
                             if w > 0 && h > 0 {
                                 cfg.last_selection = Some(PhysicalRect::new(x, y, w, h));
                             }
+                        }
+                    }
+                }
+                "settings_window_pos" => {
+                    let s = unescape_toml(val);
+                    let parts: Vec<&str> = s.split(',').collect();
+                    if parts.len() == 2 {
+                        if let (Ok(x), Ok(y)) = (
+                            parts[0].trim().parse::<i32>(),
+                            parts[1].trim().parse::<i32>(),
+                        ) {
+                            cfg.settings_window_pos = Some(PhysicalPoint::new(x, y));
                         }
                     }
                 }

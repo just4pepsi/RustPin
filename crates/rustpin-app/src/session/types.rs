@@ -186,6 +186,8 @@ pub enum ToolbarAction {
     SelectArrowGroupTool(ToolKind),
     SelectTextGroupTool(ToolKind),
     Undo,
+    ToggleWhiteboard,
+    ClearCanvas,
     LongScreenshot,
     RecordScreen,
     CopyText,
@@ -221,6 +223,24 @@ impl ToolbarAction {
         Self::Copy,
     ];
 
+    /// 演示画板顶部操作栏（精简演示高频工具：标注 + 白板切换/清空/撤销 + 贴图/保存/退出/复制）。
+    pub const DEMO: [Self; 14] = [
+        Self::Tool(ToolKind::Shape),
+        Self::Tool(ToolKind::Pen),
+        Self::Tool(ToolKind::Arrow),
+        Self::Tool(ToolKind::Text),
+        Self::Tool(ToolKind::Step),
+        Self::Tool(ToolKind::Mosaic),
+        Self::Tool(ToolKind::Eraser),
+        Self::ToggleWhiteboard,
+        Self::ClearCanvas,
+        Self::Undo,
+        Self::Pin,
+        Self::Save,
+        Self::Cancel,
+        Self::Copy,
+    ];
+
     pub const fn tooltip_parts(&self) -> (&'static str, &'static [&'static str]) {
         match self {
             Self::Tool(ToolKind::Shape) => ("形状", &[]),
@@ -236,6 +256,8 @@ impl ToolbarAction {
             Self::ToggleTextMenu => ("切换文本 / 水印", &[]),
             Self::SelectArrowGroupTool(_) | Self::SelectTextGroupTool(_) => ("", &[]),
             Self::Undo => ("撤销", &["Ctrl", "Z"]),
+            Self::ToggleWhiteboard => ("切换白板 / 桌面画布", &["B"]),
+            Self::ClearCanvas => ("清空画布", &[]),
             Self::LongScreenshot => ("长截图", &["L"]),
             Self::RecordScreen => ("录屏", &["G"]),
             Self::CopyText => ("复制识别文字", &["Ctrl", "C"]),

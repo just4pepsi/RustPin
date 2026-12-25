@@ -250,16 +250,6 @@ pub(super) fn set_window_cloaked(hwnd: HWND, cloaked: bool) {
     }
 }
 
-/// 立即触发目标窗口的 `WM_PAINT` 同步刷新，确保首帧内容与相邻 Win32 窗口同帧呈现。
-#[cfg(target_os = "windows")]
-pub(super) fn flush_window_paint(hwnd: HWND) {
-    use windows::Win32::Graphics::Gdi::{InvalidateRect, UpdateWindow};
-    unsafe {
-        let _ = InvalidateRect(hwnd, None, false);
-        let _ = UpdateWindow(hwnd);
-    }
-}
-
 #[cfg(target_os = "windows")]
 pub(super) fn apply_passthrough_noactivate_styles(
     win: &slint::Window,

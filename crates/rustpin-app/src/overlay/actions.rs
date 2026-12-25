@@ -187,7 +187,10 @@ impl OverlayShared {
             return;
         };
         core.session.clear_qr();
-        if core.session.quick_copy_mode || core.pin_viewport.is_some() {
+        if core.session.quick_copy_mode
+            || core.session.record_select_mode
+            || core.pin_viewport.is_some()
+        {
             return;
         }
         let Some(sel) = core.session.selection else {

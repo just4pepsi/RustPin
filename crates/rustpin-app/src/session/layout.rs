@@ -22,7 +22,7 @@ use super::{
 impl CaptureSession {
     /// 选区完成后在选区下方生成主白色图标工具栏，触底时自动上翻；箭头/文本槽位附带下拉切换。
     pub fn toolbar_layout(&self) -> Option<ToolbarLayout> {
-        if self.quick_copy_mode {
+        if self.quick_copy_mode || self.record_select_mode {
             return None;
         }
         if !matches!(
@@ -58,11 +58,19 @@ impl CaptureSession {
         let div_w = m.divider_w;
         let chevron_w = m.chevron_w;
         let editing_pin = self.pin_image_bounds.is_some();
-        let has_qr = !self.qr_results.is_empty();
-        let base_count = if editing_pin {
-            ToolbarAction::ALL.len() as i32 - 2
+        let demo_mode = self.demo_canvas_mode;
+        let has_qr = !demo_mode && !self.qr_results.is_empty();
+        let raw_list: &[ToolbarAction] = if demo_mode {
+            &ToolbarAction::DEMO
         } else {
-            ToolbarAction::ALL.len() as i32
+            &ToolbarAction::ALL
+        };
+        let base_count = if demo_mode {
+            raw_list.len() as i32
+        } else if editing_pin {
+            raw_list.len() as i32 - 2
+        } else {
+            raw_list.len() as i32
         };
         let count = base_count + i32::from(has_qr);
         let bar_w = m.pad_x * 2
@@ -74,13 +82,22 @@ impl CaptureSession {
         let bar_h = m.bar_h;
         let margin = m.margin;
 
-        let bar_x = (sel.right() - bar_w).clamp(mb.x + 8, (mb.right() - bar_w - 8).max(mb.x + 8));
-        let bar_y = if sel.bottom() + margin + bar_h + 8 <= mb.bottom() {
-            sel.bottom() + margin
-        } else if sel.y - margin - bar_h >= mb.y + 8 {
-            sel.y - margin - bar_h
+        let (bar_x, bar_y) = if demo_mode {
+            // 演示画板操作栏居中置顶，类似腾讯文档演示画板布局。
+            let cx = (mb.x + (mb.width as i32 - bar_w) / 2)
+                .clamp(mb.x + 8, (mb.right() - bar_w - 8).max(mb.x + 8));
+            let cy = mb.y + margin + (6.0 * monitor.scale_factor().clamp(1.0, 3.0)).round() as i32;
+            (cx, cy)
         } else {
-            (sel.bottom() - margin - bar_h).max(mb.y + 8)
+            let bx = (sel.right() - bar_w).clamp(mb.x + 8, (mb.right() - bar_w - 8).max(mb.x + 8));
+            let by = if sel.bottom() + margin + bar_h + 8 <= mb.bottom() {
+                sel.bottom() + margin
+            } else if sel.y - margin - bar_h >= mb.y + 8 {
+                sel.y - margin - bar_h
+            } else {
+                (sel.bottom() - margin - bar_h).max(mb.y + 8)
+            };
+            (bx, by)
         };
 
         let bar_rect = PhysicalRect::new(bar_x, bar_y, bar_w as u32, bar_h as u32);
@@ -93,17 +110,19 @@ impl CaptureSession {
         let mut arrow_chevron_rect = PhysicalRect::default();
         let mut text_chevron_rect = PhysicalRect::default();
 
+        let second_divider_idx = if demo_mode { 10 } else { 8 };
         let mut cx = bar_x + m.pad_x + m.grip_w;
         let by = bar_y + m.pad_y;
-        for (i, &raw_action) in ToolbarAction::ALL.iter().enumerate() {
+        for (i, &raw_action) in raw_list.iter().enumerate() {
             if i == 7 {
                 dividers[0] = cx + div_w / 2;
                 cx += div_w;
-            } else if i == 8 {
+            } else if i == second_divider_idx {
                 dividers[1] = cx + div_w / 2;
                 cx += div_w;
             }
-            if editing_pin
+            if !demo_mode
+                && editing_pin
                 && matches!(
                     raw_action,
                     ToolbarAction::LongScreenshot | ToolbarAction::RecordScreen
@@ -511,10 +530,12 @@ impl CaptureSession {
         let bar_w = pad_x * 2 + content_w;
         let bar_h = pad_y * 2 + h;
         let gap_y = (6.0 * scale).round() as i32;
-        let bar_x = main
-            .bar_rect
-            .x
-            .clamp(mb.x + 8, (mb.right() - bar_w - 8).max(mb.x + 8));
+        let preferred_x = if self.demo_canvas_mode {
+            main.bar_rect.x + main.bar_rect.width as i32 / 2 - bar_w / 2
+        } else {
+            main.bar_rect.x
+        };
+        let bar_x = preferred_x.clamp(mb.x + 8, (mb.right() - bar_w - 8).max(mb.x + 8));
         let bar_y = if main.bar_rect.bottom() + gap_y + bar_h + 8 <= mb.bottom() {
             main.bar_rect.bottom() + gap_y
         } else {
@@ -1193,6 +1214,16 @@ impl CaptureSession {
                 self.canvas.undo();
                 None
             }
+            ToolbarAction::ToggleWhiteboard => {
+                self.toolbar_menu = ToolbarMenu::None;
+                self.toggle_whiteboard();
+                None
+            }
+            ToolbarAction::ClearCanvas => {
+                self.toolbar_menu = ToolbarMenu::None;
+                self.canvas.clear_annotations();
+                None
+            }
             ToolbarAction::LongScreenshot => {
                 self.toolbar_menu = ToolbarMenu::None;
                 self.selection.map(CaptureOutcome::LongScreenshot)
@@ -1345,6 +1376,7 @@ impl CaptureSession {
         pt: PhysicalPoint,
     ) -> Option<(super::TopBadgeButton, PhysicalRect)> {
         if self.quick_copy_mode
+            || self.record_select_mode
             || self.pin_image_bounds.is_some()
             || self.drag != DragMode::Idle
             || self.color_picker.is_some()
@@ -1395,6 +1427,7 @@ impl CaptureSession {
     pub(crate) fn corner_radius_popover_global(&self) -> Option<(PhysicalRect, PhysicalRect, u32)> {
         if !self.corner_radius_popover_open
             || self.quick_copy_mode
+            || self.record_select_mode
             || self.pin_image_bounds.is_some()
             || self.size_editor.is_some()
         {
