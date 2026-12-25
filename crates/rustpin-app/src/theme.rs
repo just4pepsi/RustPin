@@ -308,7 +308,7 @@ impl ToolbarTheme {
         let s = self.scale;
         let chips_w = (168.0 * s).round() as i32;
         let content_w =
-            self.pad_x * 2 + self.grip_w + chips_w + self.btn_size * 4 + 1 + self.gap * 9;
+            self.pad_x * 2 + self.grip_w + chips_w + self.btn_size * 6 + 1 + self.gap * 10;
         let win_w = content_w + (TOOLBAR_SHADOW_PAD_X * 2.0 * s).round() as i32;
         let win_h = self.bar_h + (TOOLBAR_SHADOW_PAD_Y * 2.0 * s).round() as i32;
         (win_w, win_h)

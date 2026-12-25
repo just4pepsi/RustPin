@@ -59,13 +59,16 @@ impl CaptureSession {
         let chevron_w = m.chevron_w;
         let editing_pin = self.pin_image_bounds.is_some();
         let demo_mode = self.demo_canvas_mode;
-        let has_qr = !demo_mode && !self.qr_results.is_empty();
-        let raw_list: &[ToolbarAction] = if demo_mode {
+        let record_annot = self.record_annot_mode;
+        let has_qr = !demo_mode && !record_annot && !self.qr_results.is_empty();
+        let raw_list: &[ToolbarAction] = if record_annot {
+            &ToolbarAction::RECORD_ANNOT
+        } else if demo_mode {
             &ToolbarAction::DEMO
         } else {
             &ToolbarAction::ALL
         };
-        let base_count = if demo_mode {
+        let base_count = if demo_mode || record_annot {
             raw_list.len() as i32
         } else if editing_pin {
             raw_list.len() as i32 - 2
@@ -82,7 +85,18 @@ impl CaptureSession {
         let bar_h = m.bar_h;
         let margin = m.margin;
 
-        let (bar_x, bar_y) = if demo_mode {
+        let (bar_x, bar_y) = if record_annot {
+            // 录屏标注操作栏优先置于录制选区上方居中（避免与选区下方的录屏主控制条重叠）；
+            // 若选区贴顶则自动内收至选区顶部居中。
+            let cx = (sel.x + (sel.width as i32 - bar_w) / 2)
+                .clamp(mb.x + 8, (mb.right() - bar_w - 8).max(mb.x + 8));
+            let cy = if sel.y - margin - bar_h >= mb.y + 8 {
+                sel.y - margin - bar_h
+            } else {
+                (sel.y + margin).min((mb.bottom() - bar_h - 8).max(mb.y + 8))
+            };
+            (cx, cy)
+        } else if demo_mode {
             // 演示画板操作栏居中置顶，类似腾讯文档演示画板布局。
             let cx = (mb.x + (mb.width as i32 - bar_w) / 2)
                 .clamp(mb.x + 8, (mb.right() - bar_w - 8).max(mb.x + 8));
@@ -110,7 +124,13 @@ impl CaptureSession {
         let mut arrow_chevron_rect = PhysicalRect::default();
         let mut text_chevron_rect = PhysicalRect::default();
 
-        let second_divider_idx = if demo_mode { 10 } else { 8 };
+        let second_divider_idx = if record_annot {
+            9
+        } else if demo_mode {
+            10
+        } else {
+            8
+        };
         let mut cx = bar_x + m.pad_x + m.grip_w;
         let by = bar_y + m.pad_y;
         for (i, &raw_action) in raw_list.iter().enumerate() {
@@ -122,6 +142,7 @@ impl CaptureSession {
                 cx += div_w;
             }
             if !demo_mode
+                && !record_annot
                 && editing_pin
                 && matches!(
                     raw_action,
@@ -530,7 +551,7 @@ impl CaptureSession {
         let bar_w = pad_x * 2 + content_w;
         let bar_h = pad_y * 2 + h;
         let gap_y = (6.0 * scale).round() as i32;
-        let preferred_x = if self.demo_canvas_mode {
+        let preferred_x = if self.demo_canvas_mode || self.record_annot_mode {
             main.bar_rect.x + main.bar_rect.width as i32 / 2 - bar_w / 2
         } else {
             main.bar_rect.x

@@ -8,6 +8,14 @@ pub enum CaptureError {
     #[error("invalid capture region")]
     InvalidRegion,
 
+    #[cfg(target_os = "windows")]
+    #[error("DXGI desktop duplication unavailable: {0}")]
+    DxgiUnavailable(String),
+
+    #[cfg(target_os = "windows")]
+    #[error("Windows capture error: {0}")]
+    Win32(#[from] windows::core::Error),
+
     #[error("xcap capture error: {0}")]
     Xcap(String),
 

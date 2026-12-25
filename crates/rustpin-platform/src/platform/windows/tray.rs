@@ -41,6 +41,7 @@ pub const CMD_FULLSCREEN_CAPTURE: usize = 1015;
 pub const CMD_RECORD_SCREEN: usize = 1016;
 pub const CMD_DEMO_CANVAS: usize = 1017;
 pub const CMD_IMAGE_EDITOR: usize = 1018;
+pub const CMD_OPEN_SAVE_DIR: usize = 1019;
 pub const CMD_RECENT_COLOR_BASE: usize = 1100;
 
 pub struct TrayIcon {
@@ -206,6 +207,7 @@ impl TrayHandle for TrayIcon {
             .encode_utf16()
             .collect();
             let history_label: Vec<u16> = "历史记录\0".encode_utf16().collect();
+            let open_dir_label: Vec<u16> = "打开目录\0".encode_utf16().collect();
             let settings_label: Vec<u16> = if available_update.is_some() {
                 "设置中心 ●\0"
             } else {
@@ -262,6 +264,12 @@ impl TrayHandle for TrayIcon {
             );
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
             let _ = AppendMenuW(menu, MF_STRING, CMD_HISTORY, PCWSTR(history_label.as_ptr()));
+            let _ = AppendMenuW(
+                menu,
+                MF_STRING,
+                CMD_OPEN_SAVE_DIR,
+                PCWSTR(open_dir_label.as_ptr()),
+            );
             let _ = AppendMenuW(
                 menu,
                 MF_STRING,

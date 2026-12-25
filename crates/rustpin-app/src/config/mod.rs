@@ -218,10 +218,18 @@ pub struct AppConfig {
     /// 设置中心窗口上次拖动后的物理坐标（左上角）；`None` 表示首次打开时按主屏工作区居中。
     pub settings_window_pos: Option<PhysicalPoint>,
     pub annotation: AnnotationPrefs,
-    /// 上次录屏选择的容器格式：`mp4` / `gif`。
+    /// 上次录屏选择的开始前延迟（秒）：0 / 1 / 2 / 3 / 5 / 10，默认 0（无延迟）。
+    pub record_delay_secs: u32,
+    /// 上次录屏选择的容器格式：`mp4` / `gif`，默认 `mp4`。
     pub record_format: String,
-    /// 上次录屏选择的帧率（15 / 24 / 30 / 60）。
+    /// 上次录屏选择的帧率（15 / 24 / 30 / 60），默认最高帧率 60。
     pub record_fps: u32,
+    /// 上次录屏是否开启系统声音采集。
+    pub record_system_audio: bool,
+    /// 上次录屏是否开启麦克风录音。
+    pub record_mic_audio: bool,
+    /// 上次录屏是否开启键鼠实时提示 HUD。
+    pub record_show_input_hud: bool,
 }
 
 impl Default for AppConfig {
@@ -234,8 +242,12 @@ impl Default for AppConfig {
             pin_card_style: "elevated".into(),
             pin_double_click: "close".into(),
             pin_default_topmost: true,
+            record_delay_secs: 0,
             record_format: "mp4".into(),
-            record_fps: 30,
+            record_fps: 60,
+            record_system_audio: true,
+            record_mic_audio: false,
+            record_show_input_hud: true,
             ocr_engine: "local".into(),
             ocr_fallback_windows: true,
             local_ocr_bridge: String::new(),

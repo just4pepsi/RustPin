@@ -37,6 +37,8 @@ pub struct CaptureSession {
     pub record_select_mode: bool,
     /// 演示画板模式（托盘「演示画布」触发）：顶部居中操作栏、隐藏选区框、支持白板切换与一键清空。
     pub demo_canvas_mode: bool,
+    /// 录屏实时标注模式：选区锁定为录制范围，不绘制选区框与缩放手柄，仅呈现全套标注工具栏。
+    pub record_annot_mode: bool,
     /// 演示画板是否处于纯白点阵白板模式（false 表示叠加在当前桌面画面上演示）。
     pub whiteboard_mode: bool,
     /// 演示画板底图切换版本号（用于触发增量渲染器全屏刷新底图）。
@@ -94,6 +96,7 @@ impl CaptureSession {
             quick_copy_mode: false,
             record_select_mode: false,
             demo_canvas_mode: false,
+            record_annot_mode: false,
             whiteboard_mode: false,
             demo_bg_epoch: 0,
             demo_desktop_snapshot: None,
@@ -140,7 +143,7 @@ impl CaptureSession {
     }
 
     pub fn region_frame(&self) -> Option<(PhysicalRect, bool)> {
-        if self.demo_canvas_mode {
+        if self.demo_canvas_mode || self.record_annot_mode {
             return None;
         }
         self.selection
@@ -786,6 +789,7 @@ impl CaptureSession {
             || self.size_editor.is_some()
             || self.pin_image_bounds.is_some()
             || self.demo_canvas_mode
+            || self.record_annot_mode
         {
             return false;
         }
@@ -886,7 +890,7 @@ impl CaptureSession {
             self.canvas.draft = None;
             self.drag = DragMode::Idle;
             None
-        } else if self.pin_image_bounds.is_some() {
+        } else if self.pin_image_bounds.is_some() || self.record_annot_mode {
             Some(CaptureOutcome::Cancelled)
         } else if self.selection.is_some() {
             self.selection = None;
@@ -1090,5 +1094,43 @@ mod tests {
         assert!(!session.whiteboard_mode);
         assert_eq!(session.demo_bg_epoch, 2);
         assert_eq!(&session.snapshot.bgra[0..4], &[0x33, 0x33, 0x33, 0x33]);
+    }
+
+    #[test]
+    fn record_annot_mode_exposes_all_tools_and_keeps_selection_on_exit() {
+        let bounds = PhysicalRect::new(0, 0, 1920, 1080);
+        let sel = PhysicalRect::new(200, 200, 1280, 720);
+        let frame = CapturedFrame {
+            bounds,
+            bgra: Vec::new(),
+        };
+        let monitor = MonitorInfo {
+            id: 0,
+            name: "PRIMARY".into(),
+            bounds,
+            dpi: 96,
+            is_primary: true,
+        };
+        let mut session = CaptureSession::new(
+            frame,
+            vec![monitor],
+            Vec::new(),
+            PhysicalPoint::new(400, 400),
+        );
+        session.record_annot_mode = true;
+        session.selection = Some(sel);
+        session.canvas.active_tool = Some(ToolKind::Pen);
+
+        assert!(session.region_frame().is_none());
+        let bar = session.toolbar_layout().expect("record annot toolbar");
+        assert!(
+            bar.bar_rect.bottom() <= sel.y,
+            "annotation toolbar should sit above recording selection"
+        );
+        // 先取消激活工具，再右键退出标注态，但仍保留选区与已画标注。
+        assert_eq!(session.on_right_click(), None);
+        assert!(session.canvas.active_tool.is_none());
+        assert_eq!(session.on_right_click(), Some(CaptureOutcome::Cancelled));
+        assert_eq!(session.selection, Some(sel));
     }
 }

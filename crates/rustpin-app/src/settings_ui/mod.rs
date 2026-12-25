@@ -248,8 +248,19 @@ pub(crate) fn show_hollow_frame(
     id: u64,
     rect: rustpin_core::PhysicalRect,
     color: rustpin_core::Rgba,
+    initially_cloaked: bool,
 ) {
-    slint_bridge::show_hollow_frame(id, rect, color);
+    slint_bridge::show_hollow_frame(id, rect, color, initially_cloaked);
+}
+
+/// 检查录屏浮动工具栏是否已预热（已持有常驻 Win32 HWND）。
+pub(crate) fn is_record_bar_warm() -> bool {
+    slint_bridge::is_record_bar_warm()
+}
+
+/// 检查长截图浮动工具栏是否已预热（已持有常驻 Win32 HWND）。
+pub(crate) fn is_stitch_bar_warm() -> bool {
+    slint_bridge::is_stitch_bar_warm()
 }
 
 pub(crate) fn set_hollow_frame_color(id: u64, color: rustpin_core::Rgba) {
@@ -260,10 +271,12 @@ pub(crate) fn hide_hollow_frame(id: u64) {
     slint_bridge::hide_hollow_frame(id);
 }
 
+#[cfg(not(target_os = "windows"))]
 pub(crate) fn show_hud_overlay(rect: rustpin_core::PhysicalRect, premul_bgra: Vec<u8>) {
     slint_bridge::show_hud_overlay(rect, premul_bgra);
 }
 
+#[cfg(not(target_os = "windows"))]
 pub(crate) fn hide_hud_overlay() {
     slint_bridge::hide_hud_overlay();
 }

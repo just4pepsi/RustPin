@@ -56,7 +56,8 @@ impl<'a> Surface<'a> {
                 ((c.g as u32 * a + self.bgra[idx + 1] as u32 * inv + 127) / 255) as u8;
             self.bgra[idx + 2] =
                 ((c.r as u32 * a + self.bgra[idx + 2] as u32 * inv + 127) / 255) as u8;
-            self.bgra[idx + 3] = 255;
+            // Porter-Duff Src-Over 预乘透明混合：不透明底图(255)保持 255，透明分层浮窗产出准确预乘 alpha。
+            self.bgra[idx + 3] = (a + (self.bgra[idx + 3] as u32 * inv + 127) / 255).min(255) as u8;
         }
     }
 
@@ -87,7 +88,7 @@ impl<'a> Surface<'a> {
                     px[0] = ((c.b as u32 * a + px[0] as u32 * inv + 127) / 255) as u8;
                     px[1] = ((c.g as u32 * a + px[1] as u32 * inv + 127) / 255) as u8;
                     px[2] = ((c.r as u32 * a + px[2] as u32 * inv + 127) / 255) as u8;
-                    px[3] = 255;
+                    px[3] = (a + (px[3] as u32 * inv + 127) / 255).min(255) as u8;
                 }
             }
         }

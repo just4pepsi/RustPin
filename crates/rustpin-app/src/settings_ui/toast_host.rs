@@ -255,6 +255,52 @@ pub(super) fn show_record_result_on_slint_thread(result: crate::record_result::R
             });
         }
         {
+            let weak = w.as_weak();
+            let p_rc = path_rc.clone();
+            w.on_save_as_clicked(move || {
+                let src_opt = p_rc.borrow().clone();
+                let Some(src_path) = src_opt else {
+                    return;
+                };
+                let owner = {
+                    #[cfg(target_os = "windows")]
+                    {
+                        weak.upgrade()
+                            .and_then(|win| native_hwnd(win.window()))
+                            .map_or(
+                                rustpin_platform::WindowHandle::NONE,
+                                rustpin_platform::WindowHandle::new,
+                            )
+                    }
+                    #[cfg(not(target_os = "windows"))]
+                    {
+                        rustpin_platform::WindowHandle::NONE
+                    }
+                };
+                match crate::record_result::prompt_move_recording_as(owner, &src_path) {
+                    Ok(Some(new_path)) => {
+                        let name = new_path
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| new_path.display().to_string());
+                        *p_rc.borrow_mut() = Some(new_path);
+                        if let Some(win) = weak.upgrade() {
+                            win.set_meta_text(format!("已另存为：{name}").into());
+                            win.set_meta_is_error(false);
+                        }
+                        crate::toast::show_pill_success("录屏已另存为".into());
+                    }
+                    Ok(None) => {}
+                    Err(err) => {
+                        if let Some(win) = weak.upgrade() {
+                            win.set_meta_text(format!("另存为失败：{err}").into());
+                            win.set_meta_is_error(true);
+                        }
+                    }
+                }
+            });
+        }
+        {
             let p_rc = path_rc.clone();
             w.on_reveal_clicked(move || {
                 if let Some(path) = p_rc.borrow().as_ref() {

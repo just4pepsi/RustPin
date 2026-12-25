@@ -24,6 +24,7 @@ pub const CMD_FULLSCREEN_CAPTURE: usize = 1015;
 pub const CMD_RECORD_SCREEN: usize = 1016;
 pub const CMD_DEMO_CANVAS: usize = 1017;
 pub const CMD_IMAGE_EDITOR: usize = 1018;
+pub const CMD_OPEN_SAVE_DIR: usize = 1019;
 pub const CMD_RECENT_COLOR_BASE: usize = 1100;
 
 pub struct MacosTray {

@@ -145,11 +145,21 @@ impl AppConfig {
             "default_window_snap = {}\n",
             self.default_window_snap
         ));
+        out.push_str(&format!("record_delay_secs = {}\n", self.record_delay_secs));
         out.push_str(&format!(
             "record_format = \"{}\"\n",
             escape_toml(&self.record_format)
         ));
         out.push_str(&format!("record_fps = {}\n", self.record_fps));
+        out.push_str(&format!(
+            "record_system_audio = {}\n",
+            self.record_system_audio
+        ));
+        out.push_str(&format!("record_mic_audio = {}\n", self.record_mic_audio));
+        out.push_str(&format!(
+            "record_show_input_hud = {}\n",
+            self.record_show_input_hud
+        ));
         out.push_str(&format!(
             "hotkey_capture = \"{}\"\n",
             escape_toml(&self.hotkey_capture)
@@ -368,6 +378,13 @@ impl AppConfig {
                         cfg.default_window_snap = b;
                     }
                 }
+                "record_delay_secs" => {
+                    if let Ok(n) = val.parse::<u32>() {
+                        if matches!(n, 0 | 1 | 2 | 3 | 5 | 10) {
+                            cfg.record_delay_secs = n;
+                        }
+                    }
+                }
                 "record_format" => {
                     let s = unescape_toml(val);
                     if matches!(s.as_str(), "mp4" | "gif") {
@@ -379,6 +396,21 @@ impl AppConfig {
                         if matches!(n, 15 | 24 | 30 | 60) {
                             cfg.record_fps = n;
                         }
+                    }
+                }
+                "record_system_audio" => {
+                    if let Ok(b) = val.parse::<bool>() {
+                        cfg.record_system_audio = b;
+                    }
+                }
+                "record_mic_audio" => {
+                    if let Ok(b) = val.parse::<bool>() {
+                        cfg.record_mic_audio = b;
+                    }
+                }
+                "record_show_input_hud" => {
+                    if let Ok(b) = val.parse::<bool>() {
+                        cfg.record_show_input_hud = b;
                     }
                 }
                 "save_dir" => cfg.save_dir = unescape_toml(val),

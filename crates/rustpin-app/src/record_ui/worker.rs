@@ -1,23 +1,25 @@
 //! 后台区域录屏采集与编码线程模块。
 //!
 //! 职责边界：
-//! - 在独立后台线程中持有可复用 [`RecordingCapturer`]（优先 DXGI 持久复制会话，失败回落 GDI）
-//!   与编码器，消除 UI 线程阻塞、每帧 GDI 句柄重建与 240 MB/s 堆内存抖动；
-//! - 使用稳定帧间隔节拍器驱动 15/24/30/60 FPS 采样，暂停/恢复无缝续接时间戳；
-//! - 停止录制后在后台完成 MP4 尾帧封装或 GIF LZW 写入，通过 `WM_RECORD_FINISHED`
-//!   异步通知主控制器弹出非阻塞完成卡片。
+//! - 在独立后台线程中持有可复用 [`RecordingCapturer`]（Windows 优先 DXGI Desktop Duplication，
+//!   不可用或设备丢失时回落常驻 DIB GDI）与编码器，消除 UI 线程阻塞、每帧句柄重建与 DWM 卡顿；
+//! - 使用 Windows 高精度等待计时器驱动 15/24/30/60 FPS 节拍，静止桌面自动跳过冗余编码，
+//!   同时在键鼠 HUD 动画或实时标注变更时零阻塞复用洁净底图刷新前景；
+//! - 停止录制后在后台完成 MP4 尾帧封装或 GIF LZW 写入，通过 `ControllerMsg::RecordFinished`
+//!   异步通知主控制器弹出完成卡片或「另存为」系统对话框。
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TrySendError};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use crate::canvas::AnnotationCanvas;
 use crate::config::AppConfig;
 use crate::controller_bus::{self, ControllerMsg};
 use rustpin_capture::RecordingCapturer;
-use rustpin_core::{CapturedFrame, PhysicalRect};
+use rustpin_core::{CapturedFrame, PhysicalPoint, PhysicalRect};
 use rustpin_platform::local_datetime_stamp;
 use rustpin_recorder::{AudioSource, GifRecorder, Mp4Recorder, RecordConfig, RecordFormat};
 use tracing::{error, info, warn};
@@ -28,12 +30,59 @@ use super::hud_state::InputHudShared;
 /// GIF 没有帧间压缩，采集/编码帧率上限（体积约束）。
 const GIF_MAX_FPS: u32 = 15;
 
+/// 跨 UI 线程与后台编码线程共享的录屏实时标注快照总线（空闲时仅单次原子读，零锁竞争）。
+pub(super) struct AnnotationBurnBus {
+    revision: AtomicU64,
+    canvas: Mutex<AnnotationCanvas>,
+}
+
+impl AnnotationBurnBus {
+    pub(super) fn new() -> Arc<Self> {
+        Arc::new(Self {
+            revision: AtomicU64::new(0),
+            canvas: Mutex::new(AnnotationCanvas::default()),
+        })
+    }
+
+    pub(super) fn update(&self, canvas: &AnnotationCanvas) {
+        if let Ok(mut guard) = self.canvas.lock() {
+            *guard = canvas.clone_renderables();
+            self.revision.fetch_add(1, Ordering::Release);
+        }
+    }
+
+    pub(super) fn clear(&self) {
+        if let Ok(mut guard) = self.canvas.lock() {
+            if guard.has_renderables() {
+                guard.clear_annotations();
+                self.revision.fetch_add(1, Ordering::Release);
+            }
+        }
+    }
+
+    pub(super) fn revision(&self) -> u64 {
+        self.revision.load(Ordering::Acquire)
+    }
+
+    fn sync_into(&self, local: &mut AnnotationCanvas, local_rev: &mut u64) {
+        let rev = self.revision();
+        if rev != *local_rev {
+            if let Ok(guard) = self.canvas.lock() {
+                *local = guard.clone_renderables();
+                *local_rev = rev;
+            }
+        }
+    }
+}
+
 /// 录屏落盘完成后的主线程通知载荷。
 #[derive(Default)]
 pub struct RecordFinishNotice {
     pub title: String,
     pub subtitle: String,
     pub saved_path: Option<PathBuf>,
+    /// 是否在落盘完成后弹出系统「另存为」对话框让用户修改保存路径。
+    pub prompt_save_as: bool,
     /// 成片时长（毫秒，按采集 pts 累计，不含暂停段）。
     pub duration_ms: u64,
     /// 成片字节数。
@@ -54,8 +103,10 @@ pub(super) struct WorkerParams {
     pub(super) audio: AudioSource,
     pub(super) scale: f32,
     pub(super) burn_hud: bool,
+    pub(super) burn_annot: bool,
     pub(super) hud: Arc<InputHudShared>,
     pub(super) glyphs: Arc<HudGlyphCache>,
+    pub(super) annotations: Arc<AnnotationBurnBus>,
 }
 
 enum ActiveEncoder {
@@ -101,6 +152,7 @@ impl ActiveEncoder {
 pub(super) struct RecorderWorker {
     stop: Arc<AtomicBool>,
     save_on_stop: Arc<AtomicBool>,
+    save_as_on_stop: Arc<AtomicBool>,
     paused: Arc<AtomicBool>,
     join: Option<JoinHandle<()>>,
 }
@@ -109,20 +161,23 @@ impl RecorderWorker {
     pub(super) fn spawn(params: WorkerParams) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
         let save_on_stop = Arc::new(AtomicBool::new(false));
+        let save_as_on_stop = Arc::new(AtomicBool::new(false));
         let paused = Arc::new(AtomicBool::new(false));
 
         let stop_t = Arc::clone(&stop);
         let save_t = Arc::clone(&save_on_stop);
+        let save_as_t = Arc::clone(&save_as_on_stop);
         let paused_t = Arc::clone(&paused);
 
         let join = thread::Builder::new()
             .name("rustpin-recorder".into())
-            .spawn(move || run_worker_loop(params, stop_t, save_t, paused_t))
+            .spawn(move || run_worker_loop(params, stop_t, save_t, save_as_t, paused_t))
             .ok();
 
         Self {
             stop,
             save_on_stop,
+            save_as_on_stop,
             paused,
             join,
         }
@@ -132,8 +187,17 @@ impl RecorderWorker {
         self.paused.store(is_paused, Ordering::Release);
     }
 
-    /// 请求停止并在后台保存成品；立刻返回不阻塞 UI，保存完成后由 `WM_RECORD_FINISHED` 通知主线程。
+    /// 请求停止并在后台保存成品到默认目录；立刻返回不阻塞 UI。
     pub(super) fn stop_and_save(mut self) {
+        self.save_as_on_stop.store(false, Ordering::Release);
+        self.save_on_stop.store(true, Ordering::Release);
+        self.stop.store(true, Ordering::Release);
+        let _ = self.join.take();
+    }
+
+    /// 请求停止、后台完成封装后通知主线程弹出「另存为」保存对话框。
+    pub(super) fn stop_and_save_as(mut self) {
+        self.save_as_on_stop.store(true, Ordering::Release);
         self.save_on_stop.store(true, Ordering::Release);
         self.stop.store(true, Ordering::Release);
         let _ = self.join.take();
@@ -146,6 +210,14 @@ impl Drop for RecorderWorker {
         self.stop.store(true, Ordering::Release);
         let _ = self.join.take();
     }
+}
+
+pub(crate) fn record_output_dir(cfg: &AppConfig) -> PathBuf {
+    let custom = cfg.save_dir.trim();
+    if !custom.is_empty() {
+        return PathBuf::from(custom);
+    }
+    AppConfig::pictures_dir()
 }
 
 fn build_record_save_path(format: RecordFormat) -> PathBuf {
@@ -165,6 +237,10 @@ fn build_record_save_path(format: RecordFormat) -> PathBuf {
     };
     let filename = format!("{prefix}_Record_{stamp}.{}", format.extension());
 
+    let preferred_dir = record_output_dir(&cfg);
+    if std::fs::create_dir_all(&preferred_dir).is_ok() {
+        return preferred_dir.join(filename);
+    }
     let pictures_dir = AppConfig::pictures_dir();
     if std::fs::create_dir_all(&pictures_dir).is_ok() {
         return pictures_dir.join(filename);
@@ -200,8 +276,10 @@ struct EncodeParams {
     audio: AudioSource,
     scale: f32,
     burn_hud: bool,
+    burn_annot: bool,
     hud: Arc<InputHudShared>,
     glyphs: Arc<HudGlyphCache>,
+    annotations: Arc<AnnotationBurnBus>,
 }
 
 fn build_encoder(params: &EncodeParams) -> ActiveEncoder {
@@ -245,15 +323,17 @@ fn build_encoder(params: &EncodeParams) -> ActiveEncoder {
     }
 }
 
-/// 编码线程：消费采集线程投递的帧，完成 HUD 烧录、色彩转换与封装。
+/// 编码线程：消费采集线程投递的帧，完成实时标注/马赛克与键鼠 HUD 烧录、色彩转换与封装。
 ///
 /// 停顿只影响本线程，不会拖慢采集节奏；队列满时采集侧丢帧并计数（见 `run_worker_loop`）。
+#[allow(clippy::too_many_arguments)]
 fn run_encode_loop(
     params: EncodeParams,
     job_rx: Receiver<CaptureJob>,
     free_tx: Sender<Vec<u8>>,
     ready_tx: Sender<()>,
     save_on_stop: Arc<AtomicBool>,
+    save_as_on_stop: Arc<AtomicBool>,
     paused: Arc<AtomicBool>,
     dropped: Arc<AtomicU32>,
 ) {
@@ -264,6 +344,9 @@ fn run_encode_loop(
     let mut frames = 0u32;
     let mut thumbnail: Option<(u32, u32, Vec<u8>)> = None;
     let mut was_paused = paused.load(Ordering::Acquire);
+    let mut local_annot = AnnotationCanvas::default();
+    let mut local_annot_rev = u64::MAX;
+    let origin = PhysicalPoint::new(params.rect.x, params.rect.y);
     encoder.set_paused(was_paused);
 
     loop {
@@ -281,7 +364,24 @@ fn run_encode_loop(
                     bounds: params.rect,
                     bgra: job.bgra,
                 };
-                if params.burn_hud && params.hud.is_enabled() {
+                if params.burn_annot {
+                    params
+                        .annotations
+                        .sync_into(&mut local_annot, &mut local_annot_rev);
+                    if local_annot.has_renderables() {
+                        let w = frame.width() as usize;
+                        let h = frame.height() as usize;
+                        local_annot.render_onto(
+                            &mut frame.bgra,
+                            w,
+                            h,
+                            origin,
+                            Some(params.rect),
+                            Some(origin),
+                        );
+                    }
+                }
+                if params.burn_hud && params.hud.has_active() {
                     let snap = params.hud.snapshot(job.captured_at);
                     draw_hud_onto_frame(
                         &mut frame,
@@ -318,6 +418,7 @@ fn run_encode_loop(
     finalize_encoder(
         encoder,
         save_on_stop.load(Ordering::Acquire),
+        save_as_on_stop.load(Ordering::Acquire),
         last_pts as u64,
         dropped.load(Ordering::Relaxed),
         thumbnail,
@@ -349,10 +450,80 @@ fn downscale_bgra(src: &[u8], sw: u32, sh: u32, dw: u32, dh: u32) -> Vec<u8> {
     out
 }
 
+#[cfg(target_os = "windows")]
+struct HighResWaitTimer {
+    handle: Option<windows::Win32::Foundation::HANDLE>,
+}
+
+#[cfg(target_os = "windows")]
+impl HighResWaitTimer {
+    fn new() -> Self {
+        use windows::Win32::System::Threading::{
+            CreateWaitableTimerExW, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+        };
+        const WAITABLE_TIMER_ACCESS: u32 = 0x0010_0002;
+        let handle = unsafe {
+            CreateWaitableTimerExW(
+                None,
+                None,
+                CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                WAITABLE_TIMER_ACCESS,
+            )
+            .ok()
+        };
+        Self { handle }
+    }
+
+    fn sleep(&self, dur: Duration) {
+        use windows::Win32::System::Threading::{SetWaitableTimer, WaitForSingleObject, INFINITE};
+        if dur.is_zero() {
+            return;
+        }
+        if let Some(h) = self.handle {
+            let ticks_100ns = -((dur.as_nanos() / 100) as i64).max(1_000);
+            unsafe {
+                if SetWaitableTimer(h, &ticks_100ns, 0, None, None, false).is_ok() {
+                    let _ = WaitForSingleObject(h, INFINITE);
+                    return;
+                }
+            }
+        }
+        thread::sleep(dur);
+    }
+}
+
+#[cfg(target_os = "windows")]
+impl Drop for HighResWaitTimer {
+    fn drop(&mut self) {
+        if let Some(h) = self.handle.take() {
+            unsafe {
+                let _ = windows::Win32::Foundation::CloseHandle(h);
+            }
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+struct HighResWaitTimer;
+
+#[cfg(not(target_os = "windows"))]
+impl HighResWaitTimer {
+    fn new() -> Self {
+        Self
+    }
+
+    fn sleep(&self, dur: Duration) {
+        if !dur.is_zero() {
+            thread::sleep(dur);
+        }
+    }
+}
+
 fn run_worker_loop(
     params: WorkerParams,
     stop: Arc<AtomicBool>,
     save_on_stop: Arc<AtomicBool>,
+    save_as_on_stop: Arc<AtomicBool>,
     paused: Arc<AtomicBool>,
 ) {
     let mut capturer = match RecordingCapturer::new(params.rect) {
@@ -379,6 +550,11 @@ fn run_worker_loop(
     let (free_tx, free_rx) = mpsc::channel::<Vec<u8>>();
     let (ready_tx, ready_rx) = mpsc::channel::<()>();
 
+    let burn_hud = params.burn_hud;
+    let burn_annot = params.burn_annot;
+    let hud_ref = Arc::clone(&params.hud);
+    let annot_ref = Arc::clone(&params.annotations);
+
     let encode_params = EncodeParams {
         rect: params.rect,
         fps: params.fps,
@@ -386,12 +562,15 @@ fn run_worker_loop(
         format: params.format,
         audio: params.audio,
         scale: params.scale,
-        burn_hud: params.burn_hud,
+        burn_hud,
+        burn_annot,
         hud: Arc::clone(&params.hud),
         glyphs: Arc::clone(&params.glyphs),
+        annotations: Arc::clone(&params.annotations),
     };
     let dropped_frames = Arc::new(AtomicU32::new(0));
     let encoder_save = Arc::clone(&save_on_stop);
+    let encoder_save_as = Arc::clone(&save_as_on_stop);
     let encoder_paused = Arc::clone(&paused);
     let encoder_dropped = Arc::clone(&dropped_frames);
     let encoder_thread = thread::Builder::new()
@@ -403,6 +582,7 @@ fn run_worker_loop(
                 free_tx,
                 ready_tx,
                 encoder_save,
+                encoder_save_as,
                 encoder_paused,
                 encoder_dropped,
             );
@@ -418,6 +598,7 @@ fn run_worker_loop(
         RecordFormat::Mp4 => params.fps.clamp(5, 60),
     };
     let frame_interval = Duration::from_secs_f64(1.0 / effective_fps as f64);
+    let wait_timer = HighResWaitTimer::new();
     let mut frame = CapturedFrame {
         bounds: params.rect,
         bgra: vec![0u8; frame_bytes],
@@ -428,6 +609,7 @@ fn run_worker_loop(
     let mut stale_frames = 0u32;
     let mut sent_frames = 0u32;
     let mut pts_ms = 0u32;
+    let mut last_annot_rev = annot_ref.revision();
 
     while !stop.load(Ordering::Acquire) {
         let now_paused = paused.load(Ordering::Acquire);
@@ -441,56 +623,69 @@ fn run_worker_loop(
         }
 
         if now_paused {
-            thread::sleep(Duration::from_millis(20));
+            wait_timer.sleep(Duration::from_millis(20));
             continue;
         }
 
         let now = Instant::now();
         if now < next_deadline {
             let remain = next_deadline - now;
-            thread::sleep(remain.min(Duration::from_millis(12)));
+            wait_timer.sleep(remain.min(Duration::from_millis(12)));
             continue;
         }
 
-        match capturer.capture_into(&mut frame, true) {
-            Ok(true) => {
-                let captured_at = Instant::now();
-                // 时间戳只在真正产出帧时推进；静默期时长由下一帧的 duration 覆盖，
-                // 避免成片在静止段被压缩成等长的假帧。
-                let delay_ms = last_frame_at
-                    .map(|t| captured_at.saturating_duration_since(t).as_millis() as u32)
-                    .unwrap_or((1000 / effective_fps.max(1)).max(16));
-                last_frame_at = Some(captured_at);
-                pts_ms = pts_ms.saturating_add(delay_ms);
+        let annot_rev = annot_ref.revision();
+        let annot_dirty = burn_annot && annot_rev != last_annot_rev;
+        let hud_animating = burn_hud && hud_ref.has_active();
 
-                let bgra = std::mem::take(&mut frame.bgra);
-                let job = CaptureJob {
-                    bgra,
-                    captured_at,
-                    pts_ms,
-                };
-                match job_tx.try_send(job) {
-                    Ok(()) => sent_frames += 1,
-                    Err(TrySendError::Full(job)) => {
-                        // 编码落后于采集：丢弃当前帧并计数，绝不阻塞采集线程。
-                        dropped_frames.fetch_add(1, Ordering::Relaxed);
-                        frame.bgra = job.bgra;
-                    }
-                    Err(TrySendError::Disconnected(_)) => break,
-                }
-                if frame.bgra.is_empty() {
-                    frame.bgra = free_rx
-                        .try_recv()
-                        .unwrap_or_else(|_| vec![0u8; frame_bytes]);
-                }
-            }
+        let produced = match capturer.capture_into(&mut frame, true) {
+            Ok(true) => true,
             Ok(false) => {
-                // 桌面无变化：DXGI 不产生新帧，保留上一帧内容，不推进时间戳。
-                stale_frames += 1;
+                if (annot_dirty || hud_animating) && capturer.copy_last_frame_into(&mut frame, true)
+                {
+                    true
+                } else {
+                    stale_frames += 1;
+                    false
+                }
             }
             Err(err) => {
                 error!("capture failed: {err}");
                 stale_frames += 1;
+                false
+            }
+        };
+
+        if produced {
+            last_annot_rev = annot_rev;
+            let captured_at = Instant::now();
+            // 时间戳只在真正产出帧时推进；静默期时长由下一帧的 duration 覆盖，
+            // 避免成片在静止段被压缩成等长的假帧。
+            let delay_ms = last_frame_at
+                .map(|t| captured_at.saturating_duration_since(t).as_millis() as u32)
+                .unwrap_or((1000 / effective_fps.max(1)).max(16));
+            last_frame_at = Some(captured_at);
+            pts_ms = pts_ms.saturating_add(delay_ms);
+
+            let bgra = std::mem::take(&mut frame.bgra);
+            let job = CaptureJob {
+                bgra,
+                captured_at,
+                pts_ms,
+            };
+            match job_tx.try_send(job) {
+                Ok(()) => sent_frames += 1,
+                Err(TrySendError::Full(job)) => {
+                    // 编码落后于采集：丢弃当前帧并计数，绝不阻塞采集线程。
+                    dropped_frames.fetch_add(1, Ordering::Relaxed);
+                    frame.bgra = job.bgra;
+                }
+                Err(TrySendError::Disconnected(_)) => break,
+            }
+            if frame.bgra.is_empty() {
+                frame.bgra = free_rx
+                    .try_recv()
+                    .unwrap_or_else(|_| vec![0u8; frame_bytes]);
             }
         }
 
@@ -518,6 +713,7 @@ fn run_worker_loop(
 fn finalize_encoder(
     encoder: ActiveEncoder,
     should_save: bool,
+    prompt_save_as: bool,
     duration_ms: u64,
     dropped: u32,
     thumbnail: Option<(u32, u32, Vec<u8>)>,
@@ -547,6 +743,7 @@ fn finalize_encoder(
                         title: format!("MP4 录屏已保存{audio_hint}"),
                         subtitle: format!("共 {frames} 帧 · 点击查看 {file_name}"),
                         saved_path: Some(path),
+                        prompt_save_as,
                         duration_ms,
                         bytes,
                         frames: frames as u32,
@@ -577,6 +774,7 @@ fn finalize_encoder(
                     title: "GIF 录屏已保存".into(),
                     subtitle: format!("共 {frames} 帧 · 点击查看 {file_name}"),
                     saved_path: Some(path),
+                    prompt_save_as,
                     duration_ms,
                     bytes,
                     frames: frames as u32,

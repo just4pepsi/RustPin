@@ -1,32 +1,25 @@
-//! 录屏键鼠实时提示的状态机与 Windows 低级全局钩子（`WH_KEYBOARD_LL` / `WH_MOUSE_LL`）。
+//! 录屏键鼠实时提示的状态机与 Windows 异步 Raw Input 后台监听线程。
 //!
 //! 职责边界：
-//! - 通过低级钩子实时捕获瞬时按键与鼠标点击（解决旧版 `WM_TIMER` 轮询大量漏键问题）；
+//! - 使用独立后台消息窗口线程 + `RegisterRawInputDevices(RIDEV_INPUTSINK)` 异步接收全局按键与鼠标点击；
+//!   彻底取代旧版主线程 `WH_MOUSE_LL`/`WH_KEYBOARD_LL` 低级钩子，从内核层面杜绝 1000Hz 高回报率鼠标
+//!   移动卡顿与 UI 阻塞导致的系统指针冻结；
 //! - 维护防连发重复状态、单独修饰键轻点识别、连续相同按键折叠计数（`×2`/`×3`）及点击波纹队列；
-//! - 提供线程安全的只读快照 [`HudSnapshot`] 供实时屏幕浮窗与后台录屏编码线程共用。
+//! - 通过无锁原子标志 `has_active` 让空闲帧零锁跳过，提供线程安全的只读快照 [`HudSnapshot`]
+//!   供实时屏幕浮窗与后台录屏编码线程共用。
 
 use std::collections::VecDeque;
+#[cfg(target_os = "windows")]
+use std::sync::atomic::AtomicIsize;
 use std::sync::atomic::{AtomicBool, Ordering};
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "windows")]
+use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 #[cfg(target_os = "windows")]
-use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use rustpin_core::{PhysicalPoint, PhysicalRect};
-#[cfg(target_os = "windows")]
-use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
-#[cfg(target_os = "windows")]
-use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, VK_CONTROL, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU, VK_RCONTROL,
-    VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT,
-};
-#[cfg(target_os = "windows")]
-use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, SetWindowsHookExW, UnhookWindowsHookEx, HHOOK, KBDLLHOOKSTRUCT, MSLLHOOKSTRUCT,
-    WH_KEYBOARD_LL, WH_MOUSE_LL, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_MBUTTONDOWN,
-    WM_RBUTTONDOWN, WM_SYSKEYDOWN, WM_SYSKEYUP,
-};
 
 pub(super) const RIPPLE_LIFETIME_MS: u64 = 480;
 pub(super) const KEY_LIFETIME_MS: u64 = 1500;
@@ -65,7 +58,7 @@ impl KeyBubble {
     }
 }
 
-/// 供渲染器消费的一帧不可变 HUD 快照（脱锁渲染，零阻塞钩子与编码线程）。
+/// 供渲染器消费的一帧不可变 HUD 快照（脱锁渲染，零阻塞输入与编码线程）。
 #[derive(Debug, Clone, Default)]
 pub(super) struct HudSnapshot {
     pub(super) ripples: Vec<ClickRipple>,
@@ -106,6 +99,10 @@ impl InputHudInner {
         self.pending_solo_modifier = None;
         self.ripples.clear();
         self.keys.clear();
+    }
+
+    fn is_empty(&self) -> bool {
+        self.ripples.is_empty() && self.keys.is_empty()
     }
 
     fn prune_expired(&mut self, now: Instant) {
@@ -153,31 +150,33 @@ impl InputHudInner {
         shift: bool,
         win: bool,
         now: Instant,
-    ) {
+    ) -> bool {
         let idx = vk as usize;
         if idx >= self.held_keys.len() {
-            return;
+            return false;
         }
         if self.held_keys[idx] {
             // 忽略按住不放产生的系统自动重复事件
-            return;
+            return false;
         }
         self.held_keys[idx] = true;
 
         if is_modifier_vk(vk) {
             // 记录单独轻点修饰键；若期间按下其他主键则取消单修饰输出
             self.pending_solo_modifier = Some(vk);
-            return;
+            return false;
         }
 
         self.pending_solo_modifier = None;
         if let Some(label) = format_key_combo(ctrl, alt, shift, win, vk) {
             self.push_key_label(label, now);
+            return true;
         }
+        false
     }
 
     #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
-    fn on_key_up(&mut self, vk: u16, now: Instant) {
+    fn on_key_up(&mut self, vk: u16, now: Instant) -> bool {
         let idx = vk as usize;
         if idx < self.held_keys.len() {
             self.held_keys[idx] = false;
@@ -186,21 +185,23 @@ impl InputHudInner {
             self.pending_solo_modifier = None;
             if let Some(name) = modifier_name(vk) {
                 self.push_key_label(name.to_string(), now);
+                return true;
             }
         }
+        false
     }
 
     #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
-    fn on_mouse_click(&mut self, pt: PhysicalPoint, button: ClickButton, now: Instant) {
+    fn on_mouse_click(&mut self, pt: PhysicalPoint, button: ClickButton, now: Instant) -> bool {
         if !self.rect.contains(pt) {
-            return;
+            return false;
         }
         if self
             .excluded_rects
             .iter()
             .any(|ex| !ex.is_empty() && ex.contains(pt))
         {
-            return;
+            return false;
         }
         self.prune_expired(now);
         self.ripples.push(ClickRipple {
@@ -209,12 +210,14 @@ impl InputHudInner {
             button,
             created: now,
         });
+        true
     }
 }
 
-/// 线程安全的键鼠 HUD 共享总线，连接低级钩子、实时屏幕浮窗与后台录制线程。
+/// 线程安全的键鼠 HUD 共享总线，连接异步 Raw Input 监听线程、实时屏幕浮窗与后台录制线程。
 pub(super) struct InputHudShared {
     enabled: AtomicBool,
+    has_active: AtomicBool,
     inner: Mutex<InputHudInner>,
 }
 
@@ -222,6 +225,7 @@ impl InputHudShared {
     pub(super) fn new(rect: PhysicalRect, enabled: bool) -> Arc<Self> {
         Arc::new(Self {
             enabled: AtomicBool::new(enabled),
+            has_active: AtomicBool::new(false),
             inner: Mutex::new(InputHudInner::new(rect)),
         })
     }
@@ -237,7 +241,13 @@ impl InputHudShared {
         self.enabled.load(Ordering::Relaxed)
     }
 
+    /// 无锁快速判断当前是否有未过期的波纹或按键气泡，空闲帧完全免锁跳过。
+    pub(super) fn has_active(&self) -> bool {
+        self.is_enabled() && self.has_active.load(Ordering::Acquire)
+    }
+
     pub(super) fn reset(&self) {
+        self.has_active.store(false, Ordering::Release);
         if let Ok(mut inner) = self.inner.lock() {
             inner.reset();
         }
@@ -251,13 +261,17 @@ impl InputHudShared {
     }
 
     pub(super) fn snapshot(&self, now: Instant) -> HudSnapshot {
-        if !self.is_enabled() {
+        if !self.has_active() {
             return HudSnapshot::default();
         }
         let Ok(mut inner) = self.inner.lock() else {
             return HudSnapshot::default();
         };
         inner.prune_expired(now);
+        if inner.is_empty() {
+            self.has_active.store(false, Ordering::Release);
+            return HudSnapshot::default();
+        }
         HudSnapshot {
             ripples: inner.ripples.clone(),
             keys: inner.keys.iter().cloned().collect(),
@@ -266,6 +280,10 @@ impl InputHudShared {
 
     #[cfg(target_os = "windows")]
     fn modifier_flags(&self, inner: &InputHudInner) -> (bool, bool, bool, bool) {
+        use windows::Win32::UI::Input::KeyboardAndMouse::{
+            GetAsyncKeyState, VK_CONTROL, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU,
+            VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT,
+        };
         unsafe {
             let ctrl = inner.held_keys[VK_LCONTROL.0 as usize]
                 || inner.held_keys[VK_RCONTROL.0 as usize]
@@ -285,57 +303,311 @@ impl InputHudShared {
     }
 }
 
-#[cfg(target_os = "windows")]
-static ACTIVE_HUD_SINK: OnceLock<Mutex<Option<Weak<InputHudShared>>>> = OnceLock::new();
-
-/// RAII 低级键盘 + 鼠标全局钩子守卫（随录屏会话自动安装与卸载）。
+/// RAII 后台异步 Raw Input 全局键鼠监听器（随录屏会话启停，零主线程开销与零鼠标卡顿）。
 #[cfg(target_os = "windows")]
 pub(super) struct LowLevelInputHook {
-    kbd_hook: HHOOK,
-    mouse_hook: HHOOK,
+    hwnd: Arc<AtomicIsize>,
+    join: Option<JoinHandle<()>>,
 }
 
 #[cfg(target_os = "windows")]
 impl LowLevelInputHook {
     pub(super) fn install(shared: &Arc<InputHudShared>) -> Self {
-        let slot = ACTIVE_HUD_SINK.get_or_init(|| Mutex::new(None));
-        if let Ok(mut guard) = slot.lock() {
-            *guard = Some(Arc::downgrade(shared));
-        }
+        let hwnd = Arc::new(AtomicIsize::new(0));
+        let hwnd_t = Arc::clone(&hwnd);
+        let shared_t = Arc::clone(shared);
+        let (ready_tx, ready_rx) = mpsc::channel::<()>();
 
-        let kbd_hook =
-            unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(ll_keyboard_proc), None, 0) }
-                .unwrap_or_default();
-        let mouse_hook = unsafe { SetWindowsHookExW(WH_MOUSE_LL, Some(ll_mouse_proc), None, 0) }
-            .unwrap_or_default();
+        let join = thread::Builder::new()
+            .name("rustpin-input-hud".into())
+            .spawn(move || {
+                win_raw_input::run_listener_thread(shared_t, hwnd_t, ready_tx);
+            })
+            .ok();
 
-        Self {
-            kbd_hook,
-            mouse_hook,
-        }
+        // 仅短暂等待消息窗口句柄就绪（通常 < 1ms），绝不阻塞点击录屏主流程。
+        let _ = ready_rx.recv_timeout(Duration::from_millis(50));
+
+        Self { hwnd, join }
     }
 }
 
 #[cfg(target_os = "windows")]
 impl Drop for LowLevelInputHook {
     fn drop(&mut self) {
-        unsafe {
-            if !self.kbd_hook.is_invalid() {
-                let _ = UnhookWindowsHookEx(self.kbd_hook);
-            }
-            if !self.mouse_hook.is_invalid() {
-                let _ = UnhookWindowsHookEx(self.mouse_hook);
+        use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+        use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_CLOSE};
+
+        let raw = self.hwnd.swap(0, Ordering::AcqRel);
+        if raw != 0 {
+            unsafe {
+                let _ = PostMessageW(HWND(raw as *mut _), WM_CLOSE, WPARAM(0), LPARAM(0));
             }
         }
-        if let Some(slot) = ACTIVE_HUD_SINK.get() {
-            if let Ok(mut guard) = slot.lock() {
-                *guard = None;
+        if let Some(handle) = self.join.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+mod win_raw_input {
+    use std::ffi::c_void;
+    use std::mem::size_of;
+    use std::sync::atomic::{AtomicIsize, Ordering};
+    use std::sync::{mpsc, Arc, OnceLock};
+    use std::time::Instant;
+
+    use rustpin_core::PhysicalPoint;
+    use tracing::warn;
+    use windows::core::{w, PCWSTR};
+    use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        VK_CONTROL, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_MENU, VK_RCONTROL, VK_RMENU, VK_RSHIFT,
+        VK_SHIFT,
+    };
+    use windows::Win32::UI::Input::{
+        GetRawInputData, RegisterRawInputDevices, HRAWINPUT, RAWINPUT, RAWINPUTDEVICE,
+        RAWINPUTHEADER, RIDEV_INPUTSINK, RIDEV_REMOVE, RID_INPUT, RIM_TYPEKEYBOARD, RIM_TYPEMOUSE,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos,
+        GetMessageW, GetWindowLongPtrW, PostQuitMessage, RegisterClassW, SetWindowLongPtrW,
+        GWLP_USERDATA, HWND_MESSAGE, MSG, RI_KEY_BREAK, RI_KEY_E0, RI_MOUSE_LEFT_BUTTON_DOWN,
+        RI_MOUSE_MIDDLE_BUTTON_DOWN, RI_MOUSE_RIGHT_BUTTON_DOWN, WINDOW_EX_STYLE, WINDOW_STYLE,
+        WM_CLOSE, WM_DESTROY, WM_INPUT, WNDCLASSW,
+    };
+
+    use super::{ClickButton, InputHudShared};
+
+    const CLASS_NAME: PCWSTR = w!("RustPin.RawInputHud");
+    const HID_USAGE_PAGE_GENERIC: u16 = 0x01;
+    const HID_USAGE_GENERIC_MOUSE: u16 = 0x02;
+    const HID_USAGE_GENERIC_KEYBOARD: u16 = 0x06;
+
+    fn ensure_class_registered() -> bool {
+        static REGISTERED: OnceLock<bool> = OnceLock::new();
+        *REGISTERED.get_or_init(|| unsafe {
+            let hinst = GetModuleHandleW(None).unwrap_or_default();
+            let wc = WNDCLASSW {
+                lpfnWndProc: Some(raw_wnd_proc),
+                hInstance: hinst.into(),
+                lpszClassName: CLASS_NAME,
+                ..Default::default()
+            };
+            RegisterClassW(&wc) != 0
+        })
+    }
+
+    pub(super) fn run_listener_thread(
+        shared: Arc<InputHudShared>,
+        hwnd_slot: Arc<AtomicIsize>,
+        ready_tx: mpsc::Sender<()>,
+    ) {
+        if !ensure_class_registered() {
+            let _ = ready_tx.send(());
+            return;
+        }
+
+        let hinst = unsafe { GetModuleHandleW(None).unwrap_or_default() };
+        let Ok(hwnd) = (unsafe {
+            CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                CLASS_NAME,
+                PCWSTR::null(),
+                WINDOW_STYLE(0),
+                0,
+                0,
+                0,
+                0,
+                HWND_MESSAGE,
+                None,
+                hinst,
+                None,
+            )
+        }) else {
+            let _ = ready_tx.send(());
+            return;
+        };
+
+        let shared_ptr = Arc::into_raw(shared);
+        unsafe {
+            let _ = SetWindowLongPtrW(hwnd, GWLP_USERDATA, shared_ptr as isize);
+        }
+
+        let devices = [
+            RAWINPUTDEVICE {
+                usUsagePage: HID_USAGE_PAGE_GENERIC,
+                usUsage: HID_USAGE_GENERIC_MOUSE,
+                dwFlags: RIDEV_INPUTSINK,
+                hwndTarget: hwnd,
+            },
+            RAWINPUTDEVICE {
+                usUsagePage: HID_USAGE_PAGE_GENERIC,
+                usUsage: HID_USAGE_GENERIC_KEYBOARD,
+                dwFlags: RIDEV_INPUTSINK,
+                hwndTarget: hwnd,
+            },
+        ];
+        if let Err(err) =
+            unsafe { RegisterRawInputDevices(&devices, size_of::<RAWINPUTDEVICE>() as u32) }
+        {
+            warn!("RegisterRawInputDevices failed: {err}");
+        }
+
+        hwnd_slot.store(hwnd.0 as isize, Ordering::Release);
+        let _ = ready_tx.send(());
+
+        let mut msg = MSG::default();
+        unsafe {
+            while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+                DispatchMessageW(&msg);
+            }
+        }
+
+        // 注销 Raw Input 监听并安全归还 Arc 所有权。
+        let remove = [
+            RAWINPUTDEVICE {
+                usUsagePage: HID_USAGE_PAGE_GENERIC,
+                usUsage: HID_USAGE_GENERIC_MOUSE,
+                dwFlags: RIDEV_REMOVE,
+                hwndTarget: HWND::default(),
+            },
+            RAWINPUTDEVICE {
+                usUsagePage: HID_USAGE_PAGE_GENERIC,
+                usUsage: HID_USAGE_GENERIC_KEYBOARD,
+                dwFlags: RIDEV_REMOVE,
+                hwndTarget: HWND::default(),
+            },
+        ];
+        unsafe {
+            let _ = RegisterRawInputDevices(&remove, size_of::<RAWINPUTDEVICE>() as u32);
+            drop(Arc::from_raw(shared_ptr));
+        }
+    }
+
+    unsafe extern "system" fn raw_wnd_proc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        match msg {
+            WM_INPUT => {
+                let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const InputHudShared;
+                if !ptr.is_null() {
+                    let shared = &*ptr;
+                    if shared.is_enabled() {
+                        handle_raw_input(shared, HRAWINPUT(lparam.0 as *mut c_void));
+                    }
+                }
+                LRESULT(0)
+            }
+            WM_CLOSE => {
+                let _ = DestroyWindow(hwnd);
+                LRESULT(0)
+            }
+            WM_DESTROY => {
+                let _ = SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+                PostQuitMessage(0);
+                LRESULT(0)
+            }
+            _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+        }
+    }
+
+    unsafe fn handle_raw_input(shared: &InputHudShared, handle: HRAWINPUT) {
+        let mut raw = RAWINPUT::default();
+        let mut size = size_of::<RAWINPUT>() as u32;
+        let read = GetRawInputData(
+            handle,
+            RID_INPUT,
+            Some((&mut raw as *mut RAWINPUT).cast()),
+            &mut size,
+            size_of::<RAWINPUTHEADER>() as u32,
+        );
+        if read == u32::MAX || (read as usize) < size_of::<RAWINPUTHEADER>() {
+            return;
+        }
+
+        if raw.header.dwType == RIM_TYPEMOUSE.0 {
+            let flags = raw.data.mouse.Anonymous.Anonymous.usButtonFlags as u32;
+            const CLICK_MASK: u32 = RI_MOUSE_LEFT_BUTTON_DOWN
+                | RI_MOUSE_RIGHT_BUTTON_DOWN
+                | RI_MOUSE_MIDDLE_BUTTON_DOWN;
+            // 纯鼠标移动直接跳过，不调 GetCursorPos、不拿锁。
+            if (flags & CLICK_MASK) == 0 {
+                return;
+            }
+            let mut pt = POINT::default();
+            if GetCursorPos(&mut pt).is_err() {
+                return;
+            }
+            let phys = PhysicalPoint::new(pt.x, pt.y);
+            let now = Instant::now();
+            if let Ok(mut inner) = shared.inner.lock() {
+                let mut added = false;
+                if (flags & RI_MOUSE_LEFT_BUTTON_DOWN) != 0 {
+                    added |= inner.on_mouse_click(phys, ClickButton::Left, now);
+                }
+                if (flags & RI_MOUSE_RIGHT_BUTTON_DOWN) != 0 {
+                    added |= inner.on_mouse_click(phys, ClickButton::Right, now);
+                }
+                if (flags & RI_MOUSE_MIDDLE_BUTTON_DOWN) != 0 {
+                    added |= inner.on_mouse_click(phys, ClickButton::Middle, now);
+                }
+                if added {
+                    shared.has_active.store(true, Ordering::Release);
+                }
+            }
+        } else if raw.header.dwType == RIM_TYPEKEYBOARD.0 {
+            let kb = raw.data.keyboard;
+            let raw_vk = kb.VKey;
+            if raw_vk == 0 || raw_vk == 0xFF {
+                return;
+            }
+            let flags = kb.Flags as u32;
+            let is_e0 = (flags & RI_KEY_E0) != 0;
+            let vk = if raw_vk == VK_SHIFT.0 {
+                if kb.MakeCode == 0x36 {
+                    VK_RSHIFT.0
+                } else {
+                    VK_LSHIFT.0
+                }
+            } else if raw_vk == VK_CONTROL.0 {
+                if is_e0 {
+                    VK_RCONTROL.0
+                } else {
+                    VK_LCONTROL.0
+                }
+            } else if raw_vk == VK_MENU.0 {
+                if is_e0 {
+                    VK_RMENU.0
+                } else {
+                    VK_LMENU.0
+                }
+            } else {
+                raw_vk
+            };
+            let is_up = (flags & RI_KEY_BREAK) != 0;
+            let now = Instant::now();
+            if let Ok(mut inner) = shared.inner.lock() {
+                let added = if is_up {
+                    inner.on_key_up(vk, now)
+                } else {
+                    let (ctrl, alt, shift, win) = shared.modifier_flags(&inner);
+                    inner.on_key_down(vk, ctrl, alt, shift, win, now)
+                };
+                if added {
+                    shared.has_active.store(true, Ordering::Release);
+                }
             }
         }
     }
 }
 
-/// 非 Windows 平台的键鼠全局钩子占位守卫（待接入 macOS `CGEventTap`）。
+/// 非 Windows 平台的键鼠全局监听占位守卫（待接入 macOS `CGEventTap`）。
 #[cfg(not(target_os = "windows"))]
 pub(super) struct LowLevelInputHook;
 
@@ -344,67 +616,6 @@ impl LowLevelInputHook {
     pub(super) fn install(_shared: &Arc<InputHudShared>) -> Self {
         Self
     }
-}
-
-#[cfg(target_os = "windows")]
-fn with_active_hud(f: impl FnOnce(&Arc<InputHudShared>)) {
-    let Some(slot) = ACTIVE_HUD_SINK.get() else {
-        return;
-    };
-    let shared = slot
-        .try_lock()
-        .ok()
-        .and_then(|guard| guard.as_ref().and_then(Weak::upgrade));
-    if let Some(s) = shared {
-        if s.is_enabled() {
-            f(&s);
-        }
-    }
-}
-
-#[cfg(target_os = "windows")]
-unsafe extern "system" fn ll_keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    if code >= 0 && lparam.0 != 0 {
-        let msg = wparam.0 as u32;
-        if matches!(msg, WM_KEYDOWN | WM_SYSKEYDOWN | WM_KEYUP | WM_SYSKEYUP) {
-            let kb = &*(lparam.0 as *const KBDLLHOOKSTRUCT);
-            let vk = kb.vkCode as u16;
-            with_active_hud(|shared| {
-                if let Ok(mut inner) = shared.inner.try_lock() {
-                    let now = Instant::now();
-                    if matches!(msg, WM_KEYDOWN | WM_SYSKEYDOWN) {
-                        let (ctrl, alt, shift, win) = shared.modifier_flags(&inner);
-                        inner.on_key_down(vk, ctrl, alt, shift, win, now);
-                    } else {
-                        inner.on_key_up(vk, now);
-                    }
-                }
-            });
-        }
-    }
-    CallNextHookEx(HHOOK::default(), code, wparam, lparam)
-}
-
-#[cfg(target_os = "windows")]
-unsafe extern "system" fn ll_mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    if code >= 0 && lparam.0 != 0 {
-        let button = match wparam.0 as u32 {
-            WM_LBUTTONDOWN => Some(ClickButton::Left),
-            WM_RBUTTONDOWN => Some(ClickButton::Right),
-            WM_MBUTTONDOWN => Some(ClickButton::Middle),
-            _ => None,
-        };
-        if let Some(btn) = button {
-            let ms = &*(lparam.0 as *const MSLLHOOKSTRUCT);
-            let pt = PhysicalPoint::new(ms.pt.x, ms.pt.y);
-            with_active_hud(|shared| {
-                if let Ok(mut inner) = shared.inner.try_lock() {
-                    inner.on_mouse_click(pt, btn, Instant::now());
-                }
-            });
-        }
-    }
-    CallNextHookEx(HHOOK::default(), code, wparam, lparam)
 }
 
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]

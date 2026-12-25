@@ -707,7 +707,10 @@ fn complete_capture_on_main_thread() {
             corner_radius,
         );
     }
-    memory::reclaim_with_overlay_state(false);
+    // 切换进入录屏或长截图会话时避免立刻触发工作集驱逐，防止刚创建的悬浮工具栏与 GPU 页发生缺页掉帧。
+    if !record_ui::is_active() && !stitch_ui::is_active() {
+        memory::reclaim_with_overlay_state(false);
+    }
 }
 
 fn drop_snapshot_async(snapshot: CapturedFrame) {
@@ -860,6 +863,7 @@ fn handle_capture_outcome(
             }
         }
         CaptureOutcome::LongScreenshot(rect) => {
+            drop_snapshot_async(snapshot);
             with_controller_mut(|c| c.remember_selection(rect));
             match stitch_ui::spawn_stitch_session(owner, rect) {
                 Ok(()) => info!("started long screenshot session"),
@@ -867,6 +871,7 @@ fn handle_capture_outcome(
             }
         }
         CaptureOutcome::RecordScreen(rect) => {
+            drop_snapshot_async(snapshot);
             with_controller_mut(|c| c.remember_selection(rect));
             match record_ui::spawn_record_session(owner, rect) {
                 Ok(()) => info!("started screen recording session"),
@@ -1328,7 +1333,24 @@ fn dispatch_controller_msg(msg: ControllerMsg) {
         ControllerMsg::RecordFinished(mut notice) => {
             toast::hide_pill();
             match notice.saved_path.clone() {
-                Some(path) => {
+                Some(mut path) => {
+                    if notice.prompt_save_as {
+                        // 在未持有 CONTROLLER 借用时弹出原生另存为对话框，避免嵌套消息循环重入。
+                        let owner = with_controller(|c| c.owner).unwrap_or(WindowHandle::NONE);
+                        match record_result::prompt_move_recording_as(owner, &path) {
+                            Ok(Some(new_path)) => {
+                                path = new_path;
+                                toast::show_pill_success("录屏已另存为".into());
+                            }
+                            Ok(None) => {
+                                toast::show_pill_success("已取消另存为，文件保存在默认目录".into());
+                            }
+                            Err(err) => {
+                                error!("failed to save recording as: {err}");
+                                toast::show_pill_error(format!("另存为失败：{err}"));
+                            }
+                        }
+                    }
                     let thumb = notice.thumbnail.clone();
                     with_controller_mut(|c| {
                         if let Err(err) = c.history.record_video(
@@ -1525,6 +1547,11 @@ fn dispatch_app_event(event: AppEvent) {
                 error!("failed to open history window: {err}");
             }
         }
+        AppEvent::OpenSaveDir => {
+            let dir = with_controller(|c| record_ui::record_output_dir(&c.config))
+                .unwrap_or_else(AppConfig::pictures_dir);
+            open_save_directory(&dir);
+        }
         AppEvent::OpenSettings => {
             let Some((current, active)) =
                 with_controller(|c| (c.config.clone(), c.active_hotkeys()))
@@ -1595,6 +1622,26 @@ fn dispatch_app_event(event: AppEvent) {
             }
             settings_ui::quit_event_loop();
         }
+    }
+}
+
+fn open_save_directory(path: &std::path::Path) {
+    let _ = std::fs::create_dir_all(path);
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        let _ = std::process::Command::new("explorer")
+            .arg(path)
+            .creation_flags(0x0800_0000)
+            .spawn();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = std::process::Command::new("open").arg(path).spawn();
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let _ = std::process::Command::new("xdg-open").arg(path).spawn();
     }
 }
 

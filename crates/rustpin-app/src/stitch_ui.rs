@@ -624,11 +624,15 @@ pub fn spawn_stitch_session(owner: WindowHandle, rect: PhysicalRect) -> Result<(
         popup_anchor_x: 0.0,
         capture_timer,
     };
+    // 蓝框、原生缩略图与 Slint 工具栏按冷/热态协同呈现：
+    // 若工具栏已缓存热 HWND，三者在 2ms 内同步显现；首次冷启动时先将蓝框与缩略图保持 DWM 遮蔽，
+    // 待工具栏首帧就绪后在同一 DWM 帧瞬间齐现，消除“先出蓝框、第二秒再出工具栏与缩略图”的割裂感。
+    let wait_for_bar = !crate::settings_ui::is_stitch_bar_warm();
     let init_snap = state.bar_snapshot(Some((bar_x, bar_y)));
     let preview_snap = build_preview_snapshot(&mut state);
-    crate::settings_ui::show_stitch_bar(init_snap);
+    state._frame = HollowFrameWindow::new_synced(rect, ACCENT, wait_for_bar);
     crate::settings_ui::show_stitch_preview(preview_snap);
-    state._frame = HollowFrameWindow::new(rect, ACCENT);
+    crate::settings_ui::show_stitch_bar(init_snap);
     ACTIVE_STITCH.with(|slot| *slot.borrow_mut() = Some(state));
 
     info!(

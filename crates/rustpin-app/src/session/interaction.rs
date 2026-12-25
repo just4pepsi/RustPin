@@ -17,7 +17,7 @@ impl CaptureSession {
             return HitTarget::Outside;
         };
 
-        if self.pin_image_bounds.is_none() {
+        if self.pin_image_bounds.is_none() && !self.record_annot_mode {
             for handle in ResizeHandle::ALL {
                 let hp = handle.position_on(sel);
                 if (pt.x - hp.x).abs() <= HANDLE_HIT_RADIUS
@@ -90,6 +90,7 @@ impl CaptureSession {
         if self.quick_copy_mode
             || self.record_select_mode
             || self.demo_canvas_mode
+            || self.record_annot_mode
             || self.pin_image_bounds.is_some()
             || self.canvas.active_tool.is_some()
             || self.size_editor.is_some()
@@ -409,7 +410,10 @@ impl CaptureSession {
                 } else if self.canvas.active_tool.is_some() {
                     self.canvas.begin_draw(pt);
                     self.drag = DragMode::Drawing { anchor: pt };
-                } else if self.pin_image_bounds.is_none() && !self.demo_canvas_mode {
+                } else if self.pin_image_bounds.is_none()
+                    && !self.demo_canvas_mode
+                    && !self.record_annot_mode
+                {
                     if let Some(origin) = self.selection {
                         self.clear_qr();
                         self.drag = DragMode::Moving { origin, grab: pt };
@@ -421,7 +425,7 @@ impl CaptureSession {
                     self.canvas.commit_polyline();
                     return;
                 }
-                if self.demo_canvas_mode {
+                if self.demo_canvas_mode || self.record_annot_mode {
                     return;
                 }
                 let snap_candidate = if self.selection.is_none() {

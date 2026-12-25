@@ -1,13 +1,15 @@
-//! 区域录屏会话协调模块（MP4 H.264+AAC / GIF）。
+//! 区域录屏会话协调模块（MP4 / GIF，含双独立音频采集、异步键鼠 HUD、实时全功能标注与另存为）。
 //!
 //! 分层架构：
 //! - [`layout`]：工具栏与选项弹层的纯跨平台常量、枚举与文案映射；
 //! - `ui/components/record_bar.slint`：无边框置顶 Slint 浮动控制条与选项弹层；
-//! - [`hud_state`]：`WH_KEYBOARD_LL` / `WH_MOUSE_LL` 低级全局钩子与键鼠提示状态机；
-//! - [`hud_render`]：实时透明点击穿透屏幕 HUD 浮窗与视频帧统一合成渲染器；
-//! - [`worker`]：独立后台采集/编码线程（复用 GDI 缓冲、合成鼠标光标、无阻塞落盘）；
+//! - [`hud_state`]：独立后台线程异步 Raw Input 监听与键鼠提示状态机（零鼠标移动阻塞）；
+//! - [`hud_render`]：Windows 原生分层零拷贝 HUD 浮窗与视频帧统一合成渲染器；
+//! - [`annot_overlay`]：Windows 原生分层实时全功能标注浮窗（支持交互绘制与鼠标穿透双态）；
+//! - [`worker`]：独立后台 DXGI/GDI 采集与编码线程（含实时标注/马赛克烧录与另存为支持）；
 //! - `mod.rs`：会话生命周期管理、Slint 控制条事件分发与各层协作编排。
 
+mod annot_overlay;
 mod hud_render;
 mod hud_state;
 mod layout;
@@ -19,7 +21,7 @@ use std::time::{Duration, Instant};
 
 use rustpin_core::{PhysicalPoint, PhysicalRect};
 use rustpin_platform::{PlatformError, WindowHandle};
-use rustpin_recorder::{AudioSource, RecordFormat};
+use rustpin_recorder::RecordFormat;
 use tracing::info;
 
 use crate::controller_bus::{self, ControllerMsg};
@@ -28,14 +30,16 @@ use crate::floating_ui::{
 };
 use crate::theme::{ACCENT, DANGER};
 
+use self::annot_overlay::RecordAnnotOverlay;
 use self::hud_render::{HudGlyphCache, InputHudOverlay};
 use self::hud_state::{InputHudShared, LowLevelInputHook};
 use self::layout::{
-    format_elapsed, RecordPhase, RecordPopupKind, DELAY_LABELS, DELAY_PRESETS, FORMAT_SHORT_LABELS,
-    FPS_LABELS, FPS_PRESETS,
+    audio_source_from_flags, format_elapsed, RecordPhase, RecordPopupKind, DELAY_LABELS,
+    DELAY_PRESETS, FORMAT_SHORT_LABELS, FPS_LABELS, FPS_PRESETS,
 };
-use self::worker::{RecorderWorker, WorkerParams};
+use self::worker::{AnnotationBurnBus, RecorderWorker, WorkerParams};
 
+pub(crate) use self::worker::record_output_dir;
 pub use self::worker::RecordFinishNotice;
 
 /// 注册在主控制器窗口上的录屏 Esc 热键 ID。
@@ -50,9 +54,11 @@ pub(crate) struct RecordBarSnapshot {
     pub delay_label: String,
     pub format_label: String,
     pub fps_label: String,
-    pub audio_enabled: bool,
+    pub system_audio_enabled: bool,
+    pub mic_audio_enabled: bool,
     pub audio_is_gif: bool,
     pub show_input_hud: bool,
+    pub annotating: bool,
     pub timer_text: String,
     pub active_popup: i32,
     pub popup_title: String,
@@ -63,7 +69,7 @@ pub(crate) struct RecordBarSnapshot {
     pub pos: Option<(i32, i32)>,
 }
 
-/// 由 Slint 录屏工具栏发回主线程的事件。
+/// 由 Slint 录屏工具栏或标注浮窗发回主线程的事件。
 #[derive(Debug, Clone)]
 pub(crate) enum RecordBarEvent {
     Button {
@@ -74,6 +80,7 @@ pub(crate) enum RecordBarEvent {
         index: usize,
     },
     DismissPopup,
+    AnnotationExited,
     Escape,
     BarRectChanged {
         bar: PhysicalRect,
@@ -94,12 +101,15 @@ struct RecordSessionState {
     delay_idx: usize,
     format_idx: usize,
     fps_idx: usize,
-    audio_idx: usize,
+    system_audio_enabled: bool,
+    mic_audio_enabled: bool,
     show_input_hud: bool,
     hud_shared: Arc<InputHudShared>,
     hud_glyphs: Arc<HudGlyphCache>,
     _hud_hook: LowLevelInputHook,
     hud_overlay: Option<InputHudOverlay>,
+    annot_burn_bus: Arc<AnnotationBurnBus>,
+    annot_overlay: RecordAnnotOverlay,
     elapsed_secs: u32,
     worker: Option<RecorderWorker>,
     active_popup: Option<RecordPopupKind>,
@@ -123,7 +133,6 @@ impl RecordSessionState {
                         RecordPopupKind::Delay => self.delay_idx,
                         RecordPopupKind::Format => self.format_idx,
                         RecordPopupKind::Fps => self.fps_idx,
-                        RecordPopupKind::Audio => self.audio_idx,
                     };
                     (
                         kind as i32,
@@ -133,16 +142,18 @@ impl RecordSessionState {
                         kind.card_width(),
                     )
                 }
-                None => (-1, String::new(), Vec::new(), 0, 120.0),
+                None => (-1, String::new(), Vec::new(), 0, 116.0),
             };
         RecordBarSnapshot {
             phase: self.phase.code(),
             delay_label: DELAY_LABELS[self.delay_idx].to_string(),
             format_label: FORMAT_SHORT_LABELS[self.format_idx].to_string(),
             fps_label: FPS_LABELS[self.fps_idx].to_string(),
-            audio_enabled: self.audio_idx != 0,
+            system_audio_enabled: self.system_audio_enabled,
+            mic_audio_enabled: self.mic_audio_enabled,
             audio_is_gif: RecordFormat::ALL[self.format_idx] == RecordFormat::Gif,
             show_input_hud: self.show_input_hud,
+            annotating: self.annot_overlay.is_interactive(),
             timer_text,
             active_popup,
             popup_title,
@@ -164,7 +175,7 @@ pub fn is_active() -> bool {
     ACTIVE_RECORD.with(|slot| slot.borrow().is_some())
 }
 
-/// 启动区域录屏悬浮框、实时键鼠提示浮窗与 Slint 浮动控制条。
+/// 启动区域录屏悬浮框、实时键鼠提示浮窗、实时标注控制器与 Slint 浮动控制条。
 pub fn spawn_record_session(owner: WindowHandle, rect: PhysicalRect) -> Result<(), PlatformError> {
     close_active_record();
 
@@ -175,18 +186,24 @@ pub fn spawn_record_session(owner: WindowHandle, rect: PhysicalRect) -> Result<(
     let esc_guard = GlobalEscGuard::register(owner, HOTKEY_ESC_RECORD);
     let need_esc_fallback = !esc_guard.is_hotkey_registered();
 
-    let show_input_hud = true;
-    let hud_shared = InputHudShared::new(rect, show_input_hud);
-    let hud_glyphs = HudGlyphCache::new();
-    let hud_hook = LowLevelInputHook::install(&hud_shared);
-    let hud_overlay = InputHudOverlay::new(rect, scale);
-
     let saved = crate::config::AppConfig::load();
+    let saved_delay_idx = DELAY_PRESETS
+        .iter()
+        .position(|&d| d == saved.record_delay_secs)
+        .unwrap_or(0);
     let saved_format_idx = usize::from(saved.record_format == "gif");
     let saved_fps_idx = FPS_PRESETS
         .iter()
         .position(|&f| f == saved.record_fps)
-        .unwrap_or(2);
+        .unwrap_or(FPS_PRESETS.len() - 1);
+    let show_input_hud = saved.record_show_input_hud;
+    let hud_shared = InputHudShared::new(rect, show_input_hud);
+    let hud_glyphs = HudGlyphCache::new();
+    let hud_hook = LowLevelInputHook::install(&hud_shared);
+    let hud_overlay = InputHudOverlay::new(rect, scale);
+    let annot_burn_bus = AnnotationBurnBus::new();
+    let annot_overlay =
+        RecordAnnotOverlay::new(rect, Arc::clone(&annot_burn_bus), saved.annotation);
 
     let hud_timer = slint::Timer::default();
     hud_timer.start(
@@ -203,22 +220,26 @@ pub fn spawn_record_session(owner: WindowHandle, rect: PhysicalRect) -> Result<(
         );
     }
 
-    // 先完成配置读取、键鼠钩子与定时器初始化，再在同一批次显示工具栏与蓝框，避免蓝框先于工具栏弹出。
+    // 工具栏冷启动时先将蓝框保持 DWM 遮蔽，待工具栏完成首帧准备后同帧齐现；热缓存态直接瞬间同步显现。
+    let wait_for_bar = !crate::settings_ui::is_record_bar_warm();
     let mut state = RecordSessionState {
         rect,
         scale,
         frame: HollowFrameWindow::empty(),
         esc_guard,
         phase: RecordPhase::Idle,
-        delay_idx: 3, // 默认 3 秒倒计时
+        delay_idx: saved_delay_idx,
         format_idx: saved_format_idx,
         fps_idx: saved_fps_idx,
-        audio_idx: 1, // 默认采集系统声音
+        system_audio_enabled: saved.record_system_audio,
+        mic_audio_enabled: saved.record_mic_audio,
         show_input_hud,
         hud_shared,
         hud_glyphs,
         _hud_hook: hud_hook,
         hud_overlay,
+        annot_burn_bus,
+        annot_overlay,
         elapsed_secs: 0,
         worker: None,
         active_popup: None,
@@ -229,8 +250,8 @@ pub fn spawn_record_session(owner: WindowHandle, rect: PhysicalRect) -> Result<(
     };
 
     let init_snap = state.snapshot(Some((bar_x, bar_y)));
+    state.frame = HollowFrameWindow::new_synced(rect, ACCENT, wait_for_bar);
     crate::settings_ui::show_record_bar(init_snap);
-    state.frame = HollowFrameWindow::new(rect, ACCENT);
     ACTIVE_RECORD.with(|slot| *slot.borrow_mut() = Some(state));
 
     info!(
@@ -249,16 +270,38 @@ fn record_rect_center(state: &RecordSessionState) -> PhysicalPoint {
 }
 
 fn save_record_prefs(state: &RecordSessionState) {
+    let delay_secs = DELAY_PRESETS[state.delay_idx];
     let format = if RecordFormat::ALL[state.format_idx] == RecordFormat::Gif {
         "gif"
     } else {
         "mp4"
     };
     let fps = FPS_PRESETS[state.fps_idx];
+    let annot_prefs = state.annot_overlay.export_prefs();
     let mut cfg = crate::config::AppConfig::load();
-    if cfg.record_format != format || cfg.record_fps != fps {
+    let mut dirty = false;
+    if cfg.record_delay_secs != delay_secs
+        || cfg.record_format != format
+        || cfg.record_fps != fps
+        || cfg.record_system_audio != state.system_audio_enabled
+        || cfg.record_mic_audio != state.mic_audio_enabled
+        || cfg.record_show_input_hud != state.show_input_hud
+    {
+        cfg.record_delay_secs = delay_secs;
         cfg.record_format = format.to_string();
         cfg.record_fps = fps;
+        cfg.record_system_audio = state.system_audio_enabled;
+        cfg.record_mic_audio = state.mic_audio_enabled;
+        cfg.record_show_input_hud = state.show_input_hud;
+        dirty = true;
+    }
+    if let Some(prefs) = annot_prefs {
+        if cfg.annotation != prefs {
+            cfg.annotation = prefs;
+            dirty = true;
+        }
+    }
+    if dirty {
         let _ = cfg.save();
     }
 }
@@ -272,6 +315,13 @@ fn close_active_record() {
     crate::settings_ui::hide_record_bar();
     let old = ACTIVE_RECORD.with(|slot| slot.borrow_mut().take());
     if let Some(state) = old {
+        if let Some(prefs) = state.annot_overlay.export_prefs() {
+            let mut cfg = crate::config::AppConfig::load();
+            if cfg.annotation != prefs {
+                cfg.annotation = prefs;
+                let _ = cfg.save();
+            }
+        }
         state.hud_timer.stop();
         state.tick_timer.stop();
         state.esc_fallback_timer.stop();
@@ -291,16 +341,25 @@ fn begin_recording_now(state: &mut RecordSessionState) {
         .hud_overlay
         .as_ref()
         .is_none_or(InputHudOverlay::should_burn_into_frames);
+    let burn_annot = state.annot_overlay.should_burn_into_frames();
+    let format = RecordFormat::ALL[state.format_idx];
+    let audio = if format == RecordFormat::Gif {
+        rustpin_recorder::AudioSource::None
+    } else {
+        audio_source_from_flags(state.system_audio_enabled, state.mic_audio_enabled)
+    };
     let worker = RecorderWorker::spawn(WorkerParams {
         rect: state.rect,
         fps: FPS_PRESETS[state.fps_idx],
         delay_secs: DELAY_PRESETS[state.delay_idx],
-        format: RecordFormat::ALL[state.format_idx],
-        audio: AudioSource::ALL[state.audio_idx],
+        format,
+        audio,
         scale: state.scale,
         burn_hud,
+        burn_annot,
         hud: Arc::clone(&state.hud_shared),
         glyphs: Arc::clone(&state.hud_glyphs),
+        annotations: Arc::clone(&state.annot_burn_bus),
     });
 
     state.worker = Some(worker);
@@ -315,17 +374,44 @@ fn begin_recording_now(state: &mut RecordSessionState) {
     sync_bar(state);
 }
 
-/// 由主线程 `WM_HOTKEY` 转发，处理录屏会话内的全局 Esc 取消。
+/// 由主线程 `WM_HOTKEY` 转发，处理录屏会话内的全局 Esc。
+/// 若当前正处于实时标注绘制态，优先退出标注恢复穿透，避免误取消正在进行的录制。
 pub fn handle_esc_hotkey() {
+    let exited_annot = ACTIVE_RECORD.with(|slot| {
+        let mut borrow = slot.borrow_mut();
+        let Some(state) = borrow.as_mut() else {
+            return false;
+        };
+        if state.annot_overlay.is_interactive() {
+            state.annot_overlay.set_interactive(false);
+            sync_bar(state);
+            true
+        } else {
+            false
+        }
+    });
+    if exited_annot {
+        return;
+    }
     if is_active() {
         close_active_record();
     }
 }
 
-/// 处理来自 Slint 录屏工具栏的交互事件（由主控制器消息总线转发）。
+/// 处理来自 Slint 录屏工具栏与实时标注层的交互事件（由主控制器消息总线转发）。
 pub(crate) fn handle_bar_event(event: RecordBarEvent) {
     match event {
-        RecordBarEvent::Escape => close_active_record(),
+        RecordBarEvent::Escape => handle_esc_hotkey(),
+        RecordBarEvent::AnnotationExited => {
+            ACTIVE_RECORD.with(|slot| {
+                if let Some(state) = slot.borrow_mut().as_mut() {
+                    if state.annot_overlay.is_interactive() {
+                        state.annot_overlay.set_interactive(false);
+                    }
+                    sync_bar(state);
+                }
+            });
+        }
         RecordBarEvent::DismissPopup => {
             ACTIVE_RECORD.with(|slot| {
                 if let Some(state) = slot.borrow_mut().as_mut() {
@@ -358,8 +444,8 @@ pub(crate) fn handle_bar_event(event: RecordBarEvent) {
                                 }
                             }
                             RecordPopupKind::Fps => state.fps_idx = clamped,
-                            RecordPopupKind::Audio => state.audio_idx = clamped,
                         }
+                        save_record_prefs(state);
                         sync_bar(state);
                     }
                 }
@@ -373,10 +459,37 @@ pub(crate) fn handle_bar_event(event: RecordBarEvent) {
 
 fn handle_bar_button(kind: &str, anchor_x: f32) {
     match kind {
-        "delay" => toggle_popup(RecordPopupKind::Delay, true, anchor_x),
-        "format" => toggle_popup(RecordPopupKind::Format, true, anchor_x),
-        "fps" => toggle_popup(RecordPopupKind::Fps, true, anchor_x),
-        "audio" => toggle_popup(RecordPopupKind::Audio, false, anchor_x),
+        "delay" => toggle_popup(RecordPopupKind::Delay, anchor_x),
+        "format" => toggle_popup(RecordPopupKind::Format, anchor_x),
+        "fps" => toggle_popup(RecordPopupKind::Fps, anchor_x),
+        "audio_system" => {
+            ACTIVE_RECORD.with(|slot| {
+                if let Some(state) = slot.borrow_mut().as_mut() {
+                    if state.phase == RecordPhase::Idle
+                        && RecordFormat::ALL[state.format_idx] == RecordFormat::Mp4
+                    {
+                        state.active_popup = None;
+                        state.system_audio_enabled = !state.system_audio_enabled;
+                        save_record_prefs(state);
+                        sync_bar(state);
+                    }
+                }
+            });
+        }
+        "audio_mic" => {
+            ACTIVE_RECORD.with(|slot| {
+                if let Some(state) = slot.borrow_mut().as_mut() {
+                    if state.phase == RecordPhase::Idle
+                        && RecordFormat::ALL[state.format_idx] == RecordFormat::Mp4
+                    {
+                        state.active_popup = None;
+                        state.mic_audio_enabled = !state.mic_audio_enabled;
+                        save_record_prefs(state);
+                        sync_bar(state);
+                    }
+                }
+            });
+        }
         "hud" => {
             ACTIVE_RECORD.with(|slot| {
                 if let Some(state) = slot.borrow_mut().as_mut() {
@@ -387,53 +500,25 @@ fn handle_bar_button(kind: &str, anchor_x: f32) {
                             overlay.hide();
                         }
                     }
+                    save_record_prefs(state);
                     sync_bar(state);
                 }
             });
         }
-        "record" => {
-            let mut stopping_worker: Option<RecorderWorker> = None;
-            let mut pending_countdown: Option<(u32, PhysicalPoint)> = None;
+        "annotate" => {
             ACTIVE_RECORD.with(|slot| {
                 if let Some(state) = slot.borrow_mut().as_mut() {
-                    state.active_popup = None;
-                    match state.phase {
-                        RecordPhase::Idle => {
-                            save_record_prefs(state);
-                            let delay = DELAY_PRESETS[state.delay_idx];
-                            if delay == 0 {
-                                begin_recording_now(state);
-                            } else {
-                                state.phase = RecordPhase::Countdown(delay);
-                                pending_countdown = Some((delay, record_rect_center(state)));
-                                state.tick_timer.start(
-                                    slint::TimerMode::Repeated,
-                                    Duration::from_secs(1),
-                                    on_tick_timer,
-                                );
-                                sync_bar(state);
-                            }
-                        }
-                        RecordPhase::Countdown(_) => {
-                            state.tick_timer.stop();
-                            state.phase = RecordPhase::Idle;
-                            sync_bar(state);
-                        }
-                        RecordPhase::Recording | RecordPhase::Paused => {
-                            stopping_worker = state.worker.take();
-                        }
+                    if !matches!(state.phase, RecordPhase::Countdown(_)) {
+                        state.active_popup = None;
+                        let next = !state.annot_overlay.is_interactive();
+                        state.annot_overlay.set_interactive(next);
+                        sync_bar(state);
                     }
                 }
             });
-            if let Some((remaining, center)) = pending_countdown {
-                crate::countdown::show(remaining, center);
-            }
-            if let Some(worker) = stopping_worker {
-                close_active_record();
-                crate::toast::show_pill_loading_ms("正在保存…".into(), 15_000);
-                worker.stop_and_save();
-            }
         }
+        "record" => stop_or_toggle_record(false),
+        "stop_save_as" => stop_or_toggle_record(true),
         "pause" => {
             ACTIVE_RECORD.with(|slot| {
                 if let Some(state) = slot.borrow_mut().as_mut() {
@@ -464,11 +549,68 @@ fn handle_bar_button(kind: &str, anchor_x: f32) {
     }
 }
 
-fn toggle_popup(kind: RecordPopupKind, allow_gif: bool, anchor_x: f32) {
+fn stop_or_toggle_record(save_as: bool) {
+    let mut stopping_worker: Option<RecorderWorker> = None;
+    let mut pending_countdown: Option<(u32, PhysicalPoint)> = None;
     ACTIVE_RECORD.with(|slot| {
         if let Some(state) = slot.borrow_mut().as_mut() {
-            let fmt_ok = allow_gif || RecordFormat::ALL[state.format_idx] == RecordFormat::Mp4;
-            if state.phase == RecordPhase::Idle && fmt_ok {
+            state.active_popup = None;
+            match state.phase {
+                RecordPhase::Idle if !save_as => {
+                    save_record_prefs(state);
+                    let delay = DELAY_PRESETS[state.delay_idx];
+                    if delay == 0 {
+                        begin_recording_now(state);
+                    } else {
+                        if state.annot_overlay.is_interactive() {
+                            state.annot_overlay.set_interactive(false);
+                        }
+                        state.phase = RecordPhase::Countdown(delay);
+                        pending_countdown = Some((delay, record_rect_center(state)));
+                        state.tick_timer.start(
+                            slint::TimerMode::Repeated,
+                            Duration::from_secs(1),
+                            on_tick_timer,
+                        );
+                        sync_bar(state);
+                    }
+                }
+                RecordPhase::Countdown(_) if !save_as => {
+                    state.tick_timer.stop();
+                    state.phase = RecordPhase::Idle;
+                    sync_bar(state);
+                }
+                RecordPhase::Recording | RecordPhase::Paused => {
+                    save_record_prefs(state);
+                    stopping_worker = state.worker.take();
+                }
+                _ => {}
+            }
+        }
+    });
+    if let Some((remaining, center)) = pending_countdown {
+        crate::countdown::show(remaining, center);
+    }
+    if let Some(worker) = stopping_worker {
+        close_active_record();
+        let label = if save_as {
+            "正在封装录屏，随后选择保存位置…"
+        } else {
+            "正在保存…"
+        };
+        crate::toast::show_pill_loading_ms(label.into(), 15_000);
+        if save_as {
+            worker.stop_and_save_as();
+        } else {
+            worker.stop_and_save();
+        }
+    }
+}
+
+fn toggle_popup(kind: RecordPopupKind, anchor_x: f32) {
+    ACTIVE_RECORD.with(|slot| {
+        if let Some(state) = slot.borrow_mut().as_mut() {
+            if state.phase == RecordPhase::Idle {
                 state.active_popup = if state.active_popup == Some(kind) {
                     None
                 } else {
@@ -482,13 +624,13 @@ fn toggle_popup(kind: RecordPopupKind, allow_gif: bool, anchor_x: f32) {
 }
 
 fn on_esc_fallback_timer() {
-    let should_close = ACTIVE_RECORD.with(|slot| {
+    let should_handle = ACTIVE_RECORD.with(|slot| {
         slot.borrow_mut()
             .as_mut()
             .is_some_and(|state| state.esc_guard.poll_fallback_pressed())
     });
-    if should_close {
-        close_active_record();
+    if should_handle {
+        handle_esc_hotkey();
     }
 }
 
@@ -496,7 +638,7 @@ fn on_hud_timer() {
     ACTIVE_RECORD.with(|slot| {
         if let Some(state) = slot.borrow_mut().as_mut() {
             if let Some(overlay) = state.hud_overlay.as_mut() {
-                if state.show_input_hud {
+                if state.hud_shared.has_active() {
                     let now = Instant::now();
                     let snap = state.hud_shared.snapshot(now);
                     overlay.sync(&snap, &state.hud_glyphs, now);

@@ -62,10 +62,62 @@ pub(crate) fn reveal_in_explorer(path: &Path) {
     let _ = rustpin_platform::reveal_in_file_manager(path);
 }
 
+/// 弹出系统「另存为」对话框并将录制成品移动至新路径（跨盘符自动回落复制+删除，避免丢失原文件）。
+///
+/// 返回 `Ok(Some(new_path))` 表示用户确认并移动成功，`Ok(None)` 表示用户取消对话框。
+pub(crate) fn prompt_move_recording_as(
+    owner: rustpin_platform::WindowHandle,
+    src_path: &Path,
+) -> std::io::Result<Option<PathBuf>> {
+    let is_gif = src_path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("gif"));
+    let (filter, def_ext) = if is_gif {
+        ("GIF 动图 (*.gif)\0*.gif\0所有文件 (*.*)\0*.*\0\0", "gif")
+    } else {
+        ("MP4 视频 (*.mp4)\0*.mp4\0所有文件 (*.*)\0*.*\0\0", "mp4")
+    };
+    let default_name = src_path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| format!("RustPin_Record.{def_ext}"));
+    let initial_dir = src_path.parent();
+
+    let Some(dest_path) = rustpin_platform::save_file_dialog(
+        owner,
+        "另存为录屏",
+        filter,
+        def_ext,
+        &default_name,
+        initial_dir,
+    ) else {
+        return Ok(None);
+    };
+
+    if dest_path == src_path {
+        return Ok(Some(dest_path));
+    }
+    if let Some(parent) = dest_path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if std::fs::rename(src_path, &dest_path).is_err() {
+        std::fs::copy(src_path, &dest_path)?;
+        let _ = std::fs::remove_file(src_path);
+    }
+    Ok(Some(dest_path))
+}
+
 /// 用系统默认播放器打开成品（不内置播放器以保持单文件体积）。
 pub(crate) fn play_external(path: &Path) {
     #[cfg(target_os = "windows")]
-    let _ = Command::new("explorer.exe").arg(path).spawn();
+    {
+        use std::os::windows::process::CommandExt;
+        let _ = Command::new("explorer.exe")
+            .arg(path)
+            .creation_flags(0x0800_0000)
+            .spawn();
+    }
     #[cfg(target_os = "macos")]
     let _ = Command::new("open").arg(path).spawn();
     #[cfg(all(unix, not(target_os = "macos")))]

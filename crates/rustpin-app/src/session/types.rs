@@ -241,6 +241,20 @@ impl ToolbarAction {
         Self::Copy,
     ];
 
+    /// 录屏实时标注操作栏（全套标注工具 + 清空/撤销 + 退出标注恢复穿透）。
+    pub const RECORD_ANNOT: [Self; 10] = [
+        Self::Tool(ToolKind::Shape),
+        Self::Tool(ToolKind::Pen),
+        Self::Tool(ToolKind::Arrow),
+        Self::Tool(ToolKind::Text),
+        Self::Tool(ToolKind::Step),
+        Self::Tool(ToolKind::Mosaic),
+        Self::Tool(ToolKind::Eraser),
+        Self::ClearCanvas,
+        Self::Undo,
+        Self::Cancel,
+    ];
+
     pub const fn tooltip_parts(&self) -> (&'static str, &'static [&'static str]) {
         match self {
             Self::Tool(ToolKind::Shape) => ("形状", &[]),

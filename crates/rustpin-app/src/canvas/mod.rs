@@ -27,7 +27,9 @@ use std::hash::{Hash, Hasher};
 
 use rustpin_core::{CapturedFrame, PhysicalPoint, PhysicalRect, Rgba};
 
-use self::draw::{draw_annotation, draw_styled_segment, draw_text_label};
+use self::draw::{
+    draw_annotation, draw_mosaic_transparent_preview, draw_styled_segment, draw_text_label,
+};
 pub struct AnnotationCanvas {
     pub items: Vec<Annotation>,
     pub redo_stack: Vec<Annotation>,
@@ -119,6 +121,18 @@ impl Default for AnnotationCanvas {
 impl AnnotationCanvas {
     pub fn is_editing_text(&self) -> bool {
         self.editing_text.is_some() || self.editing_watermark
+    }
+
+    /// 复制仅用于画面光栅化的轻量只读快照（跳过撤销/重做历史栈），供录屏后台编码线程低开销烧录。
+    pub fn clone_renderables(&self) -> Self {
+        Self {
+            items: self.items.clone(),
+            draft: self.draft.clone(),
+            polyline_draft: self.polyline_draft.clone(),
+            editing_text: self.editing_text.clone(),
+            eraser_rect: self.eraser_rect,
+            ..Self::default()
+        }
     }
 
     fn push_item(&mut self, item: Annotation) {
@@ -710,6 +724,51 @@ impl AnnotationCanvas {
         h.finish()
     }
 
+    /// 将全部已提交与正在绘制的标注渲染到透明预乘 BGRA 分层缓冲（供录屏实时标注浮窗使用）。
+    ///
+    /// 保留逐像素预乘 alpha（透明背景不被写为 255），马赛克/高斯模糊在屏幕浮窗上渲染半透明磨砂预览，
+    /// 实际录制视频帧仍通过 [`Self::render_onto`] 基于实时桌面画面执行真实像素打码。
+    pub fn render_onto_transparent(
+        &self,
+        bgra: &mut [u8],
+        width: usize,
+        height: usize,
+        origin: PhysicalPoint,
+        clip: Option<PhysicalRect>,
+        watermark_origin: Option<PhysicalPoint>,
+    ) {
+        for item in self.items.iter().chain(self.draft.iter()) {
+            match item {
+                Annotation::Mosaic {
+                    mode,
+                    rect,
+                    points,
+                    brush_radius,
+                    effect,
+                    strength,
+                    cutouts,
+                } => {
+                    draw_mosaic_transparent_preview(
+                        *mode,
+                        *rect,
+                        points,
+                        *brush_radius,
+                        *effect,
+                        *strength,
+                        cutouts,
+                        bgra,
+                        width,
+                        height,
+                        origin,
+                        clip,
+                    );
+                }
+                _ => draw_annotation(item, bgra, width, height, origin, clip, watermark_origin),
+            }
+        }
+        self.render_draft_overlays(bgra, width, height, origin, clip);
+    }
+
     /// 将全部已提交与正在绘制的标注渲染到目标 BGRA 像素缓冲区。
     /// 优先使用 Direct2D 高精度解析抗锯齿与 DirectWrite 原生矢量文字合成，极端环境自动回退软件渲染。
     pub fn render_onto(
@@ -728,6 +787,17 @@ impl AnnotationCanvas {
         for item in self.items.iter().chain(self.draft.iter()) {
             draw_annotation(item, bgra, width, height, origin, clip, watermark_origin);
         }
+        self.render_draft_overlays(bgra, width, height, origin, clip);
+    }
+
+    fn render_draft_overlays(
+        &self,
+        bgra: &mut [u8],
+        width: usize,
+        height: usize,
+        origin: PhysicalPoint,
+        clip: Option<PhysicalRect>,
+    ) {
         // 框选拖拽打码过程中实时绘制高对比度虚线引导框线（导出合成时 draft 为 None，不会写入成图）。
         if let Some(Annotation::Mosaic {
             mode: StrokeMode::Rect,

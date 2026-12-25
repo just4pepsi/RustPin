@@ -402,7 +402,8 @@ pub(super) fn draw_watermark_tile(
                                 ((color.g as u32 * a + bgra[off + 1] as u32 * inv) / 255) as u8;
                             bgra[off + 2] =
                                 ((color.r as u32 * a + bgra[off + 2] as u32 * inv) / 255) as u8;
-                            bgra[off + 3] = 255;
+                            bgra[off + 3] =
+                                (a + (bgra[off + 3] as u32 * inv + 127) / 255).min(255) as u8;
                         }
                     }
                 }
@@ -1734,7 +1735,117 @@ fn put_pixel(
         bgra[idx] = ((c.b as u32 * a + bgra[idx] as u32 * inv) / 255) as u8;
         bgra[idx + 1] = ((c.g as u32 * a + bgra[idx + 1] as u32 * inv) / 255) as u8;
         bgra[idx + 2] = ((c.r as u32 * a + bgra[idx + 2] as u32 * inv) / 255) as u8;
-        bgra[idx + 3] = 255;
+        bgra[idx + 3] = (a + (bgra[idx + 3] as u32 * inv + 127) / 255).min(255) as u8;
+    }
+}
+
+/// 在透明分层浮窗上为马赛克/高斯模糊标注绘制半透明磨砂棋盘预览（视频成片仍由后台编码线程基于真实画面实时打码）。
+#[allow(clippy::too_many_arguments)]
+pub(super) fn draw_mosaic_transparent_preview(
+    mode: StrokeMode,
+    rect: PhysicalRect,
+    points: &[PhysicalPoint],
+    brush_radius: f32,
+    effect: MosaicEffect,
+    strength: u32,
+    cutouts: &[MosaicCutout],
+    bgra: &mut [u8],
+    width: usize,
+    height: usize,
+    origin: PhysicalPoint,
+    clip: Option<PhysicalRect>,
+) {
+    let Some(bounds) = mosaic_bounds(mode, rect, points, brush_radius) else {
+        return;
+    };
+    let effective = match clip {
+        Some(cl) => match bounds.intersect(&cl) {
+            Some(i) => i,
+            None => return,
+        },
+        None => bounds,
+    };
+    let x0 = (effective.x - origin.x).clamp(0, width as i32);
+    let y0 = (effective.y - origin.y).clamp(0, height as i32);
+    let x1 = (effective.right() - origin.x).clamp(x0, width as i32);
+    let y1 = (effective.bottom() - origin.y).clamp(y0, height as i32);
+    if x1 <= x0 || y1 <= y0 {
+        return;
+    }
+    let cell = (strength as i32).clamp(6, 28);
+    let r = brush_radius.max(4.0);
+    let r2 = r * r;
+
+    let point_in_cutout = |gx: i32, gy: i32| -> bool {
+        let p = PhysicalPoint::new(gx, gy);
+        for c in cutouts {
+            match c {
+                MosaicCutout::Rect(cr) => {
+                    if cr.contains(p) {
+                        return true;
+                    }
+                }
+                MosaicCutout::Brush {
+                    points: cpts,
+                    radius: cr,
+                } => {
+                    let cr2 = cr * cr;
+                    if cpts.len() == 1 {
+                        let dx = (gx - cpts[0].x) as f32;
+                        let dy = (gy - cpts[0].y) as f32;
+                        if dx * dx + dy * dy <= cr2 {
+                            return true;
+                        }
+                    } else if cpts
+                        .windows(2)
+                        .any(|w| dist_to_segment(p, w[0], w[1]) <= *cr)
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    };
+
+    let point_in_brush = |gx: i32, gy: i32| -> bool {
+        if points.len() == 1 {
+            let dx = (gx - points[0].x) as f32;
+            let dy = (gy - points[0].y) as f32;
+            return dx * dx + dy * dy <= r2;
+        }
+        let p = PhysicalPoint::new(gx, gy);
+        points
+            .windows(2)
+            .any(|w| dist_to_segment(p, w[0], w[1]) <= r)
+    };
+
+    for py in y0..y1 {
+        let gy = origin.y + py;
+        for px in x0..x1 {
+            let gx = origin.x + px;
+            if mode == StrokeMode::Brush && !point_in_brush(gx, gy) {
+                continue;
+            }
+            if !cutouts.is_empty() && point_in_cutout(gx, gy) {
+                continue;
+            }
+            let c = match effect {
+                MosaicEffect::Pixelate => {
+                    let odd = (((gx - bounds.x).div_euclid(cell))
+                        + ((gy - bounds.y).div_euclid(cell)))
+                        & 1
+                        != 0;
+                    if odd {
+                        Rgba::new(0xD8, 0xDF, 0xEA, 0xB8)
+                    } else {
+                        Rgba::new(0x94, 0xA3, 0xB8, 0xB8)
+                    }
+                }
+                MosaicEffect::Blur => Rgba::new(0xCB, 0xD5, 0xE1, 0xB0),
+            };
+            put_pixel(bgra, width, height, px, py, c, 1.0, clip, origin);
+        }
     }
 }
 

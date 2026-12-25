@@ -79,12 +79,16 @@ mod win_edges {
         })
     }
 
-    pub(super) struct WinHollowEdges([HWND; 4]);
+    pub(super) struct WinHollowEdges {
+        hwnds: [HWND; 4],
+        cloaked: std::cell::Cell<bool>,
+    }
 
     impl WinHollowEdges {
         pub(super) fn create_and_show(
             rects: [(i32, i32, u32, u32); 4],
             color: Rgba,
+            initially_cloaked: bool,
         ) -> Option<Self> {
             if !ensure_class_registered() {
                 return None;
@@ -134,7 +138,8 @@ mod win_edges {
                     hwnds[idx] = hwnd;
                 }
 
-                // 在 DWM 遮蔽状态下完成全部 4 条边的首帧纯色绘制与置顶定位，随后一次性解除遮蔽同步显示。
+                // 在 DWM 遮蔽状态下完成全部 4 条边的首帧纯色绘制与置顶定位；
+                // 若未请求等待工具栏同步，则立刻一次性解除遮蔽同步显示。
                 for (hwnd, (x, y, w, h)) in hwnds.iter().zip(rects.iter()) {
                     let _ = ShowWindow(*hwnd, SW_SHOWNOACTIVATE);
                     let _ = SetWindowPos(
@@ -148,22 +153,44 @@ mod win_edges {
                     );
                     let _ = UpdateWindow(*hwnd);
                 }
-                for hwnd in &hwnds {
+                if !initially_cloaked {
+                    for hwnd in &hwnds {
+                        let _ = DwmSetWindowAttribute(
+                            *hwnd,
+                            DWMWA_CLOAK,
+                            &cloak_off as *const _ as *const c_void,
+                            std::mem::size_of::<BOOL>() as u32,
+                        );
+                    }
+                }
+            }
+            Some(Self {
+                hwnds,
+                cloaked: std::cell::Cell::new(initially_cloaked),
+            })
+        }
+
+        pub(super) fn reveal(&self) {
+            if !self.cloaked.replace(false) {
+                return;
+            }
+            let cloak_off = BOOL::from(false);
+            unsafe {
+                for &hwnd in &self.hwnds {
                     let _ = DwmSetWindowAttribute(
-                        *hwnd,
+                        hwnd,
                         DWMWA_CLOAK,
                         &cloak_off as *const _ as *const c_void,
                         std::mem::size_of::<BOOL>() as u32,
                     );
                 }
             }
-            Some(Self(hwnds))
         }
 
         pub(super) fn set_color(&self, color: Rgba) {
             let raw_color = to_colorref(color) as isize;
             unsafe {
-                for &hwnd in &self.0 {
+                for &hwnd in &self.hwnds {
                     let _ = SetWindowLongPtrW(hwnd, GWLP_USERDATA, raw_color);
                     let _ = InvalidateRect(hwnd, None, false);
                     let _ = UpdateWindow(hwnd);
@@ -173,7 +200,7 @@ mod win_edges {
 
         pub(super) fn hide_all(&self) {
             unsafe {
-                for &hwnd in &self.0 {
+                for &hwnd in &self.hwnds {
                     if !hwnd.0.is_null() {
                         let _ = DestroyWindow(hwnd);
                     }
@@ -214,6 +241,11 @@ impl HollowFrameSlot {
                 }
             }
         }
+    }
+
+    #[cfg(target_os = "windows")]
+    fn reveal(&self) {
+        self.win.reveal();
     }
 }
 
@@ -308,7 +340,12 @@ fn edge_rects(rect: PhysicalRect) -> [(i32, i32, u32, u32); 4] {
     ]
 }
 
-pub(super) fn show_hollow_frame_on_slint_thread(id: u64, rect: PhysicalRect, color: Rgba) {
+pub(super) fn show_hollow_frame_on_slint_thread(
+    id: u64,
+    rect: PhysicalRect,
+    color: Rgba,
+    initially_cloaked: bool,
+) {
     hide_hollow_frame_on_slint_thread(id);
     if rect.is_empty() {
         return;
@@ -317,7 +354,9 @@ pub(super) fn show_hollow_frame_on_slint_thread(id: u64, rect: PhysicalRect, col
 
     #[cfg(target_os = "windows")]
     {
-        if let Some(win) = win_edges::WinHollowEdges::create_and_show(rects, color) {
+        if let Some(win) =
+            win_edges::WinHollowEdges::create_and_show(rects, color, initially_cloaked)
+        {
             SLINT_CTX.with(|slot| {
                 if let Some(ctx) = slot.borrow_mut().as_mut() {
                     ctx.hollow_frames.insert(id, HollowFrameSlot { win });
@@ -330,6 +369,7 @@ pub(super) fn show_hollow_frame_on_slint_thread(id: u64, rect: PhysicalRect, col
 
     #[cfg(not(target_os = "windows"))]
     {
+        let _ = initially_cloaked;
         let c = Color::from_argb_u8(color.a, color.r, color.g, color.b);
         let mut created: Vec<(String, HollowEdgeWindow)> = Vec::with_capacity(4);
         for (idx, (x, y, w, h)) in rects.into_iter().enumerate() {
@@ -374,6 +414,18 @@ pub(super) fn show_hollow_frame_on_slint_thread(id: u64, rect: PhysicalRect, col
             }
         });
     }
+}
+
+/// 一次性解除当前所有处于 DWM 遮蔽等待状态的镂空边框，使其与刚完成首帧渲染的 Slint 工具栏同帧显现。
+pub(super) fn reveal_all_cloaked_hollow_frames_on_slint_thread() {
+    #[cfg(target_os = "windows")]
+    SLINT_CTX.with(|slot| {
+        if let Some(ctx) = slot.borrow().as_ref() {
+            for frame in ctx.hollow_frames.values() {
+                frame.reveal();
+            }
+        }
+    });
 }
 
 pub(super) fn set_hollow_frame_color_on_slint_thread(id: u64, color: Rgba) {

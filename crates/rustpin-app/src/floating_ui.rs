@@ -371,9 +371,11 @@ impl HollowFrameWindow {
         Self { id: 0 }
     }
 
-    pub(crate) fn new(rect: PhysicalRect, border_color: Rgba) -> Self {
+    /// 创建镂空选区边框；当关联的 Slint 浮动工具栏尚处于冷启动待显时传入 `wait_for_bar = true`，
+    /// 边框将保持 DWM 遮蔽直至工具栏完成首帧绘制后再同帧同步显现，消除“先出框、第二秒再出工具栏”的割裂感。
+    pub(crate) fn new_synced(rect: PhysicalRect, border_color: Rgba, wait_for_bar: bool) -> Self {
         let id = NEXT_HOLLOW_FRAME_ID.fetch_add(1, Ordering::Relaxed);
-        crate::settings_ui::show_hollow_frame(id, rect, border_color);
+        crate::settings_ui::show_hollow_frame(id, rect, border_color, wait_for_bar);
         Self { id }
     }
 

@@ -13,6 +13,7 @@ use std::time::Instant;
 
 use rustpin_core::{CapturedFrame, PhysicalRect, Rgba};
 
+#[cfg(not(target_os = "windows"))]
 use crate::floating_ui::supports_exclude_from_capture;
 use crate::text::rasterize_text_mask;
 use crate::theme::WHITE;
@@ -58,11 +59,247 @@ impl HudGlyphCache {
     }
 }
 
-/// 跨平台实时透明点击穿透 HUD 浮窗（由常驻 Slint 线程的 `HudOverlayWindow` 渲染）。
+/// Windows 原生分层透明浮窗（`WS_EX_LAYERED` + 持久 `CreateDIBSection` + `UpdateLayeredWindow`）。
+///
+/// 彻底消除旧版 Slint `HudOverlayWindow` 每 16ms 整帧克隆/转码 8–33MB RGBA 缓冲、上传 OpenGL 纹理
+/// 以及隐藏/重现时反复销毁重建 OpenGL 上下文造成的严重界面与鼠标卡顿。
+#[cfg(target_os = "windows")]
+mod win_layered_hud {
+    use std::ffi::c_void;
+    use std::mem::size_of;
+    use std::ptr::null_mut;
+    use std::sync::OnceLock;
+
+    use rustpin_core::PhysicalRect;
+    use windows::core::{w, PCWSTR};
+    use windows::Win32::Foundation::{BOOL, HWND, LPARAM, LRESULT, POINT, SIZE, WPARAM};
+    use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_TRANSITIONS_FORCEDISABLED};
+    use windows::Win32::Graphics::Gdi::{
+        CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, SelectObject, AC_SRC_ALPHA,
+        AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS, HBITMAP,
+        HDC, HGDIOBJ,
+    };
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DefWindowProcW, DestroyWindow, RegisterClassW, SetWindowPos, ShowWindow,
+        UpdateLayeredWindow, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_HIDE,
+        SW_SHOWNOACTIVATE, ULW_ALPHA, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+        WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    };
+
+    const CLASS_NAME: PCWSTR = w!("RustPin.HudLayeredWin32");
+
+    unsafe extern "system" fn hud_wnd_proc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        DefWindowProcW(hwnd, msg, wparam, lparam)
+    }
+
+    fn ensure_class_registered() -> bool {
+        static REGISTERED: OnceLock<bool> = OnceLock::new();
+        *REGISTERED.get_or_init(|| unsafe {
+            let hinst = GetModuleHandleW(None).unwrap_or_default();
+            let wc = WNDCLASSW {
+                lpfnWndProc: Some(hud_wnd_proc),
+                hInstance: hinst.into(),
+                lpszClassName: CLASS_NAME,
+                ..Default::default()
+            };
+            RegisterClassW(&wc) != 0
+        })
+    }
+
+    pub(super) struct WinLayeredHud {
+        hwnd: HWND,
+        mem_dc: HDC,
+        bitmap: HBITMAP,
+        prev: HGDIOBJ,
+        bits: *mut u8,
+        byte_len: usize,
+        rect: PhysicalRect,
+        excluded_from_capture: bool,
+    }
+
+    impl WinLayeredHud {
+        pub(super) fn new(rect: PhysicalRect) -> Option<Self> {
+            if rect.is_empty() || !ensure_class_registered() {
+                return None;
+            }
+            let byte_len = (rect.width as usize)
+                .checked_mul(rect.height as usize)?
+                .checked_mul(4)?;
+            let hinst = unsafe { GetModuleHandleW(None).unwrap_or_default() };
+            let ex_style = WS_EX_LAYERED
+                | WS_EX_TRANSPARENT
+                | WS_EX_TOPMOST
+                | WS_EX_TOOLWINDOW
+                | WS_EX_NOACTIVATE;
+            let hwnd = unsafe {
+                CreateWindowExW(
+                    ex_style,
+                    CLASS_NAME,
+                    PCWSTR::null(),
+                    WS_POPUP,
+                    rect.x,
+                    rect.y,
+                    rect.width as i32,
+                    rect.height as i32,
+                    None,
+                    None,
+                    hinst,
+                    None,
+                )
+                .ok()?
+            };
+
+            let disable_anim = BOOL::from(true);
+            unsafe {
+                let _ = DwmSetWindowAttribute(
+                    hwnd,
+                    DWMWA_TRANSITIONS_FORCEDISABLED,
+                    (&disable_anim as *const BOOL).cast::<c_void>(),
+                    size_of::<BOOL>() as u32,
+                );
+            }
+            let excluded_from_capture = crate::floating_ui::exclude_window_from_capture(hwnd);
+
+            let bmi = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: rect.width as i32,
+                    biHeight: -(rect.height as i32),
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB.0,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let (mem_dc, bitmap, prev, bits) = unsafe {
+                let mem_dc = CreateCompatibleDC(None);
+                if mem_dc.is_invalid() {
+                    let _ = DestroyWindow(hwnd);
+                    return None;
+                }
+                let mut bits = null_mut();
+                let Ok(bitmap) = CreateDIBSection(mem_dc, &bmi, DIB_RGB_COLORS, &mut bits, None, 0)
+                else {
+                    let _ = DeleteDC(mem_dc);
+                    let _ = DestroyWindow(hwnd);
+                    return None;
+                };
+                if bitmap.is_invalid() || bits.is_null() {
+                    if !bitmap.is_invalid() {
+                        let _ = DeleteObject(bitmap);
+                    }
+                    let _ = DeleteDC(mem_dc);
+                    let _ = DestroyWindow(hwnd);
+                    return None;
+                }
+                let prev = SelectObject(mem_dc, bitmap);
+                std::ptr::write_bytes(bits.cast::<u8>(), 0, byte_len);
+                (mem_dc, bitmap, prev, bits.cast::<u8>())
+            };
+
+            Some(Self {
+                hwnd,
+                mem_dc,
+                bitmap,
+                prev,
+                bits,
+                byte_len,
+                rect,
+                excluded_from_capture,
+            })
+        }
+
+        pub(super) const fn excluded_from_capture(&self) -> bool {
+            self.excluded_from_capture
+        }
+
+        pub(super) fn pixels_mut(&mut self) -> &mut [u8] {
+            unsafe { std::slice::from_raw_parts_mut(self.bits, self.byte_len) }
+        }
+
+        pub(super) fn present(&self, just_shown: bool) {
+            let dst_pt = POINT {
+                x: self.rect.x,
+                y: self.rect.y,
+            };
+            let src_pt = POINT { x: 0, y: 0 };
+            let size = SIZE {
+                cx: self.rect.width as i32,
+                cy: self.rect.height as i32,
+            };
+            let blend = BLENDFUNCTION {
+                BlendOp: AC_SRC_OVER as u8,
+                BlendFlags: 0,
+                SourceConstantAlpha: 255,
+                AlphaFormat: AC_SRC_ALPHA as u8,
+            };
+            unsafe {
+                if just_shown {
+                    let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
+                    let _ = SetWindowPos(
+                        self.hwnd,
+                        HWND_TOPMOST,
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE,
+                    );
+                }
+                let _ = UpdateLayeredWindow(
+                    self.hwnd,
+                    None,
+                    Some(&dst_pt),
+                    Some(&size),
+                    self.mem_dc,
+                    Some(&src_pt),
+                    windows::Win32::Foundation::COLORREF(0),
+                    Some(&blend),
+                    ULW_ALPHA,
+                );
+            }
+        }
+
+        pub(super) fn hide(&self) {
+            unsafe {
+                let _ = ShowWindow(self.hwnd, SW_HIDE);
+            }
+        }
+    }
+
+    impl Drop for WinLayeredHud {
+        fn drop(&mut self) {
+            unsafe {
+                if !self.mem_dc.is_invalid() {
+                    let _ = SelectObject(self.mem_dc, self.prev);
+                    if !self.bitmap.is_invalid() {
+                        let _ = DeleteObject(self.bitmap);
+                    }
+                    let _ = DeleteDC(self.mem_dc);
+                }
+                if !self.hwnd.0.is_null() {
+                    let _ = DestroyWindow(self.hwnd);
+                }
+            }
+        }
+    }
+}
+
+/// 跨平台实时透明点击穿透 HUD 浮窗（Windows 使用零拷贝 `UpdateLayeredWindow`；其他平台回退 Slint）。
 pub(super) struct InputHudOverlay {
     rect: PhysicalRect,
     scale: f32,
     excluded_from_capture: bool,
+    #[cfg(target_os = "windows")]
+    win: win_layered_hud::WinLayeredHud,
+    #[cfg(not(target_os = "windows"))]
     pixels: Vec<u8>,
     visible: bool,
     prev_dirty: Vec<PhysicalRect>,
@@ -73,21 +310,37 @@ impl InputHudOverlay {
         if rect.is_empty() {
             return None;
         }
-        let byte_len = (rect.width as usize)
-            .saturating_mul(rect.height as usize)
-            .saturating_mul(4);
-        Some(Self {
-            rect,
-            scale,
-            excluded_from_capture: supports_exclude_from_capture(),
-            pixels: vec![0u8; byte_len],
-            visible: false,
-            prev_dirty: Vec::with_capacity(8),
-        })
+        #[cfg(target_os = "windows")]
+        {
+            let win = win_layered_hud::WinLayeredHud::new(rect)?;
+            let excluded_from_capture = win.excluded_from_capture();
+            Some(Self {
+                rect,
+                scale,
+                excluded_from_capture,
+                win,
+                visible: false,
+                prev_dirty: Vec::with_capacity(8),
+            })
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let byte_len = (rect.width as usize)
+                .saturating_mul(rect.height as usize)
+                .saturating_mul(4);
+            Some(Self {
+                rect,
+                scale,
+                excluded_from_capture: supports_exclude_from_capture(),
+                pixels: vec![0u8; byte_len],
+                visible: false,
+                prev_dirty: Vec::with_capacity(8),
+            })
+        }
     }
 
     /// 若系统支持 `WDA_EXCLUDEFROMCAPTURE`，则由后台录制线程把相同 HUD 烧录进视频帧；
-    /// 否则 GDI `CAPTUREBLT` 会自动捕获本实时浮窗，录制线程无需重复绘制。
+    /// 否则采集后端会自动捕获本实时浮窗，录制线程无需重复绘制。
     pub(super) const fn should_burn_into_frames(&self) -> bool {
         self.excluded_from_capture
     }
@@ -100,23 +353,47 @@ impl InputHudOverlay {
         }
 
         self.clear_prev_dirty();
-        self.prev_dirty = render_hud_onto_bgra(
-            &mut self.pixels,
-            self.rect.width as usize,
-            self.rect.height as usize,
-            true,
-            snapshot,
-            glyphs,
-            self.scale,
-            now,
-        );
-        self.visible = true;
-        crate::settings_ui::show_hud_overlay(self.rect, self.pixels.clone());
+        let w = self.rect.width as usize;
+        let h = self.rect.height as usize;
+        #[cfg(target_os = "windows")]
+        {
+            self.prev_dirty = render_hud_onto_bgra(
+                self.win.pixels_mut(),
+                w,
+                h,
+                true,
+                snapshot,
+                glyphs,
+                self.scale,
+                now,
+            );
+            let just_shown = !self.visible;
+            self.visible = true;
+            self.win.present(just_shown);
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            self.prev_dirty = render_hud_onto_bgra(
+                &mut self.pixels,
+                w,
+                h,
+                true,
+                snapshot,
+                glyphs,
+                self.scale,
+                now,
+            );
+            self.visible = true;
+            crate::settings_ui::show_hud_overlay(self.rect, self.pixels.clone());
+        }
     }
 
     pub(super) fn hide(&mut self) {
         if self.visible {
             self.clear_prev_dirty();
+            #[cfg(target_os = "windows")]
+            self.win.hide();
+            #[cfg(not(target_os = "windows"))]
             crate::settings_ui::hide_hud_overlay();
             self.visible = false;
         }
@@ -128,6 +405,10 @@ impl InputHudOverlay {
         }
         let w = self.rect.width as i32;
         let h = self.rect.height as i32;
+        #[cfg(target_os = "windows")]
+        let pixels = self.win.pixels_mut();
+        #[cfg(not(target_os = "windows"))]
+        let pixels = self.pixels.as_mut_slice();
         for r in self.prev_dirty.drain(..) {
             let x0 = r.x.max(0);
             let y0 = r.y.max(0);
@@ -139,7 +420,7 @@ impl InputHudOverlay {
             let row_bytes = (x1 - x0) as usize * 4;
             for y in y0..y1 {
                 let off = (y as usize * w as usize + x0 as usize) * 4;
-                self.pixels[off..off + row_bytes].fill(0);
+                pixels[off..off + row_bytes].fill(0);
             }
         }
     }
@@ -147,6 +428,7 @@ impl InputHudOverlay {
 
 impl Drop for InputHudOverlay {
     fn drop(&mut self) {
+        #[cfg(not(target_os = "windows"))]
         if self.visible {
             crate::settings_ui::hide_hud_overlay();
         }

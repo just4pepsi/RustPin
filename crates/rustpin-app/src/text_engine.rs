@@ -565,7 +565,8 @@ fn blend_glyphs_bgra(
                 bgra[idx + 2] = (f32::from(color.r) * cov + f32::from(bgra[idx + 2]) * inv)
                     .round()
                     .clamp(0.0, 255.0) as u8;
-                bgra[idx + 3] = 255;
+                let da = f32::from(bgra[idx + 3]) / 255.0;
+                bgra[idx + 3] = ((cov + da * inv) * 255.0).round().clamp(0.0, 255.0) as u8;
             }
         }
     }

@@ -112,14 +112,16 @@ export component RecordBarWindow inherits Window {
 
     // 0: Idle, 1: Countdown, 2: Recording, 3: Paused
     in-out property <int> phase: 0;
-    in-out property <string> delay-label: "-3s";
+    in-out property <string> delay-label: "无延迟";
     in-out property <string> format-label: "MP4";
-    in-out property <string> fps-label: "30FPS";
-    in-out property <bool> audio-enabled: true;
+    in-out property <string> fps-label: "60FPS";
+    in-out property <bool> system-audio-enabled: true;
+    in-out property <bool> mic-audio-enabled: false;
     in-out property <bool> audio-is-gif: false;
     in-out property <bool> show-input-hud: true;
+    in-out property <bool> annotating: false;
     in-out property <string> timer-text: "00:00";
-    in-out property <int> active-popup: -1; // 0: delay, 1: format, 2: fps, 3: audio
+    in-out property <int> active-popup: -1; // 0: delay, 1: format, 2: fps
 
     callback btn-clicked(string, float);
     callback drag-started();
@@ -224,14 +226,26 @@ export component RecordBarWindow inherits Window {
                     clicked(ax) => { root.btn-clicked("fps", ax); }
                 }
 
+                // 系统声音采集独立开关
                 BarIconBtn {
                     y: (parent.height - self.height) / 2;
-                    icon-src: (root.audio-enabled && !root.audio-is-gif)
+                    icon-src: (root.system-audio-enabled && !root.audio-is-gif)
                         ? @image-url("@/assets/icons/volume-2.svg")
                         : @image-url("@/assets/icons/volume-x.svg");
-                    active: root.active-popup == 3;
+                    active: root.system-audio-enabled && !root.audio-is-gif;
                     enabled-btn: root.phase == 0 && !root.audio-is-gif;
-                    clicked(ax) => { root.btn-clicked("audio", ax); }
+                    clicked(ax) => { root.btn-clicked("audio_system", ax); }
+                }
+
+                // 麦克风录音独立开关
+                BarIconBtn {
+                    y: (parent.height - self.height) / 2;
+                    icon-src: (root.mic-audio-enabled && !root.audio-is-gif)
+                        ? @image-url("@/assets/icons/mic.svg")
+                        : @image-url("@/assets/icons/mic-off.svg");
+                    active: root.mic-audio-enabled && !root.audio-is-gif;
+                    enabled-btn: root.phase == 0 && !root.audio-is-gif;
+                    clicked(ax) => { root.btn-clicked("audio_mic", ax); }
                 }
 
                 BarIconBtn {
@@ -239,6 +253,15 @@ export component RecordBarWindow inherits Window {
                     icon-src: @image-url("@/assets/icons/keyboard.svg");
                     active: root.show-input-hud;
                     clicked(ax) => { root.btn-clicked("hud", ax); }
+                }
+
+                // 录屏实时标注开关（支持形状/画笔/箭头/折线/文字/水印/序号/马赛克/橡皮擦）
+                BarIconBtn {
+                    y: (parent.height - self.height) / 2;
+                    icon-src: @image-url("@/assets/icons/pencil.svg");
+                    active: root.annotating;
+                    enabled-btn: root.phase != 1;
+                    clicked(ax) => { root.btn-clicked("annotate", ax); }
                 }
 
                 Rectangle {
@@ -282,6 +305,13 @@ export component RecordBarWindow inherits Window {
                         : @image-url("@/assets/icons/circle-stop.svg");
                     danger: true;
                     clicked(ax) => { root.btn-clicked("record", ax); }
+                }
+
+                // 停止录制并另存为（录制/暂停中可用，结束后弹出系统保存对话框修改保存位置）
+                if root.phase == 2 || root.phase == 3: BarIconBtn {
+                    y: (parent.height - self.height) / 2;
+                    icon-src: @image-url("@/assets/icons/download.svg");
+                    clicked(ax) => { root.btn-clicked("stop_save_as", ax); }
                 }
 
                 BarIconBtn {

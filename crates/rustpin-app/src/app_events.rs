@@ -6,9 +6,9 @@
 use rustpin_platform::{
     is_capture_hotkey_id, CAPTURE_DELAY_SECONDS, CMD_CAPTURE, CMD_DELAYED_CAPTURE_BASE,
     CMD_DEMO_CANVAS, CMD_DISABLE_UPDATE_NOTIFY, CMD_EXIT, CMD_FULLSCREEN_CAPTURE, CMD_HISTORY,
-    CMD_IGNORE_UPDATE, CMD_IMAGE_EDITOR, CMD_PIN_CLIPBOARD, CMD_RECENT_COLOR_BASE,
-    CMD_RECORD_SCREEN, CMD_RESTORE_PIN, CMD_SETTINGS, CMD_TOGGLE_PINS, CMD_UPDATE,
-    HOTKEY_DELAYED_CAPTURE_ID, HOTKEY_PIN_ID, HOTKEY_QUICK_COPY_ID, HOTKEY_RECORD_ID,
+    CMD_IGNORE_UPDATE, CMD_IMAGE_EDITOR, CMD_OPEN_SAVE_DIR, CMD_PIN_CLIPBOARD,
+    CMD_RECENT_COLOR_BASE, CMD_RECORD_SCREEN, CMD_RESTORE_PIN, CMD_SETTINGS, CMD_TOGGLE_PINS,
+    CMD_UPDATE, HOTKEY_DELAYED_CAPTURE_ID, HOTKEY_PIN_ID, HOTKEY_QUICK_COPY_ID, HOTKEY_RECORD_ID,
     HOTKEY_TOGGLE_PINS_ID,
 };
 
@@ -27,6 +27,7 @@ pub enum AppEvent {
     RestoreLastPin,
     CopyRecentColor(usize),
     OpenHistory,
+    OpenSaveDir,
     OpenSettings,
     OpenUpdateSettings,
     IgnoreUpdate,
@@ -71,6 +72,7 @@ pub fn tray_command_to_event(cmd: usize) -> Option<AppEvent> {
             Some(AppEvent::CopyRecentColor(c - CMD_RECENT_COLOR_BASE))
         }
         CMD_HISTORY => Some(AppEvent::OpenHistory),
+        CMD_OPEN_SAVE_DIR => Some(AppEvent::OpenSaveDir),
         CMD_SETTINGS => Some(AppEvent::OpenSettings),
         CMD_UPDATE => Some(AppEvent::OpenUpdateSettings),
         CMD_IGNORE_UPDATE => Some(AppEvent::IgnoreUpdate),
@@ -105,6 +107,10 @@ mod tests {
         assert_eq!(
             tray_command_to_event(CMD_IMAGE_EDITOR),
             Some(AppEvent::OpenImageEditor)
+        );
+        assert_eq!(
+            tray_command_to_event(CMD_OPEN_SAVE_DIR),
+            Some(AppEvent::OpenSaveDir)
         );
     }
 }

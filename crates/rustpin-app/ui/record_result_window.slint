@@ -24,6 +24,7 @@ export component RecordResultWindow inherits Window {
     in-out property <bool> meta-is-error: false;
 
     callback play-clicked();
+    callback save-as-clicked();
     callback reveal-clicked();
     callback copy-clicked();
     callback escape-pressed();
@@ -116,6 +117,14 @@ export component RecordResultWindow inherits Window {
                     vertical-alignment: center;
                     overflow: elide;
                     horizontal-stretch: 1;
+                }
+
+                ActionButton {
+                    y: (parent.height - self.height) / 2;
+                    text: "另存为";
+                    min-w: 84px;
+                    btn-h: 34px;
+                    clicked => { root.save-as-clicked(); }
                 }
 
                 ActionButton {

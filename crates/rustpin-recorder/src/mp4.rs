@@ -206,7 +206,15 @@ impl Mp4Recorder {
                 return Err(io::Error::other(format!("MFStartup failed: {err}")));
             }
 
-            let init = Self::init_writer(path, enc_w, enc_h, fps, audio_source);
+            let init =
+                Self::init_writer(path, enc_w, enc_h, fps, audio_source, true).or_else(|hw_err| {
+                    if enc_w >= 320 && enc_h >= 240 {
+                        warn!("hardware MP4 sink init failed, retrying software MFT: {hw_err}");
+                        Self::init_writer(path, enc_w, enc_h, fps, audio_source, false)
+                    } else {
+                        Err(hw_err)
+                    }
+                });
             match init {
                 Ok((writer, video_stream, audio_stream, audio_capturer)) => Ok(Self {
                     writer: Some(writer),
@@ -239,13 +247,13 @@ impl Mp4Recorder {
         height: u32,
         fps: u32,
         audio_source: AudioSource,
+        allow_hardware: bool,
     ) -> io::Result<(IMFSinkWriter, u32, Option<u32>, Option<AudioCapturer>)> {
         let url = HSTRING::from(path.as_os_str());
-        // 允许 SinkWriter 选用硬件编码器（Intel QSV / NVENC 均通过 MFT 暴露）。
-        // 不设这一位时 MF 会落到软件 H.264 MFT，4K 下单帧约 35 ms，直接吃掉 60 FPS 预算。
-        // 硬件 MFT 有最小尺寸限制，小画面（如测试用例）仍走软件路径以免初始化失败。
+        // 允许 SinkWriter 优先选用硬件编码器（Intel QSV / NVENC / AMF MFT），
+        // 显著降低录屏期间的 CPU 占用与鼠标交互卡顿；极小尺寸或硬件初始化失败时自动回退软件 MFT。
         let mut attributes = None;
-        if width >= 1280 && height >= 720 {
+        if allow_hardware && width >= 320 && height >= 240 {
             let _ = MFCreateAttributes(&mut attributes, 1);
             if let Some(attributes) = &attributes {
                 let _ = attributes.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1);

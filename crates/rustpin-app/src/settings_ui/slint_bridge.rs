@@ -156,11 +156,17 @@ struct SlintUiCtx {
     pin_menu_win: Option<slint::Weak<PinMenuWindow>>,
     pin_menu_target: std::rc::Rc<RefCell<Option<u64>>>,
     record_bar_win: Option<slint::Weak<RecordBarWindow>>,
+    record_bar_hwnd: Option<isize>,
+    record_bar_shown: bool,
     record_popup_win: Option<slint::Weak<RecordPopupWindow>>,
     record_popup_hwnd: Option<isize>,
     record_popup_shown: bool,
     stitch_bar_win: Option<slint::Weak<StitchBarWindow>>,
+    stitch_bar_hwnd: Option<isize>,
+    stitch_bar_shown: bool,
     stitch_preview_win: Option<slint::Weak<StitchPreviewWindow>>,
+    #[cfg(target_os = "windows")]
+    win_stitch_preview: Option<bars_host::WinStitchPreview>,
     image_editor_wins: HashMap<u64, ImageEditorSlot>,
     overlay_slot: Option<OverlaySlot>,
     overlay_pool: Vec<PooledOverlayWindow>,
@@ -232,16 +238,19 @@ enum UiCmd {
         id: u64,
         rect: rustpin_core::PhysicalRect,
         color: rustpin_core::Rgba,
+        initially_cloaked: bool,
     },
     SetHollowFrameColor {
         id: u64,
         color: rustpin_core::Rgba,
     },
     HideHollowFrame(u64),
+    #[cfg_attr(target_os = "windows", allow(dead_code))]
     ShowHudOverlay {
         rect: rustpin_core::PhysicalRect,
         premul_bgra: Vec<u8>,
     },
+    #[cfg_attr(target_os = "windows", allow(dead_code))]
     HideHudOverlay,
     HideStitchBar,
     RefreshTheme,
@@ -710,12 +719,18 @@ pub(crate) fn show_hollow_frame(
     id: u64,
     rect: rustpin_core::PhysicalRect,
     color: rustpin_core::Rgba,
+    initially_cloaked: bool,
 ) {
     if can_run_inline_on_slint_thread() {
-        show_hollow_frame_on_slint_thread(id, rect, color);
+        show_hollow_frame_on_slint_thread(id, rect, color, initially_cloaked);
         return;
     }
-    let cmd = UiCmd::ShowHollowFrame { id, rect, color };
+    let cmd = UiCmd::ShowHollowFrame {
+        id,
+        rect,
+        color,
+        initially_cloaked,
+    };
     if !SLINT_STARTED.load(Ordering::SeqCst) {
         if let Ok(mut queue) = pending_ui_cmds().lock() {
             queue.push(cmd);
@@ -724,6 +739,38 @@ pub(crate) fn show_hollow_frame(
         return;
     }
     enqueue_ui_cmd(cmd);
+}
+
+pub(crate) fn is_record_bar_warm() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        SLINT_CTX.with(|slot| {
+            slot.try_borrow()
+                .ok()
+                .and_then(|b| b.as_ref().map(|c| c.record_bar_hwnd.is_some()))
+                .unwrap_or(false)
+        })
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        true
+    }
+}
+
+pub(crate) fn is_stitch_bar_warm() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        SLINT_CTX.with(|slot| {
+            slot.try_borrow()
+                .ok()
+                .and_then(|b| b.as_ref().map(|c| c.stitch_bar_hwnd.is_some()))
+                .unwrap_or(false)
+        })
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        true
+    }
 }
 
 pub(crate) fn set_hollow_frame_color(id: u64, color: rustpin_core::Rgba) {
@@ -746,6 +793,7 @@ pub(crate) fn hide_hollow_frame(id: u64) {
     }
 }
 
+#[cfg(not(target_os = "windows"))]
 pub(crate) fn show_hud_overlay(rect: rustpin_core::PhysicalRect, premul_bgra: Vec<u8>) {
     let cmd = UiCmd::ShowHudOverlay { rect, premul_bgra };
     if !SLINT_STARTED.load(Ordering::SeqCst) {
@@ -758,6 +806,7 @@ pub(crate) fn show_hud_overlay(rect: rustpin_core::PhysicalRect, premul_bgra: Ve
     enqueue_ui_cmd(cmd);
 }
 
+#[cfg(not(target_os = "windows"))]
 pub(crate) fn hide_hud_overlay() {
     if SLINT_STARTED.load(Ordering::SeqCst) {
         enqueue_ui_cmd(UiCmd::HideHudOverlay);
@@ -846,11 +895,17 @@ fn init_slint_ctx_on_current_thread() {
             pin_menu_win: None,
             pin_menu_target: std::rc::Rc::new(RefCell::new(None)),
             record_bar_win: None,
+            record_bar_hwnd: None,
+            record_bar_shown: false,
             record_popup_win: None,
             record_popup_hwnd: None,
             record_popup_shown: false,
             stitch_bar_win: None,
+            stitch_bar_hwnd: None,
+            stitch_bar_shown: false,
             stitch_preview_win: None,
+            #[cfg(target_os = "windows")]
+            win_stitch_preview: None,
             image_editor_wins: HashMap::new(),
             overlay_slot: None,
             overlay_pool,
@@ -1013,8 +1068,13 @@ fn drain_ui_cmds() {
                 close_overlay_on_slint_thread(id);
                 continue;
             }
-            UiCmd::ShowHollowFrame { id, rect, color } => {
-                show_hollow_frame_on_slint_thread(id, rect, color);
+            UiCmd::ShowHollowFrame {
+                id,
+                rect,
+                color,
+                initially_cloaked,
+            } => {
+                show_hollow_frame_on_slint_thread(id, rect, color, initially_cloaked);
                 continue;
             }
             UiCmd::SetHollowFrameColor { id, color } => {

@@ -98,8 +98,8 @@ impl RecordFormat {
 
     pub const fn menu_label(self) -> &'static str {
         match self {
-            Self::Mp4 => "MP4 (H.264)",
-            Self::Gif => "GIF 动图",
+            Self::Mp4 => "MP4",
+            Self::Gif => "GIF",
         }
     }
 
