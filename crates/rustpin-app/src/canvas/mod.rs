@@ -985,24 +985,20 @@ impl AnnotationCanvas {
         }
     }
 
+    /// 设置图形圆角档位（0-100 档，对应矩形实际渲染的 0-200px 物理像素圆角）。
     pub fn set_corner_radius(&mut self, value: u32) {
-        let next = value.min(200);
+        let next = value.min(100);
         self.shape_corner_radius = next;
         if let Some(Annotation::Shape { corner_radius, .. }) =
             self.last_drawn_index.and_then(|i| self.items.get_mut(i))
         {
-            *corner_radius = next as f32;
+            *corner_radius = (next * 2) as f32;
         }
     }
 
-    /// 将圆角调整为当前矩形的最大胶囊半径（无活动矩形时取 100）。
+    /// 将圆角调整为最大档位 100（对应 200px，渲染时自动受矩形短边一半约束成胶囊/圆形）。
     pub fn set_corner_radius_full(&mut self) {
-        let full = self
-            .active_shape()
-            .filter(|(kind, _, _)| *kind == ShapeKind::Rect)
-            .map(|(_, rect, _)| (rect.width.min(rect.height) / 2).clamp(1, 200))
-            .unwrap_or(100);
-        self.set_corner_radius(full);
+        self.set_corner_radius(100);
     }
 
     /// 滚轮平滑调整圆角半径，并同步更新刚刚绘制的矩形。
@@ -1076,7 +1072,7 @@ impl AnnotationCanvas {
             self.thickness = *thickness;
             self.line_style = *line_style;
             self.shape_filled = *filled;
-            self.shape_corner_radius = corner_radius.round().clamp(0.0, 200.0) as u32;
+            self.shape_corner_radius = (corner_radius * 0.5).round().clamp(0.0, 100.0) as u32;
             return Some(*rect);
         }
         None
@@ -1696,7 +1692,7 @@ impl AnnotationCanvas {
                     thickness: self.thickness,
                     line_style: self.line_style,
                     filled: self.shape_filled,
-                    corner_radius: self.shape_corner_radius as f32,
+                    corner_radius: (self.shape_corner_radius.min(100) * 2) as f32,
                 });
             }
             ToolKind::Arrow => {

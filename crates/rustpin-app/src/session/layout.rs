@@ -41,6 +41,7 @@ impl CaptureSession {
                 | DragMode::MovingPolyline { .. }
                 | DragMode::MovingWatermark { .. }
                 | DragMode::AdjustingCornerRadius
+                | DragMode::AdjustingSelectionCornerRadius
                 | DragMode::Sliding(_)
                 | DragMode::MovingColorPicker { .. }
                 | DragMode::ColorPickerSv

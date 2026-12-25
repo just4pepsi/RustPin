@@ -2,6 +2,7 @@
 
 use rustpin_core::{PhysicalPoint, PhysicalRect, Rgba};
 
+use crate::floating_ui::{draw_tooltip_card, measure_tooltip};
 use crate::icons::{draw_checkmark_icon, draw_corner_radius_icon, draw_refresh_icon};
 use crate::session::{CaptureSession, ResizeHandle, TopBadgeButton};
 use crate::size_editor::{SizeEditorHit, SizeEditorState};
@@ -132,6 +133,19 @@ pub(crate) fn compute_corner_radius_popover_layout(
     }
 }
 
+fn refresh_tooltip_rect(anchor: PhysicalRect, mb: PhysicalRect, scale: f32) -> PhysicalRect {
+    let (tip_w, tip_h, _, _) = measure_tooltip("实时刷新", &[], scale);
+    let gap = (6.0 * scale).round() as i32;
+    let tx = (anchor.x + anchor.width as i32 / 2 - tip_w / 2)
+        .clamp(8, (mb.width as i32 - tip_w - 8).max(8));
+    let ty = if anchor.y - gap - tip_h >= 6 {
+        anchor.y - gap - tip_h
+    } else {
+        (anchor.bottom() + gap).min((mb.height as i32 - tip_h - 6).max(6))
+    };
+    PhysicalRect::new(tx, ty, tip_w as u32, tip_h as u32)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn collect_region_frame_bounds(
     sel: PhysicalRect,
@@ -142,6 +156,10 @@ pub(super) fn collect_region_frame_bounds(
     with_actions: bool,
     corner_radius: u32,
     popover_open: bool,
+    show_refresh_tooltip: bool,
+    corner_handle: Option<PhysicalPoint>,
+    hovering_corner_handle: bool,
+    dragging_corner_handle: bool,
     label: &str,
     mon_local: PhysicalRect,
     out: &mut Vec<PhysicalRect>,
@@ -246,7 +264,58 @@ pub(super) fn collect_region_frame_bounds(
             }
             if let Some(rr) = layout.refresh_rect {
                 push_clamped(out, shadow_bounds(rr, sh), mon_local);
+                if show_refresh_tooltip {
+                    let tip_rect = refresh_tooltip_rect(rr, mb, scale);
+                    push_clamped(out, shadow_bounds(tip_rect, sh), mon_local);
+                }
             }
+        }
+    }
+
+    if let Some(cp) = corner_handle {
+        let h_lx = cp.x - mb.x;
+        let h_ly = cp.y - mb.y;
+        let kpad = (8.2 * scale + 3.0).ceil() as i32;
+        push_clamped(
+            out,
+            PhysicalRect::new(
+                h_lx - kpad,
+                h_ly - kpad,
+                (kpad * 2 + 1) as u32,
+                (kpad * 2 + 1) as u32,
+            ),
+            mon_local,
+        );
+        if hovering_corner_handle || dragging_corner_handle {
+            let right_x = sel.right() - mb.x;
+            let x0 = h_lx.min(right_x) - 3;
+            let x1 = h_lx.max(right_x) + 3;
+            let guide_h = (3.0 * scale).ceil().max(4.0) as i32;
+            push_clamped(
+                out,
+                PhysicalRect::new(
+                    x0,
+                    h_ly - guide_h,
+                    (x1 - x0).max(1) as u32,
+                    (guide_h * 2 + 1) as u32,
+                ),
+                mon_local,
+            );
+        }
+        if dragging_corner_handle {
+            let badge = format!("圆角 {}", corner_radius.min(100));
+            let bw = (measure_text_width(&badge, TextStyle::UiCaption, scale).ceil() as i32
+                + (16.0 * scale).round() as i32)
+                .max((72.0 * scale).round() as i32);
+            let bh = (24.0 * scale).round() as i32;
+            let bx = (h_lx - bw / 2).clamp(8, (mb.width as i32 - bw - 8).max(8));
+            let by = (h_ly - bh - (12.0 * scale).round() as i32).max(8);
+            let br = PhysicalRect::new(bx, by, bw as u32, bh as u32);
+            push_clamped(
+                out,
+                shadow_bounds(br, (2.0 * scale).round() as i32),
+                mon_local,
+            );
         }
     }
 }
@@ -394,6 +463,10 @@ pub(super) fn draw_region_frame(
     popover_open: bool,
     refresh_held: bool,
     refresh_spin_deg: u16,
+    show_refresh_tooltip: bool,
+    corner_handle: Option<PhysicalPoint>,
+    hovering_corner_handle: bool,
+    dragging_corner_handle: bool,
     label: &str,
     texts: &mut Vec<TextRun>,
 ) {
@@ -602,18 +675,20 @@ pub(super) fn draw_region_frame(
             if let Some(rr) = layout.refresh_rect {
                 let hi = hovered_top_btn == Some(TopBadgeButton::Refresh) || refresh_held;
                 surface.draw_soft_shadow(rr, radius, sh);
-                surface.fill_rounded_rect(
-                    rr,
-                    radius,
-                    if refresh_held { ACCENT_SOFT } else { GLASS_BG },
-                );
+                surface.fill_rounded_rect(rr, radius, if refresh_held { ACCENT } else { GLASS_BG });
                 surface.stroke_rounded_rect(
                     rr,
                     radius,
                     if hi { 1.5 } else { 1.0 },
                     if hi { ACCENT } else { GLASS_BORDER },
                 );
-                let icon_col = if hi { ACCENT } else { TEXT_PRIMARY };
+                let icon_col = if refresh_held {
+                    WHITE
+                } else if hi {
+                    ACCENT
+                } else {
+                    TEXT_PRIMARY
+                };
                 let angle = if refresh_held {
                     f32::from(refresh_spin_deg)
                 } else {
@@ -627,7 +702,48 @@ pub(super) fn draw_region_frame(
                     angle,
                     icon_col,
                 );
+                if show_refresh_tooltip && !refresh_held {
+                    let tip_rect = refresh_tooltip_rect(rr, mb, scale);
+                    draw_tooltip_card(surface, tip_rect, "实时刷新", &[], scale, true, texts);
+                }
             }
+        }
+    }
+
+    if let Some(cp) = corner_handle {
+        let hx = (cp.x - mb.x) as f32;
+        let hy = (cp.y - mb.y) as f32;
+        if hovering_corner_handle || dragging_corner_handle {
+            let right_x = (sel.right() - mb.x) as f32;
+            surface.draw_line_aa(hx, hy, right_x, hy, (1.2 * scale).max(1.0), ACCENT_SOFT);
+            surface.fill_circle(hx, hy, 8.2 * scale, ACCENT_SOFT);
+        }
+        let knob_r = 4.8 * scale;
+        surface.fill_circle(hx, hy, knob_r, WHITE);
+        surface.stroke_circle(hx, hy, knob_r, (1.6 * scale).max(1.4), ACCENT);
+        surface.fill_circle(hx, hy, 1.7 * scale, ACCENT);
+        if dragging_corner_handle {
+            let badge = format!("圆角 {}", corner_radius.min(100));
+            let bw = (measure_text_width(&badge, TextStyle::UiCaption, scale).ceil() as i32
+                + (16.0 * scale).round() as i32)
+                .max((72.0 * scale).round() as i32);
+            let bh = (24.0 * scale).round() as i32;
+            let bx = (hx.round() as i32 - bw / 2).clamp(8, (mb.width as i32 - bw - 8).max(8));
+            let by = (hy.round() as i32 - bh - (12.0 * scale).round() as i32).max(8);
+            let br = PhysicalRect::new(bx, by, bw as u32, bh as u32);
+            surface.draw_soft_shadow(br, 6.0 * scale, (2.0 * scale).round() as i32);
+            surface.fill_rounded_rect(br, 6.0 * scale, GLASS_BG);
+            surface.stroke_rounded_rect(br, 6.0 * scale, 1.0, GLASS_BORDER);
+            texts.push(TextRun {
+                x: br.x,
+                y: br.y,
+                width: bw,
+                height: bh,
+                text: badge,
+                style: TextStyle::UiCaption,
+                align: TextAlign::Center,
+                color: TEXT_PRIMARY,
+            });
         }
     }
 }

@@ -393,6 +393,32 @@ impl OverlayShared {
         self.session().is_some_and(|s| s.ocr_overlay.is_loading())
     }
 
+    /// 是否正在悬停顶部「实时刷新」按钮（尚未按下且提示尚未显示），用于驱动延迟提示定时器。
+    pub fn wants_refresh_tooltip_delay(&self) -> bool {
+        self.session().is_some_and(|s| {
+            !s.refresh_held
+                && !s.refresh_tooltip_visible
+                && s.hovered_top_badge == Some(TopBadgeButton::Refresh)
+        })
+    }
+
+    /// 延迟定时器触发时展示「实时刷新」悬浮提示（仅在光标仍停留在刷新按钮上且未按下时生效）。
+    pub fn show_refresh_tooltip_if_hovered(&mut self) -> bool {
+        let Some(core) = &mut self.core else {
+            return false;
+        };
+        let s = &mut core.session;
+        if s.refresh_held
+            || s.refresh_tooltip_visible
+            || s.hovered_top_badge != Some(TopBadgeButton::Refresh)
+        {
+            return false;
+        }
+        s.refresh_tooltip_visible = true;
+        self.mark_dirty();
+        true
+    }
+
     pub fn take_effects(&mut self) -> OverlayEffects {
         OverlayEffects {
             finish: self.outcome.is_some(),
@@ -700,8 +726,10 @@ impl OverlayShared {
         } else if s.hit_toolbar(gp).is_some()
             || s.hit_style_bar(gp).is_some()
             || s.hit_top_badge(gp).is_some()
+            || s.hit_selection_corner_handle(gp)
             || s.hit_corner_radius_popover(gp)
             || s.dragging_corner_slider
+            || s.drag == DragMode::AdjustingSelectionCornerRadius
         {
             OverlayCursor::Hand
         } else if s.point_in_toolbar_menu(gp) {
@@ -1110,6 +1138,7 @@ impl OverlayShared {
                     core.session.toolbar_menu = ToolbarMenu::None;
                     core.session.style_popover = StylePopover::None;
                     core.session.refresh_held = true;
+                    core.session.refresh_tooltip_visible = false;
                     core.session.refresh_spin_deg = 0;
                     self.start_refresh_request = true;
                 }

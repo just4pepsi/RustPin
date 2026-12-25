@@ -177,6 +177,7 @@ pub enum DragMode {
         grab: PhysicalPoint,
     },
     AdjustingCornerRadius,
+    AdjustingSelectionCornerRadius,
     Sliding(SliderTarget),
     MovingColorPicker {
         origin: PhysicalPoint,
@@ -448,8 +449,10 @@ pub struct CaptureSession {
     pub capture_corner_radius: u32,
     pub corner_radius_popover_open: bool,
     pub dragging_corner_slider: bool,
+    pub hovered_selection_corner: bool,
     pub refresh_held: bool,
     pub refresh_spin_deg: u16,
+    pub refresh_tooltip_visible: bool,
     pub qr_results: Vec<rustpin_ocr::QrDetection>,
     pub qr_index: usize,
     pub qr_copied: bool,
@@ -507,8 +510,10 @@ impl CaptureSession {
             capture_corner_radius: 0,
             corner_radius_popover_open: false,
             dragging_corner_slider: false,
+            hovered_selection_corner: false,
             refresh_held: false,
             refresh_spin_deg: 0,
+            refresh_tooltip_visible: false,
             qr_results: Vec::new(),
             qr_index: 0,
             qr_copied: false,
@@ -1276,6 +1281,45 @@ impl CaptureSession {
         self.canvas.adjust_thickness(delta)
     }
 
+    /// 返回当前截图选区右上角内侧的可拖动圆角控点坐标（与矩形标注圆角控点视觉一致）。
+    pub fn selection_corner_handle(&self) -> Option<PhysicalPoint> {
+        if self.quick_copy_mode
+            || self.pin_image_bounds.is_some()
+            || self.canvas.active_tool.is_some()
+            || self.size_editor.is_some()
+            || self.color_picker.is_some()
+            || self.ocr_overlay.is_active()
+        {
+            return None;
+        }
+        let sel = self.selection?;
+        if sel.width < 32 || sel.height < 32 {
+            return None;
+        }
+        let scale = self
+            .monitor_for(PhysicalPoint::new(sel.x, sel.y))
+            .map(|m| m.scale_factor().clamp(1.0, 3.0))
+            .unwrap_or(1.0);
+        let max_r = (sel.width.min(sel.height) as f32 * 0.5).max(1.0);
+        let eff_r = (self.capture_corner_radius as f32 * 2.0).min(max_r);
+        let min_inset = (13.0 * scale).min(sel.width as f32 * 0.35);
+        let hx = (sel.right() as f32 - eff_r.max(min_inset))
+            .max(sel.x as f32 + sel.width as f32 * 0.5)
+            .round() as i32;
+        let hy = (sel.y as f32 + (13.0 * scale).min(sel.height as f32 * 0.35)).round() as i32;
+        Some(PhysicalPoint::new(hx, hy))
+    }
+
+    /// 命中检测截图选区右上角的圆角拖拽控点。
+    pub fn hit_selection_corner_handle(&self, pt: PhysicalPoint) -> bool {
+        let Some(cp) = self.selection_corner_handle() else {
+            return false;
+        };
+        let dx = pt.x - cp.x;
+        let dy = pt.y - cp.y;
+        dx * dx + dy * dy <= 10 * 10
+    }
+
     /// 返回当前活动矩形右上角内侧的画布圆角拖拽控点坐标（矩形过小时不显示）。
     pub fn active_shape_corner_handle(&self) -> Option<PhysicalPoint> {
         let (kind, rect, corner_radius) = self.canvas.active_shape()?;
@@ -1396,6 +1440,10 @@ impl CaptureSession {
         self.cursor = pt;
         self.toolbar_menu = ToolbarMenu::None;
         if self.pin_image_bounds.is_some() && self.hit_test(pt) == HitTarget::Outside {
+            return;
+        }
+        if self.hit_selection_corner_handle(pt) {
+            self.drag = DragMode::AdjustingSelectionCornerRadius;
             return;
         }
         if self.canvas.active_tool == Some(ToolKind::Shape) {
@@ -1609,11 +1657,17 @@ impl CaptureSession {
                     self.hovered_action = None;
                     self.hovered_style = None;
                     self.hovered_top_badge = None;
+                    self.hovered_selection_corner = false;
+                    self.refresh_tooltip_visible = false;
                     self.hovered_size_badge = false;
                 } else {
                     self.hovered_snap = None;
                     self.hovered_action = self.hit_toolbar(pt);
                     self.hovered_top_badge = self.hit_top_badge(pt).map(|(b, _)| b);
+                    self.hovered_selection_corner = self.hit_selection_corner_handle(pt);
+                    if self.hovered_top_badge != Some(TopBadgeButton::Refresh) {
+                        self.refresh_tooltip_visible = false;
+                    }
                     self.hovered_size_badge = self.hovered_top_badge == Some(TopBadgeButton::Size);
                     self.update_style_hover(pt);
                     if self.canvas.is_drawing_polyline() {
@@ -1824,9 +1878,28 @@ impl CaptureSession {
             }
             DragMode::AdjustingCornerRadius => {
                 if let Some((ShapeKind::Rect, rect, _)) = self.canvas.active_shape() {
-                    let max_r = (rect.width.min(rect.height) / 2).min(200) as i32;
-                    let new_r = (rect.right() - pt.x).clamp(0, max_r) as u32;
-                    self.canvas.set_corner_radius(new_r);
+                    let max_box_r = (rect.width.min(rect.height) as f32 * 0.5).max(1.0);
+                    let max_drag_px = max_box_r.min(200.0);
+                    let px = (rect.right() - pt.x) as f32;
+                    let level = if px >= max_drag_px - 0.5 {
+                        100
+                    } else {
+                        ((px.max(0.0) * 0.5).round() as u32).min(100)
+                    };
+                    self.canvas.set_corner_radius(level);
+                }
+            }
+            DragMode::AdjustingSelectionCornerRadius => {
+                if let Some(sel) = self.selection {
+                    let max_box_r = (sel.width.min(sel.height) as f32 * 0.5).max(1.0);
+                    let max_drag_px = max_box_r.min(200.0);
+                    let px = (sel.right() - pt.x) as f32;
+                    let level = if px >= max_drag_px - 0.5 {
+                        100
+                    } else {
+                        ((px.max(0.0) * 0.5).round() as u32).min(100)
+                    };
+                    self.capture_corner_radius = level;
                 }
             }
             DragMode::Sliding(target) => {
@@ -1881,6 +1954,7 @@ impl CaptureSession {
                 | DragMode::MovingPolyline { .. }
                 | DragMode::MovingWatermark { .. }
                 | DragMode::AdjustingCornerRadius
+                | DragMode::AdjustingSelectionCornerRadius
                 | DragMode::MovingColorPicker { .. }
                 | DragMode::ColorPickerSv
                 | DragMode::ColorPickerHue

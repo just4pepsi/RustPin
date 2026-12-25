@@ -116,6 +116,10 @@ enum LayerKey {
         popover_open: bool,
         refresh_held: bool,
         refresh_spin_deg: u16,
+        show_refresh_tooltip: bool,
+        corner_handle: Option<PhysicalPoint>,
+        hovering_corner_handle: bool,
+        dragging_corner_handle: bool,
     },
     ShapeHandles {
         kind: ShapeKind,
@@ -281,6 +285,16 @@ pub fn render_monitor(
     if let Some((rect, with_handles)) = session.region_frame() {
         let show_pill = session.size_editor.is_none();
         let with_actions = with_handles && !session.quick_copy_mode;
+        let show_refresh_tooltip = with_actions
+            && show_pill
+            && !session.refresh_held
+            && session.hovered_top_badge == Some(TopBadgeButton::Refresh)
+            && session.refresh_tooltip_visible;
+        let corner_handle = with_handles
+            .then(|| session.selection_corner_handle())
+            .flatten();
+        let dragging_corner = session.drag == DragMode::AdjustingSelectionCornerRadius;
+        let hovering_corner = dragging_corner || session.hovered_selection_corner;
         draw_region_frame(
             &mut surface,
             rect,
@@ -296,6 +310,10 @@ pub fn render_monitor(
             with_actions && session.corner_radius_popover_open,
             with_actions && session.refresh_held,
             session.refresh_spin_deg,
+            show_refresh_tooltip,
+            corner_handle,
+            hovering_corner,
+            dragging_corner,
             &session.region_label(rect),
             &mut texts,
         );
@@ -398,6 +416,18 @@ pub fn render_monitor_incremental(
             .hovered_top_badge
             .filter(|_| show_pill && with_handles);
         let refresh_held = with_actions && session.refresh_held;
+        let show_refresh_tooltip = with_actions
+            && show_pill
+            && !refresh_held
+            && hovered_top_btn == Some(TopBadgeButton::Refresh)
+            && session.refresh_tooltip_visible;
+        let corner_handle = with_handles
+            .then(|| session.selection_corner_handle())
+            .flatten();
+        let dragging_corner =
+            corner_handle.is_some() && session.drag == DragMode::AdjustingSelectionCornerRadius;
+        let hovering_corner =
+            corner_handle.is_some() && (dragging_corner || session.hovered_selection_corner);
         curr_keys[LAYER_REGION] = LayerKey::Region {
             rect,
             with_handles,
@@ -416,6 +446,10 @@ pub fn render_monitor_incremental(
             } else {
                 0
             },
+            show_refresh_tooltip,
+            corner_handle,
+            hovering_corner_handle: hovering_corner,
+            dragging_corner_handle: dragging_corner,
         };
         collect_region_frame_bounds(
             rect,
@@ -430,6 +464,10 @@ pub fn render_monitor_incremental(
                 0
             },
             popover_open,
+            show_refresh_tooltip,
+            corner_handle,
+            hovering_corner,
+            dragging_corner,
             &session.region_label(rect),
             mon_local,
             &mut curr_rects[LAYER_REGION],
@@ -891,6 +929,18 @@ pub fn render_monitor_incremental(
         if let Some((rect, with_handles)) = region_target {
             let show_pill = session.size_editor.is_none();
             let with_actions = with_handles && !session.quick_copy_mode;
+            let show_refresh_tooltip = with_actions
+                && show_pill
+                && !session.refresh_held
+                && session.hovered_top_badge == Some(TopBadgeButton::Refresh)
+                && session.refresh_tooltip_visible;
+            let corner_handle = with_handles
+                .then(|| session.selection_corner_handle())
+                .flatten();
+            let dragging_corner =
+                corner_handle.is_some() && session.drag == DragMode::AdjustingSelectionCornerRadius;
+            let hovering_corner =
+                corner_handle.is_some() && (dragging_corner || session.hovered_selection_corner);
             draw_region_frame(
                 &mut surface,
                 rect,
@@ -906,6 +956,10 @@ pub fn render_monitor_incremental(
                 with_actions && session.corner_radius_popover_open,
                 with_actions && session.refresh_held,
                 session.refresh_spin_deg,
+                show_refresh_tooltip,
+                corner_handle,
+                hovering_corner,
+                dragging_corner,
                 &session.region_label(rect),
                 &mut texts,
             );

@@ -31,7 +31,7 @@ pub(super) fn collect_active_shape_bounds(
     session: &CaptureSession,
     kind: ShapeKind,
     rect: PhysicalRect,
-    corner_radius: f32,
+    _corner_radius: f32,
     mb: PhysicalRect,
     scale: f32,
     mon_local: PhysicalRect,
@@ -85,13 +85,8 @@ pub(super) fn collect_active_shape_bounds(
                 );
             }
             if dragging {
-                let max_r = (rect.width.min(rect.height) / 2).min(200);
-                let cur_r = corner_radius.round() as u32;
-                let badge = if cur_r >= max_r && max_r > 0 {
-                    format!("圆角 {cur_r}px · 最大")
-                } else {
-                    format!("圆角 {cur_r}px")
-                };
+                let level = session.canvas.shape_corner_radius.min(100);
+                let badge = format!("圆角 {level}");
                 let bw = (measure_text_width(&badge, TextStyle::UiCaption, scale).ceil() as i32
                     + (16.0 * scale).round() as i32)
                     .max((72.0 * scale).round() as i32);
@@ -1977,17 +1972,11 @@ fn draw_style_popup(
             });
 
             if !presets.is_empty() {
-                let full_r = session
-                    .canvas
-                    .active_shape()
-                    .filter(|(k, _, _)| *k == ShapeKind::Rect)
-                    .map(|(_, r, _)| (r.width.min(r.height) / 2).clamp(1, 200))
-                    .unwrap_or(100);
                 for (label, preset_val, gr) in presets {
                     let lr = PhysicalRect::new(gr.x - mb.x, gr.y - mb.y, gr.width, gr.height);
                     let is_active = match preset_val {
                         Some(v) => session.canvas.shape_corner_radius == v,
-                        None => session.canvas.shape_corner_radius >= full_r && full_r > 24,
+                        None => session.canvas.shape_corner_radius >= 100,
                     };
                     let is_hov = gr.contains(session.cursor);
                     let bg = if is_active {
@@ -2118,7 +2107,7 @@ pub(super) fn draw_active_shape_handles(
     scale: f32,
     texts: &mut Vec<TextRun>,
 ) {
-    let Some((kind, rect, corner_radius)) = session.canvas.active_shape() else {
+    let Some((kind, rect, _corner_radius)) = session.canvas.active_shape() else {
         if let Some(mrect) = session.canvas.active_mosaic_rect() {
             if mrect.intersect(&mb).is_some() {
                 draw_dashed_rect_outline(surface, mrect, mb, scale, ACCENT);
@@ -2271,13 +2260,8 @@ pub(super) fn draw_active_shape_handles(
             surface.fill_circle(lx, ly, 1.7 * scale, ACCENT);
 
             if dragging {
-                let max_r = (rect.width.min(rect.height) / 2).min(200);
-                let cur_r = corner_radius.round() as u32;
-                let badge = if cur_r >= max_r && max_r > 0 {
-                    format!("圆角 {cur_r}px · 最大")
-                } else {
-                    format!("圆角 {cur_r}px")
-                };
+                let level = session.canvas.shape_corner_radius.min(100);
+                let badge = format!("圆角 {level}");
                 let bw = (measure_text_width(&badge, TextStyle::UiCaption, scale).ceil() as i32
                     + (16.0 * scale).round() as i32)
                     .max((72.0 * scale).round() as i32);

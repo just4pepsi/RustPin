@@ -1208,7 +1208,7 @@ impl AppConfig {
                 }
                 "anno_shape_corner_radius" => {
                     if let Ok(n) = val.parse::<u32>() {
-                        cfg.annotation.shape_corner_radius = n.min(200);
+                        cfg.annotation.shape_corner_radius = n.min(100);
                     }
                 }
                 "anno_line_style" => {

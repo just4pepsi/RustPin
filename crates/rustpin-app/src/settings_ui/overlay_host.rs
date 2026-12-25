@@ -224,6 +224,7 @@ mod imp {
         esc_hotkey_hwnd: Option<HWND>,
         ocr_anim_timer: slint::Timer,
         refresh_timer: slint::Timer,
+        refresh_tip_timer: slint::Timer,
         refresh_worker: Option<RefreshWorkerState>,
         refresh_active: bool,
         pending_high_surrogate: Option<u16>,
@@ -233,6 +234,7 @@ mod imp {
         fn drop(&mut self) {
             self.ocr_anim_timer.stop();
             self.refresh_timer.stop();
+            self.refresh_tip_timer.stop();
             if let Some(worker) = self.refresh_worker.take() {
                 worker
                     .stop
@@ -346,6 +348,7 @@ mod imp {
     fn recycle_overlay_slot(mut slot: OverlaySlot) {
         slot.ocr_anim_timer.stop();
         slot.refresh_timer.stop();
+        slot.refresh_tip_timer.stop();
         if let Some(worker) = slot.refresh_worker.take() {
             worker
                 .stop
@@ -388,16 +391,19 @@ mod imp {
 
     /// 为当前会话的所有显示器标记异步脏区重绘（由 Windows 自动合并至显示器刷新率）。
     fn invalidate_overlay_windows(id: u64) {
-        let anim_active = SLINT_CTX.with(|ctx_slot| {
+        let flags = SLINT_CTX.with(|ctx_slot| {
             let mut borrow = ctx_slot.borrow_mut();
             let ctx = borrow.as_mut()?;
             let slot = ctx.overlay_slot.as_mut()?;
-            let anim = {
+            let (anim, want_tip) = {
                 let guard = slot.shared.lock().ok()?;
                 if guard.id != id || guard.is_finished() {
                     return None;
                 }
-                guard.is_ocr_anim_active()
+                (
+                    guard.is_ocr_anim_active(),
+                    guard.wants_refresh_tooltip_delay(),
+                )
             };
             for entry in &mut slot.entries {
                 if !entry.win.self_invalidated {
@@ -411,11 +417,50 @@ mod imp {
                     entry.win.self_invalidated = true;
                 }
             }
-            Some(anim)
+            Some((anim, want_tip))
         });
-        if let Some(active) = anim_active {
+        if let Some((active, want_tip)) = flags {
             update_ocr_anim_timer(id, active);
+            update_refresh_tip_timer(id, want_tip);
         }
+    }
+
+    fn update_refresh_tip_timer(id: u64, want_delay: bool) {
+        SLINT_CTX.with(|ctx_slot| {
+            let borrow = ctx_slot.borrow();
+            let Some(slot) = borrow.as_ref().and_then(|ctx| ctx.overlay_slot.as_ref()) else {
+                return;
+            };
+            if !slot.shared.lock().is_ok_and(|g| g.id == id) {
+                return;
+            }
+            if want_delay {
+                if !slot.refresh_tip_timer.running() {
+                    slot.refresh_tip_timer.start(
+                        slint::TimerMode::SingleShot,
+                        Duration::from_millis(450),
+                        move || {
+                            let shown = SLINT_CTX.with(|c| {
+                                c.borrow()
+                                    .as_ref()
+                                    .and_then(|ctx| ctx.overlay_slot.as_ref())
+                                    .and_then(|s| {
+                                        s.shared.lock().ok().map(|mut g| {
+                                            g.id == id && g.show_refresh_tooltip_if_hovered()
+                                        })
+                                    })
+                                    .unwrap_or(false)
+                            });
+                            if shown {
+                                invalidate_overlay_windows(id);
+                            }
+                        },
+                    );
+                }
+            } else if slot.refresh_tip_timer.running() {
+                slot.refresh_tip_timer.stop();
+            }
+        });
     }
 
     fn update_ocr_anim_timer(id: u64, active: bool) {
@@ -975,6 +1020,7 @@ mod imp {
                     esc_hotkey_hwnd,
                     ocr_anim_timer: slint::Timer::default(),
                     refresh_timer: slint::Timer::default(),
+                    refresh_tip_timer: slint::Timer::default(),
                     refresh_worker: None,
                     refresh_active: false,
                     pending_high_surrogate: None,
@@ -1364,6 +1410,7 @@ mod imp {
         entries: Vec<PooledOverlayWindow>,
         ocr_anim_timer: slint::Timer,
         refresh_timer: slint::Timer,
+        refresh_tip_timer: slint::Timer,
         sync_timer: slint::Timer,
         last_sync_at: Instant,
         sync_pending: bool,
@@ -1372,6 +1419,7 @@ mod imp {
     fn recycle_overlay_slot(slot: OverlaySlot) {
         slot.ocr_anim_timer.stop();
         slot.refresh_timer.stop();
+        slot.refresh_tip_timer.stop();
         slot.sync_timer.stop();
         let mut recycled = Vec::with_capacity(slot.entries.len());
         for entry in slot.entries {
@@ -1541,6 +1589,11 @@ mod imp {
         }
 
         update_ocr_anim_timer(id, anim_active);
+        let want_tip = shared
+            .lock()
+            .ok()
+            .is_some_and(|g| g.wants_refresh_tooltip_delay());
+        update_refresh_tip_timer(id, want_tip);
         SLINT_CTX.with(|ctx_slot| {
             if let Some(slot) = ctx_slot
                 .borrow_mut()
@@ -1625,6 +1678,44 @@ mod imp {
                 }
             } else if slot.ocr_anim_timer.running() {
                 slot.ocr_anim_timer.stop();
+            }
+        });
+    }
+
+    fn update_refresh_tip_timer(id: u64, want_delay: bool) {
+        SLINT_CTX.with(|ctx_slot| {
+            let borrow = ctx_slot.borrow();
+            let Some(slot) = borrow.as_ref().and_then(|ctx| ctx.overlay_slot.as_ref()) else {
+                return;
+            };
+            if !slot.shared.lock().is_ok_and(|g| g.id == id) {
+                return;
+            }
+            if want_delay {
+                if !slot.refresh_tip_timer.running() {
+                    slot.refresh_tip_timer.start(
+                        slint::TimerMode::SingleShot,
+                        Duration::from_millis(450),
+                        move || {
+                            let shown = SLINT_CTX.with(|c| {
+                                c.borrow()
+                                    .as_ref()
+                                    .and_then(|ctx| ctx.overlay_slot.as_ref())
+                                    .and_then(|s| {
+                                        s.shared.lock().ok().map(|mut g| {
+                                            g.id == id && g.show_refresh_tooltip_if_hovered()
+                                        })
+                                    })
+                                    .unwrap_or(false)
+                            });
+                            if shown {
+                                sync_overlay_windows(id);
+                            }
+                        },
+                    );
+                }
+            } else if slot.refresh_tip_timer.running() {
+                slot.refresh_tip_timer.stop();
             }
         });
     }
@@ -2024,6 +2115,7 @@ mod imp {
                     entries: active_entries,
                     ocr_anim_timer: slint::Timer::default(),
                     refresh_timer: slint::Timer::default(),
+                    refresh_tip_timer: slint::Timer::default(),
                     sync_timer: slint::Timer::default(),
                     last_sync_at: Instant::now(),
                     sync_pending: false,
