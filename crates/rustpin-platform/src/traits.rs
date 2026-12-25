@@ -88,6 +88,10 @@ pub trait ClipboardService {
     fn start_clipboard_listener(&self, owner: WindowHandle) -> Result<(), PlatformError>;
     /// 注销系统剪贴板变更监听。
     fn stop_clipboard_listener(&self, owner: WindowHandle);
+    /// 抓取当前前台窗口中用户划选的文本（未实现的平台默认返回 `None`）。
+    fn capture_selected_text(&self) -> Option<String> {
+        None
+    }
 }
 
 /// 原生文件/目录对话框服务 Trait。

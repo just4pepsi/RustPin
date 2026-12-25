@@ -50,6 +50,7 @@ pub(crate) enum ControllerMsg {
     OpenClipboardHistorySettings,
     OpenTranslateSettings,
     OpenQuickTranslateText(String),
+    QuickTranslateSelectionCaptured(Option<String>),
     OpenUpdateSettings,
     CopyTextDone(Result<String, String>),
 }

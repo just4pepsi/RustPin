@@ -119,6 +119,8 @@ struct AppController {
     editing_pin: Option<u64>,
     config: AppConfig,
     history: HistoryStore,
+    quick_translate_capturing: bool,
+    clipboard_suppress_until: Option<Instant>,
     update_in_flight: bool,
     update_notified_version: String,
 }
@@ -858,6 +860,15 @@ fn on_delayed_capture_timer() {
 }
 
 fn on_clipboard_debounce_timer() {
+    let suppressed = with_controller(|c| {
+        c.quick_translate_capturing
+            || c.clipboard_suppress_until
+                .is_some_and(|until| Instant::now() < until)
+    })
+    .unwrap_or(false);
+    if suppressed {
+        return;
+    }
     let content = match read_clipboard_content() {
         Ok(Some(c)) => c,
         Ok(None) => return,
@@ -1167,6 +1178,8 @@ fn run_app() -> Result<(), PlatformError> {
         editing_pin: None,
         config,
         history: HistoryStore::open_default(),
+        quick_translate_capturing: false,
+        clipboard_suppress_until: None,
         update_in_flight: false,
         update_notified_version: String::new(),
     };
@@ -1351,6 +1364,24 @@ fn dispatch_controller_msg(msg: ControllerMsg) {
             with_controller_mut(|c| c.archive_capture(&frame, category, kind, false));
         }
         ControllerMsg::ClipboardUpdated => {
+            let suppressed = with_controller_mut(|c| {
+                if c.quick_translate_capturing {
+                    // 划词兜底模拟 Ctrl+C 期间屏蔽剪贴板历史采集，避免临时文本与还原操作污染历史记录。
+                    c.clipboard_suppress_until = Some(Instant::now() + Duration::from_millis(450));
+                    return true;
+                }
+                if let Some(until) = c.clipboard_suppress_until {
+                    if Instant::now() < until {
+                        return true;
+                    }
+                    c.clipboard_suppress_until = None;
+                }
+                false
+            })
+            .unwrap_or(false);
+            if suppressed {
+                return;
+            }
             with_controller(|c| {
                 c.clipboard_debounce_timer.start(
                     slint::TimerMode::SingleShot,
@@ -1450,6 +1481,19 @@ fn dispatch_controller_msg(msg: ControllerMsg) {
                 settings_ui::open_quick_translate(trans_cfg, Some(text));
             }
         }
+        ControllerMsg::QuickTranslateSelectionCaptured(selected) => {
+            let trans_cfg = with_controller_mut(|c| {
+                c.quick_translate_capturing = false;
+                if c.clipboard_suppress_until.is_some() {
+                    // 延长短暂宽限期，确保静默还原剪贴板触发的异步 WM_CLIPBOARDUPDATE 也被屏蔽。
+                    c.clipboard_suppress_until = Some(Instant::now() + Duration::from_millis(350));
+                }
+                c.config.to_translation_config()
+            });
+            if let Some(trans_cfg) = trans_cfg {
+                settings_ui::open_quick_translate(trans_cfg, selected);
+            }
+        }
         ControllerMsg::OpenUpdateSettings => {
             dispatch_app_event(AppEvent::OpenUpdateSettings);
         }
@@ -1529,9 +1573,22 @@ fn dispatch_app_event(event: AppEvent) {
             settings_ui::toggle_clipboard_popup();
         }
         AppEvent::OpenQuickTranslate => {
-            if let Some(trans_cfg) = with_controller(|c| c.config.to_translation_config()) {
-                settings_ui::open_quick_translate(trans_cfg, None);
+            let started = with_controller_mut(|c| {
+                if c.quick_translate_capturing {
+                    return false;
+                }
+                c.quick_translate_capturing = true;
+                true
+            })
+            .unwrap_or(false);
+            if !started {
+                return;
             }
+            // 在后台线程抓取当前前台窗口划选文本（UIA 优先 + 静默 Ctrl+C 兜底），避免阻塞主事件循环。
+            std::thread::spawn(|| {
+                let selected = rustpin_platform::capture_selected_text();
+                controller_bus::send(ControllerMsg::QuickTranslateSelectionCaptured(selected));
+            });
         }
         AppEvent::OpenSaveDir => {
             let dir = with_controller(|c| record_ui::record_output_dir(&c.config))

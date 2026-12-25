@@ -8,6 +8,7 @@ mod instance;
 mod memory;
 mod monitor;
 mod save;
+mod selection;
 mod system;
 mod tray;
 mod window;
@@ -63,6 +64,10 @@ impl ClipboardService for WindowsPlatform {
 
     fn stop_clipboard_listener(&self, owner: WindowHandle) {
         clipboard::stop_clipboard_listener(to_hwnd(owner));
+    }
+
+    fn capture_selected_text(&self) -> Option<String> {
+        selection::capture_selected_text()
     }
 }
 

@@ -204,6 +204,12 @@ pub fn read_clipboard_content() -> Result<Option<ClipboardContent>, PlatformErro
     native().read_content()
 }
 
+/// 尝试抓取当前前台窗口中鼠标划选的文本（优先无侵入 UIA，必要时静默模拟 Ctrl+C 并还原剪贴板）。
+#[inline]
+pub fn capture_selected_text() -> Option<String> {
+    native().capture_selected_text()
+}
+
 #[inline]
 pub fn enable_per_monitor_v2() {
     native().enable_hidpi();
