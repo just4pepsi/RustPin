@@ -69,6 +69,7 @@ export component HistoryPage inherits Rectangle {
     in-out property <string> search-text: "";
     in-out property <int> selected-index: -1;
     in-out property <int> total-count: 0;
+    in-out property <int> clear-count: 0;
     in-out property <string> count-text: "共 0 条";
     in-out property <bool> filter-popover-open: false;
     in-out property <bool> clear-confirm-open: false;
@@ -337,7 +338,7 @@ export component HistoryPage inherits Rectangle {
                     has-icon: true;
                     icon-src: @image-url("@/assets/icons/eraser.svg");
                     danger: true;
-                    enabled-btn: root.total-count > 0;
+                    enabled-btn: root.clear-count > 0;
                     min-w: 72px;
                     btn-h: 32px;
                     clicked => {
@@ -842,8 +843,8 @@ export component HistoryPage inherits Rectangle {
         Rectangle {
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
-            width: min(380px, parent.width - 48px);
-            height: 168px;
+            width: min(400px, parent.width - 48px);
+            height: 184px;
             border-radius: 14px;
             background: Palette.bg-card;
             border-width: 1px;
@@ -859,14 +860,22 @@ export component HistoryPage inherits Rectangle {
                 spacing: 12px;
 
                 Text {
-                    text: "确认清空全部历史记录？";
+                    text: root.category-index == 0
+                        ? "确认清空全部历史记录？"
+                        : "确认清空全部「" + root.category-labels[root.category-index] + "」记录？";
                     font-size: 16px;
                     font-weight: 700;
                     color: Palette.text-primary;
                 }
 
                 Text {
-                    text: "将永久删除全部 " + root.total-count + " 条历史记录及仓库内缓存文件（外部已保存的录屏视频不会受影响），此操作不可撤销。";
+                    text: root.category-index == 0
+                        ? "将永久删除全部 " + root.clear-count + " 条历史记录（含剪切板）及仓库内缓存文件（外部已保存的录屏视频和系统当前剪贴板不会受影响），此操作不可撤销。"
+                        : root.category-index == 2
+                        ? "将永久删除全部 " + root.clear-count + " 条录屏历史记录及缩略图（外部已保存的录屏视频不会受影响），此操作不可撤销。"
+                        : root.category-index == 4
+                        ? "将永久删除全部 " + root.clear-count + " 条剪切板历史记录及仓库内副本（系统当前剪贴板内容不会受影响），此操作不可撤销。"
+                        : "将永久删除全部 " + root.clear-count + " 条「" + root.category-labels[root.category-index] + "」记录及仓库内缓存文件，此操作不可撤销。";
                     font-size: 12px;
                     color: Palette.text-secondary;
                     wrap: word-wrap;

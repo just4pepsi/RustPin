@@ -532,6 +532,39 @@ impl HistoryStore {
         self.save_index();
     }
 
+    /// 按当前所在分类清空历史记录，返回实际删除条数。
+    /// - `All`：清空全部记录（包含剪切板历史）；
+    /// - 其余分类：仅清空该分类自身记录。
+    ///
+    /// 仅清理仓库内部缓存文件，绝不删除外部录屏视频或系统当前剪贴板。
+    pub fn clear_category(&mut self, category: HistoryCategory) -> usize {
+        if category == HistoryCategory::All {
+            let count = self.entries.len();
+            self.clear();
+            return count;
+        }
+        let mut kept = Vec::with_capacity(self.entries.len());
+        let mut removed = Vec::new();
+        for entry in std::mem::take(&mut self.entries) {
+            if entry.category == category {
+                removed.push(entry);
+            } else {
+                kept.push(entry);
+            }
+        }
+        for e in &removed {
+            self.remove_entry_files(e);
+        }
+        self.entries = kept;
+        if category == HistoryCategory::Clipboard {
+            self.last_clipboard_hash = None;
+        }
+        if !removed.is_empty() {
+            self.save_index();
+        }
+        removed.len()
+    }
+
     fn remove_entry_files(&self, entry: &HistoryEntry) {
         remove_if_inside_root(&self.root, &entry.path);
         if let Some(tp) = &entry.thumb_path {

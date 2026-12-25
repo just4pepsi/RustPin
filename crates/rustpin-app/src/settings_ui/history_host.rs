@@ -207,12 +207,18 @@ fn sync_history_page(win: &SettingsWindow, h: &HistoryCtxHandles, reload_from_di
     } else {
         format!("{shown} / {tab_total} 条")
     };
+    let clear_count = if category == crate::history::HistoryCategory::All {
+        total
+    } else {
+        tab_total
+    };
     win.set_history_items(slint::ModelRc::new(slint::VecModel::from(model)));
     win.set_history_category_index(category as i32);
     win.set_history_time_range_index(time_range as i32);
     win.set_history_search_text(search_raw.into());
     win.set_history_selected_index(sel_idx);
     win.set_history_total_count(total as i32);
+    win.set_history_clear_count(clear_count as i32);
     win.set_history_count_text(count_text.into());
 }
 
@@ -456,13 +462,39 @@ pub(super) fn bind_history_callbacks(win: &SettingsWindow) {
         let weak = win.as_weak();
         let handles = h;
         win.on_history_confirm_clear_all(move || {
-            handles.store.borrow_mut().clear();
-            handles.thumb_cache.borrow_mut().clear();
+            let category = *handles.category.borrow();
+            let notice = {
+                let mut store = handles.store.borrow_mut();
+                let removed = store.clear_category(category);
+                let alive: std::collections::HashSet<u64> =
+                    store.entries().iter().map(|e| e.id).collect();
+                handles
+                    .thumb_cache
+                    .borrow_mut()
+                    .retain(|id, _| alive.contains(id));
+                match category {
+                    crate::history::HistoryCategory::All => {
+                        format!("已清空全部 {removed} 条历史记录")
+                    }
+                    crate::history::HistoryCategory::Screenshot => {
+                        format!("已清空 {removed} 条截图记录")
+                    }
+                    crate::history::HistoryCategory::Recording => {
+                        format!("已清空 {removed} 条录屏记录")
+                    }
+                    crate::history::HistoryCategory::Pin => {
+                        format!("已清空 {removed} 条贴图记录")
+                    }
+                    crate::history::HistoryCategory::Clipboard => {
+                        format!("已清空 {removed} 条剪切板记录")
+                    }
+                }
+            };
             *handles.selected.borrow_mut() = None;
             if let Some(w) = weak.upgrade() {
                 w.set_history_clear_confirm_open(false);
                 sync_history_page(&w, &handles, false);
-                w.set_notice_text("已清空全部历史记录".into());
+                w.set_notice_text(notice.into());
                 w.set_notice_is_error(false);
             }
         });

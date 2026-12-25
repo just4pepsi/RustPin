@@ -132,6 +132,7 @@ export component SettingsWindow inherits Window {
     in-out property <string> history-search-text: "";
     in-out property <int> history-selected-index: -1;
     in-out property <int> history-total-count: 0;
+    in-out property <int> history-clear-count: 0;
     in-out property <string> history-count-text: "共 0 条";
     in-out property <bool> history-filter-popover-open: false;
     in-out property <bool> history-clear-confirm-open: false;
@@ -517,6 +518,7 @@ export component SettingsWindow inherits Window {
                 search-text <=> root.history-search-text;
                 selected-index <=> root.history-selected-index;
                 total-count <=> root.history-total-count;
+                clear-count <=> root.history-clear-count;
                 count-text <=> root.history-count-text;
                 filter-popover-open <=> root.history-filter-popover-open;
                 clear-confirm-open <=> root.history-clear-confirm-open;
