@@ -77,6 +77,14 @@ pub enum HitTarget {
     Handle(ResizeHandle),
 }
 
+/// 选区顶部尺寸条上的可交互按钮。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TopBadgeButton {
+    Size,
+    CornerRadius,
+    Refresh,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SliderTarget {
     MainSize,
@@ -436,6 +444,12 @@ pub struct CaptureSession {
     pub color_picker: Option<ColorPickerState>,
     pub size_editor: Option<SizeEditorState>,
     pub hovered_size_badge: bool,
+    pub hovered_top_badge: Option<TopBadgeButton>,
+    pub capture_corner_radius: u32,
+    pub corner_radius_popover_open: bool,
+    pub dragging_corner_slider: bool,
+    pub refresh_held: bool,
+    pub refresh_spin_deg: u16,
     pub qr_results: Vec<rustpin_ocr::QrDetection>,
     pub qr_index: usize,
     pub qr_copied: bool,
@@ -489,6 +503,12 @@ impl CaptureSession {
             color_picker: None,
             size_editor: None,
             hovered_size_badge: false,
+            hovered_top_badge: None,
+            capture_corner_radius: 0,
+            corner_radius_popover_open: false,
+            dragging_corner_slider: false,
+            refresh_held: false,
+            refresh_spin_deg: 0,
             qr_results: Vec::new(),
             qr_index: 0,
             qr_copied: false,
@@ -890,7 +910,8 @@ impl CaptureSession {
             self.clear_qr();
         }
         self.selection = Some(next);
-        self.hovered_size_badge = self.hit_size_badge(self.cursor).is_some();
+        self.hovered_top_badge = self.hit_top_badge(self.cursor).map(|(b, _)| b);
+        self.hovered_size_badge = self.hovered_top_badge == Some(TopBadgeButton::Size);
         changed
     }
 
@@ -899,7 +920,8 @@ impl CaptureSession {
         if let Some(editor) = self.size_editor.take() {
             self.selection = Some(editor.original_selection);
         }
-        self.hovered_size_badge = self.hit_size_badge(self.cursor).is_some();
+        self.hovered_top_badge = self.hit_top_badge(self.cursor).map(|(b, _)| b);
+        self.hovered_size_badge = self.hovered_top_badge == Some(TopBadgeButton::Size);
     }
 
     /// 处理尺寸内联编辑条打开时的左键按下事件。
@@ -1149,7 +1171,8 @@ impl CaptureSession {
                 | DragMode::ColorPickerHue
                 | DragMode::ColorPickerAlpha
         ) && self.hovered_action.is_none()
-            && !self.hovered_size_badge
+            && self.hovered_top_badge.is_none()
+            && !self.corner_radius_popover_open
             && self.toolbar_menu == ToolbarMenu::None
             && self.canvas.active_tool.is_none()
     }
@@ -1585,11 +1608,13 @@ impl CaptureSession {
                     self.hovered_snap = self.find_snap_rect(pt);
                     self.hovered_action = None;
                     self.hovered_style = None;
+                    self.hovered_top_badge = None;
                     self.hovered_size_badge = false;
                 } else {
                     self.hovered_snap = None;
                     self.hovered_action = self.hit_toolbar(pt);
-                    self.hovered_size_badge = self.hit_size_badge(pt).is_some();
+                    self.hovered_top_badge = self.hit_top_badge(pt).map(|(b, _)| b);
+                    self.hovered_size_badge = self.hovered_top_badge == Some(TopBadgeButton::Size);
                     self.update_style_hover(pt);
                     if self.canvas.is_drawing_polyline() {
                         let clamp = self.selection.unwrap_or(bounds);

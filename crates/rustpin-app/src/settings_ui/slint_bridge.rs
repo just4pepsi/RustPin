@@ -72,8 +72,10 @@ use overlay_host::{
     release_idle_overlay_buffers_on_slint_thread, wake_overlay_on_slint_thread, OverlaySlot,
     PooledOverlayWindow,
 };
+#[cfg(target_os = "windows")]
+use pin_host::native_hwnd;
 use pin_host::{
-    native_hwnd, refresh_pin_styles_on_slint_thread, replace_pin_frame_on_slint_thread,
+    refresh_pin_styles_on_slint_thread, replace_pin_frame_on_slint_thread,
     set_all_pins_hidden_on_slint_thread, spawn_pin_on_slint_thread,
 };
 use translate_host::{

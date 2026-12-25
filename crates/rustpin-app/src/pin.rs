@@ -597,7 +597,20 @@ pub(crate) fn compose_pin_card_premul(
                 .iter()
                 .zip(dst_row.as_chunks_mut::<4>().0.iter_mut())
             {
-                *d = [s[0], s[1], s[2], 255];
+                let a = s[3];
+                if a == 255 {
+                    *d = [s[0], s[1], s[2], 255];
+                } else if a == 0 {
+                    *d = [0, 0, 0, 0];
+                } else {
+                    let af = u32::from(a);
+                    *d = [
+                        ((u32::from(s[0]) * af + 127) / 255) as u8,
+                        ((u32::from(s[1]) * af + 127) / 255) as u8,
+                        ((u32::from(s[2]) * af + 127) / 255) as u8,
+                        a,
+                    ];
+                }
             }
         } else {
             for ix in 0..img_w {

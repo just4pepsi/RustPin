@@ -572,7 +572,7 @@ fn complete_capture_on_main_thread() {
     };
 
     // 先同步隐藏所有全屏置顶 Overlay，再持久化标注样式偏好并执行剪贴板/保存/贴图动作。
-    let (snapshot, outcome, next_prefs) = overlay.take_result();
+    let (snapshot, outcome, next_prefs, corner_radius) = overlay.take_result();
     with_controller_mut(|c| {
         if c.config.annotation != next_prefs {
             c.config.annotation = next_prefs;
@@ -583,7 +583,14 @@ fn complete_capture_on_main_thread() {
     });
 
     if let Some(outcome) = outcome {
-        handle_capture_outcome(owner, snapshot, outcome, editing_pin, quick_copy);
+        handle_capture_outcome(
+            owner,
+            snapshot,
+            outcome,
+            editing_pin,
+            quick_copy,
+            corner_radius,
+        );
     }
     memory::reclaim_with_overlay_state(false);
 }
@@ -602,6 +609,7 @@ fn handle_capture_outcome(
     outcome: CaptureOutcome,
     editing_pin: Option<u64>,
     quick_copy: bool,
+    corner_radius: u32,
 ) {
     match outcome {
         CaptureOutcome::Cancelled => {
@@ -631,9 +639,10 @@ fn handle_capture_outcome(
             if editing_pin.is_none() {
                 with_controller_mut(|c| c.remember_selection(rect));
             }
-            let Some(cropped) = capture_image(snapshot, rect) else {
+            let Some(mut cropped) = capture_image(snapshot, rect) else {
                 return;
             };
+            rustpin_core::apply_corner_radius_mask(&mut cropped, corner_radius);
             with_controller_mut(|c| c.archive_capture(&cropped, "复制", true));
             match write_image_to_clipboard(&cropped) {
                 Ok(()) => {
@@ -659,9 +668,10 @@ fn handle_capture_outcome(
             if editing_pin.is_none() {
                 with_controller_mut(|c| c.remember_selection(rect));
             }
-            let Some(cropped) = capture_image(snapshot, rect) else {
+            let Some(mut cropped) = capture_image(snapshot, rect) else {
                 return;
             };
+            rustpin_core::apply_corner_radius_mask(&mut cropped, corner_radius);
             with_controller_mut(|c| c.archive_capture(&cropped, "保存", false));
             match save_png_with_dialog(owner, &cropped) {
                 Ok(Some(path)) => info!(path = %path.display(), "saved screenshot"),
@@ -673,9 +683,10 @@ fn handle_capture_outcome(
             if editing_pin.is_none() {
                 with_controller_mut(|c| c.remember_selection(rect));
             }
-            let Some(cropped) = capture_image(snapshot, rect) else {
+            let Some(mut cropped) = capture_image(snapshot, rect) else {
                 return;
             };
+            rustpin_core::apply_corner_radius_mask(&mut cropped, corner_radius);
             with_controller_mut(|c| c.archive_capture(&cropped, "贴图", true));
             if let Some(pin_id) = editing_pin {
                 match pin::replace_pin_frame(pin_id, cropped) {

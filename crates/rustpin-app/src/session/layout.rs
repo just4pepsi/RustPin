@@ -1338,11 +1338,16 @@ impl CaptureSession {
     }
 
     /// 判断光标是否命中选区左上角「宽 × 高」尺寸徽标，命中时返回该徽标的全局矩形（用于点击展开内联编辑条）。
-    pub fn hit_size_badge(&self, pt: PhysicalPoint) -> Option<PhysicalRect> {
+    /// 命中测试选区顶部 `[ 宽 × 高 ] [ ╭╮ ] [ ↻ ]` 栏上的各个按钮。
+    pub fn hit_top_badge(
+        &self,
+        pt: PhysicalPoint,
+    ) -> Option<(super::TopBadgeButton, PhysicalRect)> {
         if self.quick_copy_mode
             || self.pin_image_bounds.is_some()
             || self.drag != DragMode::Idle
             || self.color_picker.is_some()
+            || self.size_editor.is_some()
         {
             return None;
         }
@@ -1351,8 +1356,113 @@ impl CaptureSession {
         let mb = mon.bounds;
         let scale = mon.scale_factor().clamp(1.0, 3.0);
         let label = self.region_label(sel);
-        let local = crate::render::compute_region_pill_local_rect(sel, mb, scale, &label)?;
-        let global = PhysicalRect::new(mb.x + local.x, mb.y + local.y, local.width, local.height);
-        global.contains(pt).then_some(global)
+        let layout = crate::render::compute_top_badge_layout(
+            sel,
+            mb,
+            scale,
+            &label,
+            true,
+            self.capture_corner_radius,
+        )?;
+        let to_global =
+            |r: PhysicalRect| PhysicalRect::new(mb.x + r.x, mb.y + r.y, r.width, r.height);
+        let size_g = to_global(layout.size_rect);
+        if size_g.contains(pt) {
+            return Some((super::TopBadgeButton::Size, size_g));
+        }
+        if let Some(cr) = layout.corner_rect {
+            let corner_g = to_global(cr);
+            if corner_g.contains(pt) {
+                return Some((super::TopBadgeButton::CornerRadius, corner_g));
+            }
+        }
+        if let Some(rr) = layout.refresh_rect {
+            let refresh_g = to_global(rr);
+            if refresh_g.contains(pt) {
+                return Some((super::TopBadgeButton::Refresh, refresh_g));
+            }
+        }
+        None
+    }
+
+    /// 圆角档位上限（0-100 档，对应导出与预览中的 0-200px 物理像素圆角）。
+    pub fn max_capture_corner_radius(&self) -> u32 {
+        100
+    }
+
+    /// 计算当前圆角滑块弹层在显示器全局坐标下的布局。
+    pub(crate) fn corner_radius_popover_global(&self) -> Option<(PhysicalRect, PhysicalRect, u32)> {
+        if !self.corner_radius_popover_open
+            || self.quick_copy_mode
+            || self.pin_image_bounds.is_some()
+            || self.size_editor.is_some()
+        {
+            return None;
+        }
+        let sel = self.selection?;
+        let mon = self.monitor_for(PhysicalPoint::new(sel.x, sel.y))?;
+        let mb = mon.bounds;
+        let scale = mon.scale_factor().clamp(1.0, 3.0);
+        let label = self.region_label(sel);
+        let top = crate::render::compute_top_badge_layout(
+            sel,
+            mb,
+            scale,
+            &label,
+            true,
+            self.capture_corner_radius,
+        )?;
+        let anchor = top.corner_rect?;
+        let pop = crate::render::compute_corner_radius_popover_layout(sel, anchor, mb, scale);
+        let to_global =
+            |r: PhysicalRect| PhysicalRect::new(mb.x + r.x, mb.y + r.y, r.width, r.height);
+        Some((
+            to_global(pop.panel_rect),
+            to_global(pop.track_rect),
+            pop.max_radius,
+        ))
+    }
+
+    /// 判断点是否落在圆角滑块弹层内。
+    pub fn hit_corner_radius_popover(&self, pt: PhysicalPoint) -> bool {
+        self.corner_radius_popover_global()
+            .is_some_and(|(panel, _, _)| panel.contains(pt))
+    }
+
+    /// 根据滑块点击/拖拽的全局 X 坐标更新截图圆角半径，返回数值是否发生变化。
+    pub fn set_capture_corner_radius_from_x(&mut self, pt_x: i32) -> bool {
+        let Some((_, track, max_r)) = self.corner_radius_popover_global() else {
+            return false;
+        };
+        if max_r == 0 || track.width == 0 {
+            return false;
+        }
+        let ratio = ((pt_x - track.x) as f32 / track.width as f32).clamp(0.0, 1.0);
+        let next = (ratio * max_r as f32).round() as u32;
+        if next != self.capture_corner_radius {
+            self.capture_corner_radius = next;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// 按增量步长调整截图圆角半径（供鼠标滚轮快速调节）。
+    pub fn adjust_capture_corner_radius(&mut self, delta: i32) -> bool {
+        let max_r = self.max_capture_corner_radius() as i32;
+        let next = (self.capture_corner_radius as i32 + delta).clamp(0, max_r) as u32;
+        if next != self.capture_corner_radius {
+            self.capture_corner_radius = next;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// 替换为最新抓取的桌面底图（保留当前选区、圆角、工具栏与所有标注）。
+    pub fn refresh_snapshot(&mut self, snapshot: rustpin_core::CapturedFrame) {
+        if snapshot.bounds == self.snapshot.bounds {
+            self.snapshot = snapshot;
+        }
     }
 }

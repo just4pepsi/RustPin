@@ -21,7 +21,7 @@ use crate::render::{render_monitor_incremental, MonitorCache, MonitorRenderState
 use crate::session::{
     ArrowHit, CaptureOutcome, CaptureSession, DragMode, HitTarget, OcrChipAction, OcrOverlayMode,
     PolylineHit, ResizeHandle, ShapeHit, SizeEditorClickResult, StylePopover, ToolbarAction,
-    ToolbarMenu,
+    ToolbarMenu, TopBadgeButton,
 };
 use crate::size_editor::SizeEditorHit;
 use crate::text_engine::draw_runs_bgra;
@@ -78,6 +78,8 @@ pub enum OverlayKey {
 pub struct OverlayEffects {
     pub finish: bool,
     pub open_url: Option<String>,
+    pub start_refresh: bool,
+    pub stop_refresh: bool,
 }
 
 /// 贴图二次标注（尤其是超长图/超屏图）时的滚动视口状态。
@@ -314,6 +316,8 @@ pub(crate) struct OverlayShared {
     pending_trans: PendingTransResult,
     pub initial_focus_monitor: usize,
     open_url_request: Option<String>,
+    start_refresh_request: bool,
+    stop_refresh_request: bool,
 }
 
 impl OverlayShared {
@@ -393,7 +397,80 @@ impl OverlayShared {
         OverlayEffects {
             finish: self.outcome.is_some(),
             open_url: self.open_url_request.take(),
+            start_refresh: std::mem::take(&mut self.start_refresh_request),
+            stop_refresh: std::mem::take(&mut self.stop_refresh_request),
         }
+    }
+
+    /// 返回当前会话关联的显示器清单（供按住持续刷新时重新抓取桌面）。
+    pub fn monitors_snapshot(&self) -> Option<Vec<MonitorInfo>> {
+        self.session().map(|s| s.monitors.clone())
+    }
+
+    /// 应用后台线程预计算好的最新桌面帧与各显示器压暗底图，并返回旧缓冲供后台复用或释放。
+    pub fn apply_refreshed_frame_with_veiled(
+        &mut self,
+        snapshot: CapturedFrame,
+        veiled_list: Vec<Vec<u8>>,
+    ) -> Option<CapturedFrame> {
+        let core = self.core.as_mut()?;
+        if snapshot.bounds != core.session.snapshot.bounds {
+            return Some(snapshot);
+        }
+        let prev = std::mem::replace(&mut core.session.snapshot, snapshot);
+        for (mon, veiled) in core.monitors.iter_mut().zip(veiled_list) {
+            mon.cache.replace_veiled(veiled);
+            mon.render_state = MonitorRenderState::default();
+            mon.presented_once = false;
+        }
+        self.mark_dirty();
+        Some(prev)
+    }
+
+    /// 独立推进刷新按钮旋转角度（与后台抓帧解耦，保证 30fps+ 丝滑旋转）。
+    pub fn bump_refresh_spin(&mut self, step_deg: u16) -> bool {
+        let Some(core) = &mut self.core else {
+            return false;
+        };
+        if !core.session.refresh_held {
+            return false;
+        }
+        core.session.refresh_spin_deg = (core.session.refresh_spin_deg + step_deg) % 360;
+        self.mark_dirty();
+        true
+    }
+
+    /// 应用一次按住刷新抓取到的最新虚拟桌面帧，重建各显示器压暗底图缓存并保持选区/圆角/标注不变。
+    pub fn apply_refreshed_snapshot(&mut self, snapshot: CapturedFrame) {
+        let Some(core) = &mut self.core else {
+            return;
+        };
+        if snapshot.bounds != core.session.snapshot.bounds {
+            return;
+        }
+        core.session.refresh_snapshot(snapshot);
+        for mon in &mut core.monitors {
+            let monitor_info = &core.session.monitors[mon.monitor_index];
+            mon.cache = MonitorCache::build(&core.session.snapshot, monitor_info);
+            mon.render_state = MonitorRenderState::default();
+            mon.presented_once = false;
+        }
+        self.mark_dirty();
+    }
+
+    /// 松开刷新按钮（或失焦/取消捕获）时重置刷新状态并重新触发二维码扫描。
+    pub fn finish_refresh_hold(&mut self) -> bool {
+        let Some(core) = &mut self.core else {
+            return false;
+        };
+        if !core.session.refresh_held {
+            return false;
+        }
+        core.session.refresh_held = false;
+        core.session.refresh_spin_deg = 0;
+        self.schedule_qr_scan();
+        self.mark_dirty();
+        true
     }
 
     /// 同步所有异步后台任务回传的数据（UIA 元素树、二维码、内联 OCR 与翻译结果）。
@@ -622,7 +699,9 @@ impl OverlayShared {
             }
         } else if s.hit_toolbar(gp).is_some()
             || s.hit_style_bar(gp).is_some()
-            || s.hit_size_badge(gp).is_some()
+            || s.hit_top_badge(gp).is_some()
+            || s.hit_corner_radius_popover(gp)
+            || s.dragging_corner_slider
         {
             OverlayCursor::Hand
         } else if s.point_in_toolbar_menu(gp) {
@@ -926,6 +1005,19 @@ impl OverlayShared {
             self.mark_dirty();
             return self.take_effects();
         }
+        if core.session.dragging_corner_slider {
+            core.session.dragging_corner_slider = false;
+            self.mark_dirty();
+            return self.take_effects();
+        }
+        if core.session.refresh_held {
+            core.session.refresh_held = false;
+            core.session.refresh_spin_deg = 0;
+            self.stop_refresh_request = true;
+            self.schedule_qr_scan();
+            self.mark_dirty();
+            return self.take_effects();
+        }
         if core.session.size_editor.is_some() {
             let res = core.session.size_editor_left_down(pt);
             if matches!(res, SizeEditorClickResult::Confirmed { changed: true }) {
@@ -985,8 +1077,43 @@ impl OverlayShared {
         {
             return self.take_effects();
         }
-        if let Some(badge_rect) = core.session.hit_size_badge(pt) {
-            core.session.open_size_editor(badge_rect);
+        if core.session.corner_radius_popover_open {
+            if core.session.hit_corner_radius_popover(pt) {
+                core.session.dragging_corner_slider = true;
+                let _ = core.session.set_capture_corner_radius_from_x(pt.x);
+                self.mark_dirty();
+                return self.take_effects();
+            }
+            if core
+                .session
+                .hit_top_badge(pt)
+                .is_some_and(|(b, _)| b == TopBadgeButton::CornerRadius)
+            {
+                core.session.corner_radius_popover_open = false;
+                self.mark_dirty();
+                return self.take_effects();
+            }
+            core.session.corner_radius_popover_open = false;
+        }
+        if let Some((btn, rect)) = core.session.hit_top_badge(pt) {
+            match btn {
+                TopBadgeButton::Size => {
+                    core.session.open_size_editor(rect);
+                }
+                TopBadgeButton::CornerRadius => {
+                    core.session.toolbar_menu = ToolbarMenu::None;
+                    core.session.style_popover = StylePopover::None;
+                    core.session.color_picker = None;
+                    core.session.corner_radius_popover_open = true;
+                }
+                TopBadgeButton::Refresh => {
+                    core.session.toolbar_menu = ToolbarMenu::None;
+                    core.session.style_popover = StylePopover::None;
+                    core.session.refresh_held = true;
+                    core.session.refresh_spin_deg = 0;
+                    self.start_refresh_request = true;
+                }
+            }
             self.mark_dirty();
             return self.take_effects();
         }
@@ -1008,6 +1135,17 @@ impl OverlayShared {
             return self.take_effects();
         }
         core.session.shift_down = shift_down;
+        if core.session.dragging_corner_slider {
+            core.session.cursor = pt;
+            if core.session.set_capture_corner_radius_from_x(pt.x) {
+                self.mark_dirty();
+            }
+            return self.take_effects();
+        }
+        if core.session.refresh_held {
+            core.session.cursor = pt;
+            return self.take_effects();
+        }
         if core.session.ocr_overlay.drag_anchor.is_some() {
             core.session.cursor = pt;
             core.session.ocr_overlay.update_drag(pt);
@@ -1040,6 +1178,19 @@ impl OverlayShared {
         let Some(core) = &mut self.core else {
             return self.take_effects();
         };
+        if core.session.dragging_corner_slider {
+            core.session.dragging_corner_slider = false;
+            self.mark_dirty();
+            return self.take_effects();
+        }
+        if core.session.refresh_held {
+            core.session.refresh_held = false;
+            core.session.refresh_spin_deg = 0;
+            self.stop_refresh_request = true;
+            self.schedule_qr_scan();
+            self.mark_dirty();
+            return self.take_effects();
+        }
         if core.session.size_editor.is_some() {
             core.session.size_editor_left_up();
             self.mark_dirty();
@@ -1072,6 +1223,19 @@ impl OverlayShared {
         };
         if core.session.color_picker.is_some() {
             let _ = core.session.color_picker_left_down(pt);
+            self.mark_dirty();
+            return self.take_effects();
+        }
+        if core.session.dragging_corner_slider {
+            core.session.dragging_corner_slider = false;
+            self.mark_dirty();
+            return self.take_effects();
+        }
+        if core.session.refresh_held {
+            core.session.refresh_held = false;
+            core.session.refresh_spin_deg = 0;
+            self.stop_refresh_request = true;
+            self.schedule_qr_scan();
             self.mark_dirty();
             return self.take_effects();
         }
@@ -1142,7 +1306,18 @@ impl OverlayShared {
             }
         } else if delta_y.abs() >= f32::EPSILON {
             let step = if delta_y > 0.0 { 1 } else { -1 };
-            if core.session.handle_wheel(step) {
+            let cursor = core.session.cursor;
+            let on_corner = core
+                .session
+                .hit_top_badge(cursor)
+                .is_some_and(|(b, _)| b == TopBadgeButton::CornerRadius)
+                || core.session.hit_corner_radius_popover(cursor);
+            if on_corner {
+                let delta = if shift_down { step * 5 } else { step };
+                if core.session.adjust_capture_corner_radius(delta) {
+                    self.mark_dirty();
+                }
+            } else if core.session.handle_wheel(step) {
                 self.mark_dirty();
             }
         }
@@ -1242,6 +1417,19 @@ impl OverlayShared {
         }
 
         // 选区尺寸与坐标内联编辑条打开时优先拦截键盘输入。
+        if core.session.dragging_corner_slider {
+            core.session.dragging_corner_slider = false;
+            self.mark_dirty();
+            return self.take_effects();
+        }
+        if core.session.refresh_held {
+            core.session.refresh_held = false;
+            core.session.refresh_spin_deg = 0;
+            self.stop_refresh_request = true;
+            self.schedule_qr_scan();
+            self.mark_dirty();
+            return self.take_effects();
+        }
         if core.session.size_editor.is_some() {
             match key {
                 OverlayKey::Escape => {
@@ -1473,6 +1661,9 @@ impl OverlayShared {
                 if core.session.ocr_overlay.is_active() {
                     self.cancel_ocr_overlay();
                     self.mark_dirty();
+                } else if core.session.corner_radius_popover_open {
+                    core.session.corner_radius_popover_open = false;
+                    self.mark_dirty();
                 } else if core.session.toolbar_menu != ToolbarMenu::None {
                     core.session.toolbar_menu = ToolbarMenu::None;
                     self.mark_dirty();
@@ -1669,11 +1860,14 @@ impl OverlayShared {
         }
     }
 
-    fn take_result(&mut self) -> Option<(CapturedFrame, Option<CaptureOutcome>, AnnotationPrefs)> {
+    fn take_result(
+        &mut self,
+    ) -> Option<(CapturedFrame, Option<CaptureOutcome>, AnnotationPrefs, u32)> {
         self.snap_cancel.store(true, Ordering::Relaxed);
         let mut core = self.core.take()?;
         let outcome = self.outcome.take();
         let prefs = core.session.export_annotation_prefs();
+        let corner_radius = core.session.capture_corner_radius * 2;
         let mut snapshot = core.pin_viewport.take().map_or_else(
             || {
                 std::mem::replace(
@@ -1696,7 +1890,7 @@ impl OverlayShared {
                 .name("rustpin-drop-overlay".into())
                 .spawn(move || drop(monitors));
         }
-        Some((snapshot, outcome, prefs))
+        Some((snapshot, outcome, prefs, corner_radius))
     }
 }
 
@@ -1843,6 +2037,8 @@ impl ActiveOverlay {
             pending_trans: Arc::new(Mutex::new(None)),
             initial_focus_monitor,
             open_url_request: None,
+            start_refresh_request: false,
+            stop_refresh_request: false,
         };
 
         if shared_state
@@ -1902,7 +2098,7 @@ impl ActiveOverlay {
         ok
     }
 
-    pub fn take_result(mut self) -> (CapturedFrame, Option<CaptureOutcome>, AnnotationPrefs) {
+    pub fn take_result(mut self) -> (CapturedFrame, Option<CaptureOutcome>, AnnotationPrefs, u32) {
         self.closed = true;
         crate::settings_ui::close_overlay(self.id);
         let mut guard = self.shared.lock().expect("overlay mutex poisoned");

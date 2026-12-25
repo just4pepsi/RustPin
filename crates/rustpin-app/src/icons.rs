@@ -53,6 +53,7 @@ enum LucideIcon {
     Pin,
     QrCode,
     Redo2,
+    RefreshCw,
     ScanText,
     Spline,
     Square,
@@ -95,6 +96,7 @@ impl LucideIcon {
             Self::Pin => include_bytes!("../../../assets/icons/pin.svg"),
             Self::QrCode => include_bytes!("../../../assets/icons/qr-code.svg"),
             Self::Redo2 => include_bytes!("../../../assets/icons/redo-2.svg"),
+            Self::RefreshCw => include_bytes!("../../../assets/icons/refresh-cw.svg"),
             Self::ScanText => include_bytes!("../../../assets/icons/scan-text.svg"),
             Self::Spline => include_bytes!("../../../assets/icons/spline.svg"),
             Self::Square => include_bytes!("../../../assets/icons/square.svg"),
@@ -272,6 +274,75 @@ pub(crate) fn draw_shape_ellipse_icon(
         ui_icon_box_px(scale),
         color,
     );
+}
+
+/// 二级样式条 / 顶部选区条：刷新图标（支持旋转角度以在按住持续刷新时呈现平滑旋转动效）。
+pub(crate) fn draw_refresh_icon(
+    surface: &mut Surface<'_>,
+    cx: f32,
+    cy: f32,
+    scale: f32,
+    angle_deg: f32,
+    color: Rgba,
+) {
+    let icon = LucideIcon::RefreshCw;
+    let box_px = ui_icon_box_px(scale);
+    if angle_deg.abs() < 0.5 {
+        draw_lucide(surface, icon, cx, cy, box_px, color);
+        return;
+    }
+
+    let size = (box_px * icon.optical_scale()).round().clamp(8.0, 256.0) as u32;
+    let rad = -angle_deg.to_radians();
+    let cos = rad.cos();
+    let sin = rad.sin();
+    let half = size as f32 * 0.5;
+    let pad = ((half * (cos.abs() + sin.abs())).ceil() as i32) + 1;
+    let icx = cx.round() as i32;
+    let icy = cy.round() as i32;
+
+    ICON_MASK_CACHE.with(|cache| {
+        let mut map = cache.borrow_mut();
+        let mask = match map.get(&(icon, size)) {
+            Some(existing) => existing,
+            None => {
+                let Some(rasterized) = svg::rasterize_icon_mask(icon.svg_bytes(), size) else {
+                    return;
+                };
+                map.entry((icon, size)).or_insert(rasterized)
+            }
+        };
+        let sz_i = size as i32;
+        let sz_u = size as usize;
+        for oy in -pad..=pad {
+            let fy = oy as f32;
+            for ox in -pad..=pad {
+                let fx = ox as f32;
+                let sx = fx * cos - fy * sin + half - 0.5;
+                let sy = fx * sin + fy * cos + half - 0.5;
+                let x0 = sx.floor() as i32;
+                let y0 = sy.floor() as i32;
+                if x0 < -1 || y0 < -1 || x0 >= sz_i || y0 >= sz_i {
+                    continue;
+                }
+                let tx = sx - x0 as f32;
+                let ty = sy - y0 as f32;
+                let sample = |xx: i32, yy: i32| -> f32 {
+                    if xx < 0 || yy < 0 || xx >= sz_i || yy >= sz_i {
+                        0.0
+                    } else {
+                        mask[yy as usize * sz_u + xx as usize] as f32
+                    }
+                };
+                let top = sample(x0, y0) * (1.0 - tx) + sample(x0 + 1, y0) * tx;
+                let bot = sample(x0, y0 + 1) * (1.0 - tx) + sample(x0 + 1, y0 + 1) * tx;
+                let alpha = top * (1.0 - ty) + bot * ty;
+                if alpha > 1.0 {
+                    surface.blend_pixel(icx + ox, icy + oy, color, (alpha / 255.0).clamp(0.0, 1.0));
+                }
+            }
+        }
+    });
 }
 
 /// 二级样式条：圆角调整图标。

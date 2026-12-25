@@ -82,8 +82,8 @@ impl CapturedFrame {
 
     pub fn encode_png(&self) -> Result<Vec<u8>, CoreError> {
         let mut rgba = Vec::with_capacity(self.bgra.len());
-        for &[b, g, r, _] in self.bgra.as_chunks::<4>().0 {
-            rgba.extend_from_slice(&[r, g, b, 255]);
+        for &[b, g, r, a] in self.bgra.as_chunks::<4>().0 {
+            rgba.extend_from_slice(&[r, g, b, a]);
         }
 
         let mut out = Vec::new();
@@ -209,5 +209,67 @@ pub fn copy_bgra_to_rgba_opaque_rect(
         if end <= bgra.len() && end <= rgba.len() {
             copy_bgra_to_rgba_opaque(&bgra[start..end], &mut rgba[start..end]);
         }
+    }
+}
+
+/// 为截图帧的四个外角写入抗锯齿圆角透明蒙版（仅遍历四个角区，O(r²) 零额外分配）。
+pub fn apply_corner_radius_mask(frame: &mut CapturedFrame, radius: u32) {
+    if radius == 0 {
+        return;
+    }
+    let w = frame.width() as usize;
+    let h = frame.height() as usize;
+    if w == 0 || h == 0 {
+        return;
+    }
+    let r = (radius as f32).min(w as f32 * 0.5).min(h as f32 * 0.5);
+    let corner = (r.ceil() as usize).min(w / 2).min(h / 2);
+    if corner == 0 {
+        return;
+    }
+
+    let cx = w as f32 * 0.5;
+    let cy = h as f32 * 0.5;
+    let hx = cx - r;
+    let hy = cy - r;
+
+    for y in (0..corner).chain((h - corner)..h) {
+        let dy = (y as f32 + 0.5 - cy).abs() - hy;
+        let row_off = y * w * 4;
+        for x in (0..corner).chain((w - corner)..w) {
+            let dx = (x as f32 + 0.5 - cx).abs() - hx;
+            let ox = dx.max(0.0);
+            let oy = dy.max(0.0);
+            let dist = (ox * ox + oy * oy).sqrt() + dx.max(dy).min(0.0) - r;
+            let cov = (0.5 - dist).clamp(0.0, 1.0);
+            let idx = row_off + x * 4 + 3;
+            let src_a = frame.bgra[idx] as f32;
+            frame.bgra[idx] = (src_a * cov).round().clamp(0.0, 255.0) as u8;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn corner_radius_mask_rounds_only_corners() {
+        let rect = PhysicalRect::new(0, 0, 40, 40);
+        let mut frame = CapturedFrame::new(rect, vec![255u8; 40 * 40 * 4]).unwrap();
+        apply_corner_radius_mask(&mut frame, 12);
+        assert_eq!(frame.pixel_at_local(0, 0).unwrap().a, 0);
+        assert_eq!(frame.pixel_at_local(39, 0).unwrap().a, 0);
+        assert_eq!(frame.pixel_at_local(0, 39).unwrap().a, 0);
+        assert_eq!(frame.pixel_at_local(39, 39).unwrap().a, 0);
+        assert_eq!(frame.pixel_at_local(20, 20).unwrap().a, 255);
+    }
+
+    #[test]
+    fn corner_radius_zero_keeps_opaque() {
+        let rect = PhysicalRect::new(0, 0, 20, 20);
+        let mut frame = CapturedFrame::new(rect, vec![255u8; 20 * 20 * 4]).unwrap();
+        apply_corner_radius_mask(&mut frame, 0);
+        assert_eq!(frame.pixel_at_local(0, 0).unwrap().a, 255);
     }
 }

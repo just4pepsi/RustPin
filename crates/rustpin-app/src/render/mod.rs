@@ -14,7 +14,7 @@ mod overlays;
 mod surface;
 mod toolbar;
 
-pub(crate) use overlays::compute_region_pill_local_rect;
+pub(crate) use overlays::{compute_corner_radius_popover_layout, compute_top_badge_layout};
 pub(crate) use surface::Surface;
 
 use rustpin_core::{CapturedFrame, MonitorInfo, PhysicalPoint, PhysicalRect, Rgba};
@@ -25,7 +25,7 @@ use crate::canvas::{
 use crate::color_picker::{PickerColorFormat, PickerFocus, PickerHit};
 use crate::session::{
     ArrowHit, CaptureSession, ColorFormat, DragMode, PolylineHit, PopupLayout, ShapeHit,
-    StylePopover, StyleWidget, ToolbarAction, ToolbarMenu,
+    StylePopover, StyleWidget, ToolbarAction, ToolbarMenu, TopBadgeButton,
 };
 use crate::size_editor::{SizeEditorHit, SizeField};
 use crate::text::TextRun;
@@ -69,6 +69,11 @@ impl MonitorCache {
             src_y0,
         }
     }
+
+    /// 用后台线程预计算好的压暗底图零拷贝替换当前缓存，避免主 UI 线程逐像素压暗造成掉帧。
+    pub fn replace_veiled(&mut self, veiled_bgra: Vec<u8>) {
+        self.veiled_bgra = veiled_bgra;
+    }
 }
 
 /// 增量渲染输出：本帧需要绘制的 GDI 文本列表，以及本帧实际发生像素变化的显示器局部脏区列表。
@@ -104,8 +109,13 @@ enum LayerKey {
     Region {
         rect: PhysicalRect,
         with_handles: bool,
-        badge_highlighted: bool,
+        hovered_top_btn: Option<TopBadgeButton>,
         show_pill: bool,
+        with_actions: bool,
+        corner_radius: u32,
+        popover_open: bool,
+        refresh_held: bool,
+        refresh_spin_deg: u16,
     },
     ShapeHandles {
         kind: ShapeKind,
@@ -270,15 +280,22 @@ pub fn render_monitor(
 
     if let Some((rect, with_handles)) = session.region_frame() {
         let show_pill = session.size_editor.is_none();
-        let badge_highlighted = with_handles && session.hovered_size_badge && show_pill;
+        let with_actions = with_handles && !session.quick_copy_mode;
         draw_region_frame(
             &mut surface,
             rect,
             mb,
             scale,
             with_handles,
-            badge_highlighted,
+            session
+                .hovered_top_badge
+                .filter(|_| show_pill && with_handles),
             show_pill,
+            with_actions,
+            session.capture_corner_radius,
+            with_actions && session.corner_radius_popover_open,
+            with_actions && session.refresh_held,
+            session.refresh_spin_deg,
             &session.region_label(rect),
             &mut texts,
         );
@@ -371,16 +388,34 @@ pub fn render_monitor_incremental(
         }
     }
 
-    // 1: 选区/吸附边框、8 点手柄与尺寸胶囊层
+    // 1: 选区/吸附边框、8 点手柄、尺寸胶囊及圆角/持续刷新按钮层
     let region_target = session.region_frame();
     if let Some((rect, with_handles)) = region_target {
         let show_pill = session.size_editor.is_none();
-        let badge_highlighted = with_handles && session.hovered_size_badge && show_pill;
+        let with_actions = with_handles && !session.quick_copy_mode;
+        let popover_open = with_actions && show_pill && session.corner_radius_popover_open;
+        let hovered_top_btn = session
+            .hovered_top_badge
+            .filter(|_| show_pill && with_handles);
+        let refresh_held = with_actions && session.refresh_held;
         curr_keys[LAYER_REGION] = LayerKey::Region {
             rect,
             with_handles,
-            badge_highlighted,
+            hovered_top_btn,
             show_pill,
+            with_actions,
+            corner_radius: if with_handles {
+                session.capture_corner_radius
+            } else {
+                0
+            },
+            popover_open,
+            refresh_held,
+            refresh_spin_deg: if refresh_held {
+                session.refresh_spin_deg
+            } else {
+                0
+            },
         };
         collect_region_frame_bounds(
             rect,
@@ -388,6 +423,13 @@ pub fn render_monitor_incremental(
             scale,
             with_handles,
             show_pill,
+            with_actions,
+            if with_handles {
+                session.capture_corner_radius
+            } else {
+                0
+            },
+            popover_open,
             &session.region_label(rect),
             mon_local,
             &mut curr_rects[LAYER_REGION],
@@ -848,15 +890,22 @@ pub fn render_monitor_incremental(
     if redraw[LAYER_REGION] {
         if let Some((rect, with_handles)) = region_target {
             let show_pill = session.size_editor.is_none();
-            let badge_highlighted = with_handles && session.hovered_size_badge && show_pill;
+            let with_actions = with_handles && !session.quick_copy_mode;
             draw_region_frame(
                 &mut surface,
                 rect,
                 mb,
                 scale,
                 with_handles,
-                badge_highlighted,
+                session
+                    .hovered_top_badge
+                    .filter(|_| show_pill && with_handles),
                 show_pill,
+                with_actions,
+                session.capture_corner_radius,
+                with_actions && session.corner_radius_popover_open,
+                with_actions && session.refresh_held,
+                session.refresh_spin_deg,
                 &session.region_label(rect),
                 &mut texts,
             );
