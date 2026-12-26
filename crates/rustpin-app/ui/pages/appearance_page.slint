@@ -268,6 +268,14 @@ export component AppearancePage inherits Rectangle {
 
     property <int> scale-preset-index:
         root.toolbar-scale <= 92 ? 0 : (root.toolbar-scale >= 108 ? 2 : 1);
+    property <int> pin-preview-bw: clamp(root.pin-border-width-index, 0, 6);
+    property <int> pin-preview-radius:
+        root.pin-corner-radius-index == 1 ? 6
+        : root.pin-corner-radius-index == 2 ? 12
+        : root.pin-corner-radius-index == 3 ? 18
+        : 0;
+    property <color> pin-effective-border-color:
+        root.pin-border-color == "" ? Palette.accent : root.pin-border-preview-color;
 
     // 工具栏按钮拖拽排序状态
     property <bool> dragging-item: false;
@@ -674,6 +682,108 @@ export component AppearancePage inherits Rectangle {
 
             SectionCard {
                 title: "贴图外观";
+
+                // 贴图外观实时预览区（同步呈现边框颜色、粗细、圆角与悬浮光晕）
+                Rectangle {
+                    height: 112px;
+                    border-radius: 10px;
+                    background: Palette.bg-row-subtle;
+                    border-width: 1px;
+                    border-color: Palette.border;
+
+                    // 模拟贴图外框 + 悬浮光晕（尺寸随边框粗细向外扩展，中心贴图稳定不抖动）
+                    Rectangle {
+                        property <length> bw: root.pin-preview-bw * 1px;
+                        property <length> ir: root.pin-preview-radius * 1px;
+                        width: 156px + self.bw * 2;
+                        height: 82px + self.bw * 2;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        border-radius: self.ir > 0px
+                            ? (self.ir + self.bw)
+                            : (self.bw > 0px ? 1px : 0px);
+                        background: self.bw > 0px ? root.pin-effective-border-color : transparent;
+                        drop-shadow-blur: 14px;
+                        drop-shadow-offset-y: 2px;
+                        drop-shadow-color: root.pin-effective-border-color.with-alpha(0.42);
+
+                        // 内部模拟截图卡片（按实际圆角裁切四角）
+                        Rectangle {
+                            x: parent.bw;
+                            y: parent.bw;
+                            width: 156px;
+                            height: 82px;
+                            border-radius: parent.ir;
+                            clip: true;
+                            background: @linear-gradient(135deg,
+                                Palette.dark ? #1f2937 : #e0f2fe 0%,
+                                Palette.dark ? #111827 : #f8fafc 100%);
+
+                            // 模拟截图窗口顶栏三点与内容块，便于直观对比圆角与边框视觉效果
+                            Rectangle {
+                                x: 0px;
+                                y: 0px;
+                                width: parent.width;
+                                height: 18px;
+                                background: Palette.dark ? #ffffff10 : #0f172a0d;
+
+                                for dot-c[di] in [#f87171, #fbbf24, #34d399]: Rectangle {
+                                    x: 10px + di * 10px;
+                                    y: 6px;
+                                    width: 6px;
+                                    height: 6px;
+                                    border-radius: 3px;
+                                    background: dot-c;
+                                }
+                            }
+
+                            Rectangle {
+                                x: 12px;
+                                y: 28px;
+                                width: 42px;
+                                height: 42px;
+                                border-radius: 8px;
+                                background: Palette.accent.with-alpha(0.22);
+
+                                Image {
+                                    width: 22px;
+                                    height: 22px;
+                                    source: root.app-icon-key == "custom" && root.has-custom-icon
+                                        ? root.icon-custom-preview
+                                        : root.icon-preset-0;
+                                    image-fit: contain;
+                                }
+                            }
+
+                            Rectangle {
+                                x: 64px;
+                                y: 31px;
+                                width: 76px;
+                                height: 8px;
+                                border-radius: 4px;
+                                background: Palette.text-primary.with-alpha(0.22);
+                            }
+
+                            Rectangle {
+                                x: 64px;
+                                y: 45px;
+                                width: 58px;
+                                height: 7px;
+                                border-radius: 3.5px;
+                                background: Palette.text-muted.with-alpha(0.24);
+                            }
+
+                            Rectangle {
+                                x: 64px;
+                                y: 58px;
+                                width: 44px;
+                                height: 7px;
+                                border-radius: 3.5px;
+                                background: Palette.accent.with-alpha(0.35);
+                            }
+                        }
+                    }
+                }
 
                 SettingRow {
                     title: "边框颜色";
