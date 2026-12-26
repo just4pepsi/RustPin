@@ -146,4 +146,4 @@ cargo build --release
 
 ## License
 
-本项目基于 [MIT License](https://opensource.org/licenses/MIT) 开源，欢迎提交 Issue 与 Pull Request。参与贡献前请先阅读 [贡献指南（CONTRIBUTING.md）](CONTRIBUTING.md)。
+本项目基于 [MIT License](LICENSE) 开源，欢迎提交 Issue 与 Pull Request。参与贡献前请先阅读 [贡献指南（CONTRIBUTING.md）](CONTRIBUTING.md)。
