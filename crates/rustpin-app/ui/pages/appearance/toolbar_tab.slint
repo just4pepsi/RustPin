@@ -1,0 +1,599 @@
+import { ScrollView } from "std-widgets.slint";
+import { Palette, ToolbarSpec } from "../../theme.slint";
+import { ActionButton, SectionCard, SettingRow } from "../../components/common.slint";
+import { SegmentGroup, ToolbarSlotIcon, ToolbarSlotItem } from "common.slint";
+
+// 外观子分页 1：工具栏外观（预览在最上方 + 三套工具栏切换 + 排序显隐 + 大小圆角 + 恢复默认）
+export component ToolbarAppearanceTab inherits ScrollView {
+    in-out property <bool> show-preview: false;
+    in-out property <int> toolbar-kind-index: 0; // 0 截图 1 录屏 2 演示
+    in-out property <int> toolbar-scale: 100;
+    in-out property <int> toolbar-radius-index: 1;
+    in property <[ToolbarSlotItem]> visible-toolbar-items: [];
+    in property <[ToolbarSlotItem]> hidden-toolbar-items: [];
+
+    callback config-index-changed(string, int);
+    callback toolbar-kind-changed(int);
+    callback toolbar-scale-changed(int);
+    callback toolbar-item-moved(int, int);
+    callback toolbar-item-hide(string);
+    callback toolbar-item-show(string);
+    callback reset-toolbar-appearance();
+
+    property <int> scale-preset-index:
+        root.toolbar-scale <= 92 ? 0 : (root.toolbar-scale >= 108 ? 2 : 1);
+
+    // 工具栏按钮拖拽排序状态
+    property <bool> dragging-item: false;
+    property <int> drag-from-idx: -1;
+    property <int> drag-target-idx: -1;
+    property <int> drag-icon-id: 0;
+    property <length> drag-offset-x: 0px;
+    property <length> edit-btn-size: 32px;
+    property <length> edit-gap: 4px;
+    property <length> edit-stride: root.edit-btn-size + root.edit-gap;
+    property <length> edit-bar-w:
+        16px + max(1, root.visible-toolbar-items.length) * root.edit-stride - root.edit-gap;
+
+    property <length> preview-stride: ToolbarSpec.btn-size + ToolbarSpec.gap;
+    property <length> preview-slots-x: ToolbarSpec.pad-x + ToolbarSpec.grip-w;
+    property <length> preview-bar-w:
+        root.preview-slots-x
+        + max(1, root.visible-toolbar-items.length) * root.preview-stride
+        - ToolbarSpec.gap
+        + ToolbarSpec.pad-x;
+    property <length> record-row2-w:
+        max(1, root.visible-toolbar-items.length) * root.preview-stride - ToolbarSpec.gap;
+    property <length> record-preview-w:
+        ToolbarSpec.pad-x * 2 + ToolbarSpec.grip-w + ToolbarSpec.gap
+        + max(310px, root.record-row2-w);
+
+    VerticalLayout {
+        width: parent.width - 14px;
+        alignment: start;
+        spacing: 12px;
+        padding-bottom: 14px;
+
+        Rectangle {
+            background: Palette.bg-card;
+            border-radius: 12px;
+            border-width: 1px;
+            border-color: Palette.border;
+
+            VerticalLayout {
+                padding-left: 18px;
+                padding-right: 18px;
+                padding-top: 14px;
+                padding-bottom: 14px;
+                spacing: 10px;
+
+                // 顶部：三套工具栏切换 + 预览图标开关
+                HorizontalLayout {
+                    height: 34px;
+                    alignment: space-between;
+
+                    SegmentGroup {
+                        labels: ["截图工具栏", "录屏工具栏", "演示工具栏"];
+                        item-h: 26px;
+                        min-item-w: 76px;
+                        current-index <=> root.toolbar-kind-index;
+                        selected(idx) => {
+                            root.dragging-item = false;
+                            root.drag-from-idx = -1;
+                            root.drag-target-idx = -1;
+                            root.toolbar-kind-changed(idx);
+                        }
+                    }
+
+                    // 点击预览图标后在最上方展开/收起实时效果预览
+                    Rectangle {
+                        y: (parent.height - self.height) / 2;
+                        width: 30px;
+                        height: 30px;
+                        border-radius: 6px;
+                        background: root.show-preview
+                            ? Palette.bg-nav-active
+                            : (prev-toggle-ta.has-hover ? Palette.bg-btn-hover : transparent);
+                        border-width: root.show-preview ? 1px : 0px;
+                        border-color: root.show-preview ? Palette.accent.with-alpha(0.35) : transparent;
+
+                        Image {
+                            width: 16px;
+                            height: 16px;
+                            source: root.show-preview
+                                ? @image-url("@/assets/icons/eye-off.svg")
+                                : @image-url("@/assets/icons/eye.svg");
+                            colorize: root.show-preview ? Palette.text-accent : Palette.text-secondary;
+                            image-fit: contain;
+                        }
+
+                        prev-toggle-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.show-preview = !root.show-preview; }
+                        }
+                    }
+                }
+
+                // 1. 单排实时效果预览（截图 / 演示工具栏）
+                if root.show-preview && root.toolbar-kind-index != 1: Rectangle {
+                    height: ToolbarSpec.bar-h + 24px;
+                    border-radius: 10px;
+                    background: Palette.bg-row-subtle;
+                    border-width: 1px;
+                    border-color: Palette.border;
+
+                    Flickable {
+                        x: 0px;
+                        y: 0px;
+                        width: parent.width;
+                        height: parent.height;
+                        content-width: max(self.width, root.preview-bar-w + 24px);
+                        content-height: self.height;
+
+                        Rectangle {
+                            x: max(12px, (parent.width - self.width) / 2);
+                            y: (parent.height - self.height) / 2;
+                            width: root.preview-bar-w;
+                            height: ToolbarSpec.bar-h;
+                            border-radius: ToolbarSpec.bar-radius;
+                            background: Palette.bg-toolbar;
+                            border-width: 1px;
+                            border-color: Palette.border;
+                            drop-shadow-blur: 10px;
+                            drop-shadow-offset-y: 2px;
+                            drop-shadow-color: Palette.dark ? #00000066 : #0f172a20;
+
+                            Rectangle {
+                                x: ToolbarSpec.pad-x;
+                                y: (parent.height - self.height) / 2;
+                                width: ToolbarSpec.grip-w;
+                                height: ToolbarSpec.btn-size;
+
+                                for row in 3: Rectangle {
+                                    for col in 2: Rectangle {
+                                        x: parent.width / 2 - 3.3px + col * 4.4px;
+                                        y: parent.height / 2 - 5.3px + row * 4.2px;
+                                        width: 2.2px;
+                                        height: 2.2px;
+                                        border-radius: 1.1px;
+                                        background: Palette.text-muted.with-alpha(0.55);
+                                    }
+                                }
+                            }
+
+                            for item[idx] in root.visible-toolbar-items: Rectangle {
+                                x: root.preview-slots-x + idx * root.preview-stride;
+                                y: ToolbarSpec.pad-y;
+                                width: ToolbarSpec.btn-size;
+                                height: ToolbarSpec.btn-size;
+                                border-radius: ToolbarSpec.btn-radius;
+                                background: idx == 1 ? Palette.bg-nav-active : transparent;
+
+                                ToolbarSlotIcon {
+                                    width: ToolbarSpec.icon-size;
+                                    height: ToolbarSpec.icon-size;
+                                    icon-id: item.icon-id;
+                                    tint: idx == 1 ? Palette.text-accent : Palette.text-primary;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 录屏工具栏专属一体双排实时预览
+                if root.show-preview && root.toolbar-kind-index == 1: Rectangle {
+                    height: ToolbarSpec.bar-h * 2 + 26px;
+                    border-radius: 10px;
+                    background: Palette.bg-row-subtle;
+                    border-width: 1px;
+                    border-color: Palette.border;
+
+                    Flickable {
+                        x: 0px;
+                        y: 0px;
+                        width: parent.width;
+                        height: parent.height;
+                        content-width: max(self.width, root.record-preview-w + 24px);
+                        content-height: self.height;
+
+                        Rectangle {
+                            x: max(12px, (parent.width - self.width) / 2);
+                            y: (parent.height - self.height) / 2;
+                            width: root.record-preview-w;
+                            height: ToolbarSpec.bar-h * 2 + 1px;
+                            border-radius: ToolbarSpec.bar-radius;
+                            background: Palette.bg-toolbar;
+                            border-width: 1px;
+                            border-color: Palette.border;
+                            drop-shadow-blur: 10px;
+                            drop-shadow-offset-y: 2px;
+                            drop-shadow-color: Palette.dark ? #00000066 : #0f172a20;
+
+                            HorizontalLayout {
+                                padding-left: ToolbarSpec.pad-x;
+                                padding-right: ToolbarSpec.pad-x;
+                                spacing: ToolbarSpec.gap;
+
+                                Rectangle {
+                                    width: ToolbarSpec.grip-w;
+                                    height: parent.height;
+
+                                    for row in 3: Rectangle {
+                                        for col in 2: Rectangle {
+                                            x: parent.width / 2 - 3.3px + col * 4.4px;
+                                            y: parent.height / 2 - 5.3px + row * 4.2px;
+                                            width: 2.2px;
+                                            height: 2.2px;
+                                            border-radius: 1.1px;
+                                            background: Palette.text-muted.with-alpha(0.55);
+                                        }
+                                    }
+                                }
+
+                                VerticalLayout {
+                                    spacing: 0px;
+
+                                    Rectangle {
+                                        height: ToolbarSpec.bar-h;
+
+                                        HorizontalLayout {
+                                            spacing: ToolbarSpec.gap;
+                                            alignment: start;
+
+                                            for chip in ["无延迟", "MP4", "60FPS"]: Rectangle {
+                                                y: (parent.height - self.height) / 2;
+                                                height: ToolbarSpec.chip-h;
+                                                width: chip-t.preferred-width + 14px;
+                                                border-radius: ToolbarSpec.btn-radius;
+                                                background: Palette.bg-row-subtle;
+
+                                                chip-t := Text {
+                                                    text: chip;
+                                                    font-size: 11px;
+                                                    font-weight: 600;
+                                                    color: Palette.text-primary;
+                                                    horizontal-alignment: center;
+                                                    vertical-alignment: center;
+                                                }
+                                            }
+
+                                            for ic in [
+                                                @image-url("@/assets/icons/volume-2.svg"),
+                                                @image-url("@/assets/icons/mic-off.svg"),
+                                                @image-url("@/assets/icons/keyboard.svg"),
+                                            ]: Rectangle {
+                                                y: (parent.height - self.height) / 2;
+                                                width: ToolbarSpec.btn-size;
+                                                height: ToolbarSpec.btn-size;
+                                                border-radius: ToolbarSpec.btn-radius;
+
+                                                Image {
+                                                    width: ToolbarSpec.icon-size;
+                                                    height: ToolbarSpec.icon-size;
+                                                    source: ic;
+                                                    colorize: Palette.text-primary;
+                                                    image-fit: contain;
+                                                }
+                                            }
+
+                                            Rectangle {
+                                                y: (parent.height - self.height) / 2;
+                                                width: ToolbarSpec.btn-size;
+                                                height: ToolbarSpec.btn-size;
+                                                border-radius: ToolbarSpec.btn-radius;
+
+                                                Image {
+                                                    width: ToolbarSpec.icon-size;
+                                                    height: ToolbarSpec.icon-size;
+                                                    source: @image-url("@/assets/icons/circle-dot.svg");
+                                                    colorize: Palette.danger;
+                                                    image-fit: contain;
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    Rectangle {
+                                        height: 1px;
+                                        background: Palette.border;
+                                    }
+
+                                    Rectangle {
+                                        height: ToolbarSpec.bar-h;
+
+                                        HorizontalLayout {
+                                            spacing: ToolbarSpec.gap;
+                                            alignment: start;
+
+                                            for item[idx] in root.visible-toolbar-items: Rectangle {
+                                                y: (parent.height - self.height) / 2;
+                                                width: ToolbarSpec.btn-size;
+                                                height: ToolbarSpec.btn-size;
+                                                border-radius: ToolbarSpec.btn-radius;
+                                                background: idx == 1 ? Palette.bg-nav-active : transparent;
+
+                                                ToolbarSlotIcon {
+                                                    width: ToolbarSpec.icon-size;
+                                                    height: ToolbarSpec.icon-size;
+                                                    icon-id: item.icon-id;
+                                                    tint: idx == 1 ? Palette.text-accent : Palette.text-primary;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 2. 按钮拖拽排序与显隐编排栏
+                Rectangle {
+                    height: 48px;
+                    border-radius: 8px;
+                    background: Palette.bg-row-subtle;
+                    border-width: 1px;
+                    border-color: Palette.border;
+
+                    Flickable {
+                        x: 0px;
+                        y: 0px;
+                        width: parent.width;
+                        height: parent.height;
+                        content-width: max(self.width, root.edit-bar-w + 16px);
+                        content-height: self.height;
+                        interactive: !root.dragging-item;
+
+                        edit-strip := Rectangle {
+                            x: max(8px, (parent.width - self.width) / 2);
+                            y: (parent.height - self.height) / 2;
+                            width: root.edit-bar-w;
+                            height: 36px;
+                            background: transparent;
+
+                            for item[idx] in root.visible-toolbar-items: Rectangle {
+                                x: 8px + idx * root.edit-stride;
+                                y: 2px;
+                                width: root.edit-btn-size;
+                                height: root.edit-btn-size;
+                                border-radius: 6px;
+                                background: root.dragging-item && root.drag-from-idx == idx
+                                    ? Palette.bg-nav-active.with-alpha(0.4)
+                                    : (slot-ta.has-hover || hide-ta.has-hover)
+                                    ? Palette.bg-btn-hover
+                                    : Palette.bg-card;
+                                border-width: 1px;
+                                border-color: Palette.border;
+                                opacity: root.dragging-item && root.drag-from-idx == idx ? 0.35 : 1.0;
+
+                                ToolbarSlotIcon {
+                                    width: 16px;
+                                    height: 16px;
+                                    icon-id: item.icon-id;
+                                    tint: Palette.text-primary;
+                                }
+
+                                slot-ta := TouchArea {
+                                    mouse-cursor: root.dragging-item ? grabbing : grab;
+                                    property <bool> pressed-down: false;
+                                    property <length> press-x: 0px;
+
+                                    pointer-event(ev) => {
+                                        if ev.kind == PointerEventKind.down && ev.button == PointerEventButton.right {
+                                            root.toolbar-item-hide(item.key);
+                                        } else if ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left {
+                                            self.pressed-down = true;
+                                            self.press-x = self.mouse-x;
+                                            root.drag-from-idx = idx;
+                                            root.drag-target-idx = idx;
+                                            root.drag-icon-id = item.icon-id;
+                                            root.drag-offset-x = 0px;
+                                        } else if ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel {
+                                            if self.pressed-down && root.dragging-item {
+                                                let from = root.drag-from-idx;
+                                                let to = root.drag-target-idx;
+                                                root.dragging-item = false;
+                                                root.drag-from-idx = -1;
+                                                root.drag-target-idx = -1;
+                                                root.drag-offset-x = 0px;
+                                                if from >= 0 && to >= 0 && from != to {
+                                                    root.toolbar-item-moved(from, to);
+                                                }
+                                            }
+                                            self.pressed-down = false;
+                                        }
+                                    }
+
+                                    moved => {
+                                        if self.pressed-down {
+                                            let dx = self.mouse-x - self.press-x;
+                                            if !root.dragging-item && abs(dx / 1px) > 4.0 {
+                                                root.dragging-item = true;
+                                            }
+                                            if root.dragging-item {
+                                                root.drag-offset-x = dx;
+                                                let center-in-strip =
+                                                    8px + idx * root.edit-stride + self.mouse-x;
+                                                let raw = floor((center-in-strip - 8px) / root.edit-stride);
+                                                root.drag-target-idx = clamp(
+                                                    raw,
+                                                    0,
+                                                    max(0, root.visible-toolbar-items.length - 1),
+                                                );
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // 悬停右上角迷你隐藏按钮
+                                hide-badge := Rectangle {
+                                    visible: !root.dragging-item
+                                        && root.visible-toolbar-items.length > 1
+                                        && (slot-ta.has-hover || hide-ta.has-hover);
+                                    x: parent.width - 11px;
+                                    y: -2px;
+                                    width: 13px;
+                                    height: 13px;
+                                    border-radius: 6.5px;
+                                    background: hide-ta.has-hover ? Palette.danger : Palette.text-muted;
+
+                                    Image {
+                                        width: 8px;
+                                        height: 8px;
+                                        source: @image-url("@/assets/icons/x.svg");
+                                        colorize: #ffffff;
+                                        image-fit: contain;
+                                    }
+
+                                    hide-ta := TouchArea {
+                                        enabled: hide-badge.visible;
+                                        mouse-cursor: pointer;
+                                        clicked => { root.toolbar-item-hide(item.key); }
+                                    }
+                                }
+                            }
+
+                            // 拖拽目标插入竖线
+                            if root.dragging-item
+                                && root.drag-target-idx >= 0
+                                && root.drag-target-idx != root.drag-from-idx: Rectangle {
+                                property <int> insert-slot:
+                                    root.drag-target-idx > root.drag-from-idx
+                                    ? root.drag-target-idx + 1
+                                    : root.drag-target-idx;
+                                x: 8px + self.insert-slot * root.edit-stride - root.edit-gap / 2 - 1px;
+                                y: 4px;
+                                width: 2px;
+                                height: root.edit-btn-size - 4px;
+                                border-radius: 1px;
+                                background: Palette.accent;
+                            }
+
+                            // 跟随鼠标的浮动拖拽图标
+                            if root.dragging-item && root.drag-from-idx >= 0: Rectangle {
+                                x: clamp(
+                                    8px + root.drag-from-idx * root.edit-stride + root.drag-offset-x,
+                                    8px,
+                                    edit-strip.width - 8px - root.edit-btn-size,
+                                );
+                                y: 0px;
+                                width: root.edit-btn-size;
+                                height: root.edit-btn-size;
+                                border-radius: 6px;
+                                background: Palette.bg-card;
+                                border-width: 1.5px;
+                                border-color: Palette.accent;
+
+                                ToolbarSlotIcon {
+                                    width: 16px;
+                                    height: 16px;
+                                    icon-id: root.drag-icon-id;
+                                    tint: Palette.text-accent;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 3. 已隐藏按钮恢复池（仅显示纯图标，点击即恢复显示）
+                if root.hidden-toolbar-items.length > 0: Rectangle {
+                    height: 40px;
+                    border-radius: 8px;
+                    background: Palette.bg-row-subtle;
+                    border-width: 1px;
+                    border-color: Palette.border;
+
+                    Flickable {
+                        x: 8px;
+                        y: 0px;
+                        width: parent.width - 16px;
+                        height: parent.height;
+                        content-width: max(self.width, hidden-row.preferred-width);
+                        content-height: self.height;
+
+                        hidden-row := HorizontalLayout {
+                            height: parent.height;
+                            spacing: 6px;
+                            alignment: start;
+
+                            Text {
+                                height: parent.height;
+                                text: "已隐藏：";
+                                font-size: 11px;
+                                color: Palette.text-muted;
+                                vertical-alignment: center;
+                            }
+
+                            for item in root.hidden-toolbar-items: Rectangle {
+                                y: (parent.height - self.height) / 2;
+                                width: 28px;
+                                height: 28px;
+                                border-radius: 6px;
+                                background: chip-ta.has-hover ? Palette.bg-nav-active : Palette.bg-card;
+                                border-width: 1px;
+                                border-color: chip-ta.has-hover
+                                    ? Palette.accent.with-alpha(0.45)
+                                    : Palette.border-control;
+
+                                ToolbarSlotIcon {
+                                    width: 15px;
+                                    height: 15px;
+                                    icon-id: item.icon-id;
+                                    tint: chip-ta.has-hover ? Palette.text-accent : Palette.text-secondary;
+                                }
+
+                                chip-ta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.toolbar-item-show(item.key); }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        SectionCard {
+            title: "工具栏样式";
+
+            SettingRow {
+                title: "工具栏大小";
+
+                SegmentGroup {
+                    labels: ["小", "标准", "大"];
+                    current-index: root.scale-preset-index;
+                    selected(idx) => {
+                        let val = idx == 0 ? 85 : (idx == 2 ? 115 : 100);
+                        root.toolbar-scale = val;
+                        root.toolbar-scale-changed(val);
+                    }
+                }
+            }
+
+            SettingRow {
+                title: "工具栏圆角";
+                divider: false;
+
+                SegmentGroup {
+                    labels: ["直角", "标准", "圆润"];
+                    current-index <=> root.toolbar-radius-index;
+                    selected(idx) => { root.config-index-changed("toolbar_radius", idx); }
+                }
+            }
+        }
+
+        // 工具栏外观专属恢复默认（仅恢复工具栏大小、圆角及三套工具栏排序显隐）
+        HorizontalLayout {
+            alignment: end;
+
+            ActionButton {
+                text: "恢复默认";
+                has-icon: true;
+                icon-src: @image-url("@/assets/icons/rotate-ccw.svg");
+                min-w: 96px;
+                btn-h: 32px;
+                clicked => { root.reset-toolbar-appearance(); }
+            }
+        }
+    }
+}

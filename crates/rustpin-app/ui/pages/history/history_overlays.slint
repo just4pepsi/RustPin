@@ -1,0 +1,320 @@
+import { Palette } from "../../theme.slint";
+import { ActionButton } from "../../components/common.slint";
+
+// 漏斗筛选弹层（带指向漏斗按钮的顶部小三角 + 快捷时间 + 搜索框）
+export component HistoryFilterPopover inherits Rectangle {
+    in property <length> anchor-center-x: 200px;
+    in property <[string]> time-labels: ["全部", "今天", "近7天", "近30天"];
+    in-out property <int> time-range-index: 0;
+    in-out property <string> search-text: "";
+    in property <int> matched-count: 0;
+    in property <bool> has-active-filter: false;
+
+    callback close-requested();
+    callback time-range-changed(int);
+    callback search-changed(string);
+
+    background: transparent;
+
+    TouchArea {
+        width: parent.width;
+        height: parent.height;
+        clicked => { root.close-requested(); }
+    }
+
+    popover-card := Rectangle {
+        property <length> pop-w: min(304px, parent.width - 48px);
+        x: max(24px, min(parent.width - 24px - pop-w, root.anchor-center-x - pop-w + 48px));
+        y: 72px + 48px;
+        width: pop-w;
+        height: 152px;
+        border-radius: 12px;
+        background: Palette.bg-card;
+        border-width: 1px;
+        border-color: Palette.border-control;
+
+        TouchArea {
+            width: parent.width;
+            height: parent.height;
+        }
+
+        Path {
+            x: clamp(root.anchor-center-x - popover-card.x - 8px, 18px, popover-card.width - 34px);
+            y: -8px;
+            width: 16px;
+            height: 8px;
+            commands: "M 0 8 L 8 0 L 16 8 Z";
+            fill: Palette.border-control;
+        }
+        Path {
+            x: clamp(root.anchor-center-x - popover-card.x - 7px, 19px, popover-card.width - 33px);
+            y: -6.5px;
+            width: 14px;
+            height: 7.5px;
+            commands: "M 0 7.5 L 7 0 L 14 7.5 Z";
+            fill: Palette.bg-card;
+        }
+
+        VerticalLayout {
+            padding-left: 14px;
+            padding-right: 14px;
+            padding-top: 12px;
+            padding-bottom: 12px;
+            spacing: 12px;
+
+            HorizontalLayout {
+                spacing: 4px;
+                alignment: space-between;
+
+                for tlabel[tidx] in root.time-labels: Rectangle {
+                    height: 30px;
+                    width: max(56px, t-lbl.preferred-width + 18px);
+                    border-radius: 7px;
+                    background: tidx == root.time-range-index
+                        ? Palette.accent
+                        : (t-ta.has-hover ? Palette.bg-row-subtle : transparent);
+
+                    t-lbl := Text {
+                        text: tlabel;
+                        font-size: 13px;
+                        font-weight: tidx == root.time-range-index ? 700 : 400;
+                        color: tidx == root.time-range-index
+                            ? #ffffff
+                            : (t-ta.has-hover ? Palette.text-primary : Palette.text-secondary);
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+
+                    t-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            if root.time-range-index != tidx {
+                                root.time-range-index = tidx;
+                                root.time-range-changed(tidx);
+                            }
+                        }
+                    }
+                }
+            }
+
+            Rectangle {
+                height: 1px;
+                background: Palette.border;
+            }
+
+            Rectangle {
+                height: 34px;
+                border-radius: 8px;
+                background: Palette.bg-row-subtle;
+                border-width: 1px;
+                border-color: search-ti.has-focus ? Palette.accent : transparent;
+
+                Image {
+                    x: 10px;
+                    y: (parent.height - self.height) / 2;
+                    width: 14px;
+                    height: 14px;
+                    source: @image-url("@/assets/icons/search.svg");
+                    colorize: Palette.text-muted;
+                    image-fit: contain;
+                }
+
+                Rectangle {
+                    x: 30px;
+                    y: 0px;
+                    width: parent.width - (root.search-text != "" ? 58px : 40px);
+                    height: parent.height;
+                    clip: true;
+
+                    if root.search-text == "": Text {
+                        x: 0px;
+                        y: 0px;
+                        width: parent.width;
+                        height: parent.height;
+                        text: "搜索内容、类型或时间";
+                        font-size: 13px;
+                        color: Palette.text-muted;
+                        vertical-alignment: center;
+                    }
+
+                    search-ti := TextInput {
+                        x: 0px;
+                        y: 0px;
+                        width: parent.width;
+                        height: parent.height;
+                        text <=> root.search-text;
+                        font-size: 13px;
+                        color: Palette.text-primary;
+                        single-line: true;
+                        vertical-alignment: center;
+                        edited => { root.search-changed(self.text); }
+                    }
+                }
+
+                if root.search-text != "": Rectangle {
+                    x: parent.width - 26px;
+                    y: 5px;
+                    width: 22px;
+                    height: 22px;
+                    border-radius: 5px;
+                    background: clr-s-ta.has-hover ? Palette.bg-tag : transparent;
+
+                    Image {
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        width: 12px;
+                        height: 12px;
+                        source: @image-url("@/assets/icons/x.svg");
+                        colorize: Palette.text-muted;
+                        image-fit: contain;
+                    }
+
+                    clr-s-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.search-text = "";
+                            root.search-changed("");
+                        }
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                height: 20px;
+                alignment: space-between;
+
+                Text {
+                    text: root.has-active-filter
+                        ? "已筛选：匹配 " + root.matched-count + " 条"
+                        : "当前展示全部时间（" + root.matched-count + " 条）";
+                    font-size: 12px;
+                    color: Palette.text-muted;
+                    vertical-alignment: center;
+                }
+
+                if root.has-active-filter: Rectangle {
+                    width: rst-lbl.preferred-width + 8px;
+                    height: 20px;
+                    border-radius: 4px;
+                    background: rst-ta.has-hover ? Palette.bg-plain-hover : transparent;
+
+                    rst-lbl := Text {
+                        text: "重置筛选";
+                        font-size: 12px;
+                        color: Palette.text-accent;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+
+                    rst-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.time-range-index = 0;
+                            root.search-text = "";
+                            root.time-range-changed(0);
+                            root.search-changed("");
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// 清空全部二次确认弹窗遮罩
+export component HistoryClearConfirmDialog inherits Rectangle {
+    in property <int> category-index: 0;
+    in property <[string]> category-labels: ["全部", "截图", "录屏", "贴图", "剪切板"];
+    in property <int> clear-count: 0;
+
+    callback cancel();
+    callback confirm();
+
+    background: #00000066;
+    border-radius: 16px;
+
+    TouchArea {
+        width: parent.width;
+        height: parent.height;
+        clicked => { root.cancel(); }
+    }
+
+    Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: min(400px, parent.width - 48px);
+        height: 184px;
+        border-radius: 14px;
+        background: Palette.bg-card;
+        border-width: 1px;
+        border-color: Palette.border-control;
+
+        TouchArea {
+            width: parent.width;
+            height: parent.height;
+        }
+
+        VerticalLayout {
+            padding: 20px;
+            spacing: 12px;
+
+            Text {
+                text: root.category-index == 0
+                    ? "确认清空全部历史记录？"
+                    : "确认清空全部「" + root.category-labels[root.category-index] + "」记录？";
+                font-size: 16px;
+                font-weight: 700;
+                color: Palette.text-primary;
+            }
+
+            Text {
+                text: root.category-index == 0
+                    ? "将永久删除全部 " + root.clear-count + " 条历史记录（含剪切板）及仓库内缓存文件（外部已保存的录屏视频和系统当前剪贴板不会受影响），此操作不可撤销。"
+                    : root.category-index == 2
+                    ? "将永久删除全部 " + root.clear-count + " 条录屏历史记录及缩略图（外部已保存的录屏视频不会受影响），此操作不可撤销。"
+                    : root.category-index == 4
+                    ? "将永久删除全部 " + root.clear-count + " 条剪切板历史记录及仓库内副本（系统当前剪贴板内容不会受影响），此操作不可撤销。"
+                    : "将永久删除全部 " + root.clear-count + " 条「" + root.category-labels[root.category-index] + "」记录及仓库内缓存文件，此操作不可撤销。";
+                font-size: 12px;
+                color: Palette.text-secondary;
+                wrap: word-wrap;
+            }
+
+            Rectangle {
+                vertical-stretch: 1;
+            }
+
+            HorizontalLayout {
+                alignment: end;
+                spacing: 10px;
+
+                ActionButton {
+                    text: "取消";
+                    min-w: 76px;
+                    btn-h: 32px;
+                    clicked => { root.cancel(); }
+                }
+
+                Rectangle {
+                    width: 96px;
+                    height: 32px;
+                    border-radius: 7px;
+                    background: confirm-ta.has-hover ? #dc2626 : Palette.danger;
+
+                    Text {
+                        text: "确认清空";
+                        font-size: 13px;
+                        color: #ffffff;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+
+                    confirm-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.confirm(); }
+                    }
+                }
+            }
+        }
+    }
+}

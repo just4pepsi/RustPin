@@ -3,15 +3,13 @@
 //! 分层架构：
 //! - [`layout`]：工具栏与选项弹层的纯跨平台常量、枚举与文案映射；
 //! - `ui/components/record_bar.slint`：无边框置顶 Slint 浮动控制条与选项弹层；
-//! - [`hud_state`]：独立后台线程异步 Raw Input 监听与键鼠提示状态机（零鼠标移动阻塞）；
-//! - [`hud_render`]：Windows 原生分层零拷贝 HUD 浮窗与视频帧统一合成渲染器；
+//! - [`hud`]：独立后台线程异步 Raw Input 监听、键鼠提示状态机与原生分层零拷贝 HUD 渲染；
 //! - [`annot_overlay`]：Windows 原生分层实时全功能标注浮窗（支持交互绘制与鼠标穿透双态）；
 //! - [`worker`]：独立后台 DXGI/GDI 采集与编码线程（含实时标注/马赛克烧录与另存为支持）；
 //! - `mod.rs`：会话生命周期管理、Slint 控制条事件分发与各层协作编排。
 
 mod annot_overlay;
-mod hud_render;
-mod hud_state;
+mod hud;
 mod layout;
 mod worker;
 
@@ -35,8 +33,7 @@ use crate::floating_ui::{
 use crate::theme::DANGER;
 
 use self::annot_overlay::RecordAnnotOverlay;
-use self::hud_render::{HudGlyphCache, InputHudOverlay};
-use self::hud_state::{InputHudShared, LowLevelInputHook};
+use self::hud::{HudGlyphCache, InputHudOverlay, InputHudShared, LowLevelInputHook};
 use self::layout::{
     audio_source_from_flags, format_elapsed, RecordPhase, RecordPopupKind, DELAY_LABELS,
     DELAY_PRESETS, FORMAT_SHORT_LABELS, FPS_LABELS, FPS_PRESETS,

@@ -135,7 +135,7 @@ pub struct AppConfig {
     pub pin_border_color: String,
     /// 贴图边框粗细（物理像素 `0..=6`，`0` 表示无边框，默认 `1`）。
     pub pin_border_width: u8,
-    /// 贴图四角圆角半径（物理像素 `0..=24`，`0` 表示直角，默认 `0`）。
+    /// 贴图与 F1 截图统一的圆角档位（`0..=100`，对应 `0..=200px` 物理圆角，`0` 表示直角）。
     pub pin_corner_radius: u8,
     pub pin_double_click: String,
     pub pin_default_topmost: bool,

@@ -1,0 +1,192 @@
+import { Palette } from "../../theme.slint";
+import { ToolbarSlotItem } from "common.slint";
+import { SystemAppearanceTab } from "system_tab.slint";
+import { ToolbarAppearanceTab } from "toolbar_tab.slint";
+
+export { ToolbarSlotItem }
+
+// Tab 1: 外观（双子 Tab：系统外观 / 工具栏外观）
+export component AppearancePage inherits Rectangle {
+    in-out property <int> sub-tab-index: 0; // 0 系统外观 1 工具栏外观
+    in-out property <bool> show-preview: false;
+    in-out property <int> toolbar-kind-index: 0; // 0 截图 1 录屏 2 演示
+
+    // 系统外观：主题、主题色、应用图标
+    in-out property <int> theme-mode-index: 0;
+    in-out property <string> theme-accent: "#2589FF";
+    in-out property <string> theme-accent-input: "#2589FF";
+    in-out property <float> accent-hue: 212.0;
+    in-out property <float> accent-sat: 0.85;
+    in-out property <float> accent-val: 1.0;
+    in-out property <color> accent-hue-color: #0077ff;
+    in-out property <string> app-icon-key: "default";
+    in property <image> icon-preset-0;
+    in property <image> icon-preset-1;
+    in property <image> icon-preset-2;
+    in property <image> icon-preset-3;
+    in property <image> icon-preset-4;
+    in property <image> icon-custom-preview;
+    in property <bool> has-custom-icon: false;
+
+    // 贴图外观：边框颜色、边框粗细、圆角
+    in-out property <string> pin-border-color: "";
+    in-out property <string> pin-border-color-input: "#2589FF";
+    in-out property <float> pin-border-hue: 212.0;
+    in-out property <float> pin-border-sat: 0.85;
+    in-out property <float> pin-border-val: 1.0;
+    in-out property <color> pin-border-hue-color: #0077ff;
+    in-out property <color> pin-border-preview-color: #2589ff;
+    in-out property <int> pin-border-width-index: 1;
+    in-out property <int> pin-corner-radius-index: 0;
+
+    // 工具栏外观：缩放、圆角与当前选中工具栏的按钮列表
+    in-out property <int> toolbar-scale: 100;
+    in-out property <int> toolbar-radius-index: 1;
+    in property <[ToolbarSlotItem]> visible-toolbar-items: [];
+    in property <[ToolbarSlotItem]> hidden-toolbar-items: [];
+
+    callback config-index-changed(string, int);
+    callback accent-selected(string);
+    callback accent-hsv-changed(float, float, float);
+    callback app-icon-selected(string);
+    callback browse-custom-icon();
+    callback pin-border-color-selected(string);
+    callback pin-border-hsv-changed(float, float, float);
+    callback toolbar-kind-changed(int);
+    callback toolbar-scale-changed(int);
+    callback toolbar-item-moved(int, int);
+    callback toolbar-item-hide(string);
+    callback toolbar-item-show(string);
+    callback reset-system-appearance();
+    callback reset-toolbar-appearance();
+
+    property <[string]> tab-labels: ["系统外观", "工具栏外观"];
+
+    background: transparent;
+
+    // 顶部下划线双 Tab：系统外观 / 工具栏外观
+    Rectangle {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: 40px;
+
+        Rectangle {
+            x: 0px;
+            y: parent.height - 1px;
+            width: parent.width;
+            height: 1px;
+            background: Palette.border;
+        }
+
+        HorizontalLayout {
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: parent.height;
+            spacing: 4px;
+            alignment: start;
+
+            for label[idx] in root.tab-labels: Rectangle {
+                width: max(76px, tab-lbl.preferred-width + 20px);
+                height: parent.height;
+                border-radius: 6px;
+                background: idx != root.sub-tab-index && tab-ta.has-hover
+                    ? Palette.bg-row-subtle
+                    : transparent;
+
+                tab-lbl := Text {
+                    x: 0px;
+                    y: 0px;
+                    width: parent.width;
+                    height: parent.height - 3px;
+                    text: label;
+                    font-size: 14px;
+                    font-weight: idx == root.sub-tab-index ? 700 : 400;
+                    color: idx == root.sub-tab-index
+                        ? Palette.text-accent
+                        : (tab-ta.has-hover ? Palette.text-primary : Palette.text-secondary);
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+
+                if idx == root.sub-tab-index: Rectangle {
+                    x: (parent.width - 28px) / 2;
+                    y: parent.height - 3px;
+                    width: 28px;
+                    height: 3px;
+                    border-radius: 2px;
+                    background: Palette.accent;
+                }
+
+                tab-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        if root.sub-tab-index != idx {
+                            root.sub-tab-index = idx;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if root.sub-tab-index == 0: SystemAppearanceTab {
+        x: 0px;
+        y: 52px;
+        width: parent.width;
+        height: parent.height - 52px;
+        theme-mode-index <=> root.theme-mode-index;
+        theme-accent <=> root.theme-accent;
+        theme-accent-input <=> root.theme-accent-input;
+        accent-hue <=> root.accent-hue;
+        accent-sat <=> root.accent-sat;
+        accent-val <=> root.accent-val;
+        accent-hue-color <=> root.accent-hue-color;
+        app-icon-key <=> root.app-icon-key;
+        icon-preset-0: root.icon-preset-0;
+        icon-preset-1: root.icon-preset-1;
+        icon-preset-2: root.icon-preset-2;
+        icon-preset-3: root.icon-preset-3;
+        icon-preset-4: root.icon-preset-4;
+        icon-custom-preview: root.icon-custom-preview;
+        has-custom-icon: root.has-custom-icon;
+        pin-border-color <=> root.pin-border-color;
+        pin-border-color-input <=> root.pin-border-color-input;
+        pin-border-hue <=> root.pin-border-hue;
+        pin-border-sat <=> root.pin-border-sat;
+        pin-border-val <=> root.pin-border-val;
+        pin-border-hue-color <=> root.pin-border-hue-color;
+        pin-border-preview-color <=> root.pin-border-preview-color;
+        pin-border-width-index <=> root.pin-border-width-index;
+        pin-corner-radius-index <=> root.pin-corner-radius-index;
+        config-index-changed(k, idx) => { root.config-index-changed(k, idx); }
+        accent-selected(hex) => { root.accent-selected(hex); }
+        accent-hsv-changed(h, s, v) => { root.accent-hsv-changed(h, s, v); }
+        app-icon-selected(k) => { root.app-icon-selected(k); }
+        browse-custom-icon => { root.browse-custom-icon(); }
+        pin-border-color-selected(hex) => { root.pin-border-color-selected(hex); }
+        pin-border-hsv-changed(h, s, v) => { root.pin-border-hsv-changed(h, s, v); }
+        reset-system-appearance => { root.reset-system-appearance(); }
+    }
+
+    if root.sub-tab-index == 1: ToolbarAppearanceTab {
+        x: 0px;
+        y: 52px;
+        width: parent.width;
+        height: parent.height - 52px;
+        show-preview <=> root.show-preview;
+        toolbar-kind-index <=> root.toolbar-kind-index;
+        toolbar-scale <=> root.toolbar-scale;
+        toolbar-radius-index <=> root.toolbar-radius-index;
+        visible-toolbar-items: root.visible-toolbar-items;
+        hidden-toolbar-items: root.hidden-toolbar-items;
+        config-index-changed(k, idx) => { root.config-index-changed(k, idx); }
+        toolbar-kind-changed(idx) => { root.toolbar-kind-changed(idx); }
+        toolbar-scale-changed(v) => { root.toolbar-scale-changed(v); }
+        toolbar-item-moved(from, to) => { root.toolbar-item-moved(from, to); }
+        toolbar-item-hide(k) => { root.toolbar-item-hide(k); }
+        toolbar-item-show(k) => { root.toolbar-item-show(k); }
+        reset-toolbar-appearance => { root.reset-toolbar-appearance(); }
+    }
+}

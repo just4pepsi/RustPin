@@ -7,11 +7,9 @@
 //!   （零 DWM 阻塞、仅回读选区子纹理、静止帧自动跳过），不可用或设备丢失时自动回落常驻 DIB GDI；
 //!   非 Windows 平台使用 `xcap` 缓存显示器句柄采集。
 
-#[cfg(target_os = "windows")]
-mod dxgi_region;
 pub mod error;
 #[cfg(target_os = "windows")]
-mod gdi_region;
+mod region;
 
 use rustpin_core::{virtual_bounds, CapturedFrame, MonitorInfo, PhysicalRect};
 use tracing::{debug, warn};
@@ -22,8 +20,8 @@ pub use error::CaptureError;
 
 #[cfg(target_os = "windows")]
 enum WinRecorderBackend {
-    Dxgi(dxgi_region::DxgiRegionCapturer),
-    Gdi(gdi_region::GdiRegionCapturer),
+    Dxgi(region::DxgiRegionCapturer),
+    Gdi(region::GdiRegionCapturer),
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -49,11 +47,11 @@ impl RecordingCapturer {
         }
         #[cfg(target_os = "windows")]
         {
-            let backend = match dxgi_region::DxgiRegionCapturer::new(bounds) {
+            let backend = match region::DxgiRegionCapturer::new(bounds) {
                 Ok(dxgi) => WinRecorderBackend::Dxgi(dxgi),
                 Err(err) => {
                     warn!("DXGI recording unavailable, falling back to persistent GDI: {err}");
-                    WinRecorderBackend::Gdi(gdi_region::GdiRegionCapturer::new(bounds)?)
+                    WinRecorderBackend::Gdi(region::GdiRegionCapturer::new(bounds)?)
                 }
             };
             Ok(Self { bounds, backend })
@@ -111,7 +109,7 @@ impl RecordingCapturer {
                     Ok(fresh) => Ok(fresh),
                     Err(err) => {
                         warn!("DXGI capture lost ({err}), attempting reconnect");
-                        if let Ok(rebuilt) = dxgi_region::DxgiRegionCapturer::new(self.bounds) {
+                        if let Ok(rebuilt) = region::DxgiRegionCapturer::new(self.bounds) {
                             self.backend = WinRecorderBackend::Dxgi(rebuilt);
                             if let WinRecorderBackend::Dxgi(d) = &mut self.backend {
                                 if let Ok(fresh) = d.capture_into(dst, draw_cursor) {
@@ -120,7 +118,7 @@ impl RecordingCapturer {
                             }
                         }
                         warn!("DXGI reconnect failed, switching to persistent GDI fallback");
-                        let mut gdi = gdi_region::GdiRegionCapturer::new(self.bounds)?;
+                        let mut gdi = region::GdiRegionCapturer::new(self.bounds)?;
                         let fresh = gdi.capture_into(dst, draw_cursor)?;
                         self.backend = WinRecorderBackend::Gdi(gdi);
                         Ok(fresh)
@@ -195,7 +193,7 @@ pub fn capture_region(bounds: PhysicalRect) -> Result<CapturedFrame, CaptureErro
     }
     #[cfg(target_os = "windows")]
     {
-        let mut capturer = gdi_region::GdiRegionCapturer::new(bounds)?;
+        let mut capturer = region::GdiRegionCapturer::new(bounds)?;
         let mut frame = CapturedFrame {
             bounds,
             bgra: Vec::new(),

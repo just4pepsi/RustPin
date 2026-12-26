@@ -263,7 +263,7 @@ impl OverlayShared {
         let mut core = self.core.take()?;
         let outcome = self.outcome.take();
         let prefs = core.session.export_annotation_prefs();
-        let corner_radius = core.session.capture_corner_radius * 2;
+        let corner_level = core.session.capture_corner_radius;
         let mut snapshot = core.pin_viewport.take().map_or_else(
             || {
                 std::mem::replace(
@@ -286,6 +286,6 @@ impl OverlayShared {
                 .name("rustpin-drop-overlay".into())
                 .spawn(move || drop(monitors));
         }
-        Some((snapshot, outcome, prefs, corner_radius))
+        Some((snapshot, outcome, prefs, corner_level))
     }
 }

@@ -1,0 +1,328 @@
+import { ScrollView } from "std-widgets.slint";
+import { Palette } from "../../theme.slint";
+import { ActionButton, SectionCard, SettingRow } from "../../components/common.slint";
+import {
+    AccentSwatch,
+    DragIntSlider,
+    HsvPaletteButton,
+    IconOptionBtn,
+    SegmentGroup,
+} from "common.slint";
+import { PinAppearancePreview } from "pin_preview.slint";
+
+// 外观子分页 0：系统外观（主题 / 主题色 / 应用图标 / 贴图外观 / 恢复默认）
+export component SystemAppearanceTab inherits ScrollView {
+    in-out property <int> theme-mode-index: 0;
+    in-out property <string> theme-accent: "#2589FF";
+    in-out property <string> theme-accent-input: "#2589FF";
+    in-out property <float> accent-hue: 212.0;
+    in-out property <float> accent-sat: 0.85;
+    in-out property <float> accent-val: 1.0;
+    in-out property <color> accent-hue-color: #0077ff;
+    in-out property <string> app-icon-key: "default";
+    in property <image> icon-preset-0;
+    in property <image> icon-preset-1;
+    in property <image> icon-preset-2;
+    in property <image> icon-preset-3;
+    in property <image> icon-preset-4;
+    in property <image> icon-custom-preview;
+    in property <bool> has-custom-icon: false;
+
+    in-out property <string> pin-border-color: "";
+    in-out property <string> pin-border-color-input: "#2589FF";
+    in-out property <float> pin-border-hue: 212.0;
+    in-out property <float> pin-border-sat: 0.85;
+    in-out property <float> pin-border-val: 1.0;
+    in-out property <color> pin-border-hue-color: #0077ff;
+    in-out property <color> pin-border-preview-color: #2589ff;
+    in-out property <int> pin-border-width-index: 1;
+    in-out property <int> pin-corner-radius-index: 0;
+
+    callback config-index-changed(string, int);
+    callback accent-selected(string);
+    callback accent-hsv-changed(float, float, float);
+    callback app-icon-selected(string);
+    callback browse-custom-icon();
+    callback pin-border-color-selected(string);
+    callback pin-border-hsv-changed(float, float, float);
+    callback reset-system-appearance();
+
+    property <[string]> accent-hexes: [
+        "#2589FF", "#6366F1", "#10B981", "#06B6D4", "#F59E0B", "#F43F5E",
+    ];
+    property <[color]> accent-colors: [
+        #2589ff, #6366f1, #10b981, #06b6d4, #f59e0b, #f43f5e,
+    ];
+    property <bool> is-custom-accent:
+        root.theme-accent != "#2589FF"
+        && root.theme-accent != "#6366F1"
+        && root.theme-accent != "#10B981"
+        && root.theme-accent != "#06B6D4"
+        && root.theme-accent != "#F59E0B"
+        && root.theme-accent != "#F43F5E";
+
+    property <[string]> pin-color-hexes: [
+        "#2589FF", "#10B981", "#F59E0B", "#F43F5E", "#FFFFFF",
+    ];
+    property <[color]> pin-color-swatches: [
+        #2589ff, #10b981, #f59e0b, #f43f5e, #ffffff,
+    ];
+    property <bool> is-custom-pin-color:
+        root.pin-border-color != ""
+        && root.pin-border-color != "#2589FF"
+        && root.pin-border-color != "#10B981"
+        && root.pin-border-color != "#F59E0B"
+        && root.pin-border-color != "#F43F5E"
+        && root.pin-border-color != "#FFFFFF";
+    property <color> pin-effective-border-color:
+        root.pin-border-color == "" ? Palette.accent : root.pin-border-preview-color;
+
+    VerticalLayout {
+        width: parent.width - 14px;
+        alignment: start;
+        spacing: 12px;
+        padding-bottom: 14px;
+
+        SectionCard {
+            title: "系统外观";
+
+            SettingRow {
+                title: "主题";
+
+                SegmentGroup {
+                    labels: ["跟随系统", "浅色", "深色"];
+                    current-index <=> root.theme-mode-index;
+                    selected(idx) => { root.config-index-changed("theme_mode", idx); }
+                }
+            }
+
+            SettingRow {
+                title: "主题色";
+
+                HorizontalLayout {
+                    height: 28px;
+                    spacing: 8px;
+                    alignment: end;
+
+                    for c[idx] in root.accent-colors: AccentSwatch {
+                        swatch: c;
+                        selected: root.theme-accent == root.accent-hexes[idx];
+                        clicked => {
+                            root.theme-accent = root.accent-hexes[idx];
+                            root.theme-accent-input = root.accent-hexes[idx];
+                            root.accent-selected(root.accent-hexes[idx]);
+                        }
+                    }
+
+                    HsvPaletteButton {
+                        active: root.is-custom-accent;
+                        preview-color: Palette.accent;
+                        hex-input <=> root.theme-accent-input;
+                        hue <=> root.accent-hue;
+                        sat <=> root.accent-sat;
+                        val <=> root.accent-val;
+                        hue-color <=> root.accent-hue-color;
+                        hsv-changed(h, s, v) => { root.accent-hsv-changed(h, s, v); }
+                        hex-confirmed(hex) => { root.accent-selected(hex); }
+                    }
+                }
+            }
+
+            SettingRow {
+                title: "应用图标";
+                divider: false;
+
+                HorizontalLayout {
+                    height: 32px;
+                    spacing: 8px;
+                    alignment: end;
+
+                    IconOptionBtn {
+                        icon-src: root.icon-preset-0;
+                        selected: root.app-icon-key == "default";
+                        clicked => { root.app-icon-selected("default"); }
+                    }
+
+                    IconOptionBtn {
+                        icon-src: root.icon-preset-1;
+                        selected: root.app-icon-key == "light";
+                        dark-bg: true;
+                        clicked => { root.app-icon-selected("light"); }
+                    }
+
+                    IconOptionBtn {
+                        icon-src: root.icon-preset-2;
+                        selected: root.app-icon-key == "violet";
+                        clicked => { root.app-icon-selected("violet"); }
+                    }
+
+                    IconOptionBtn {
+                        icon-src: root.icon-preset-3;
+                        selected: root.app-icon-key == "emerald";
+                        clicked => { root.app-icon-selected("emerald"); }
+                    }
+
+                    IconOptionBtn {
+                        icon-src: root.icon-preset-4;
+                        selected: root.app-icon-key == "coral";
+                        clicked => { root.app-icon-selected("coral"); }
+                    }
+
+                    Rectangle {
+                        width: 32px;
+                        height: 32px;
+                        border-radius: 8px;
+                        background: root.app-icon-key == "custom"
+                            ? Palette.bg-nav-active
+                            : (custom-icon-ta.has-hover ? Palette.bg-btn-hover : Palette.bg-row-subtle);
+                        border-width: root.app-icon-key == "custom" ? 1.5px : 1px;
+                        border-color: root.app-icon-key == "custom"
+                            ? Palette.accent
+                            : (custom-icon-ta.has-hover ? Palette.accent.with-alpha(0.5) : Palette.border);
+
+                        if root.has-custom-icon && root.app-icon-key == "custom": Image {
+                            width: 22px;
+                            height: 22px;
+                            source: root.icon-custom-preview;
+                            image-fit: contain;
+                        }
+
+                        if !(root.has-custom-icon && root.app-icon-key == "custom"): Image {
+                            width: 16px;
+                            height: 16px;
+                            source: @image-url("@/assets/icons/image-plus.svg");
+                            colorize: Palette.text-primary;
+                            image-fit: contain;
+                        }
+
+                        custom-icon-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.browse-custom-icon(); }
+                        }
+                    }
+                }
+            }
+        }
+
+        SectionCard {
+            title: "贴图外观";
+
+            PinAppearancePreview {
+                pin-border-width: root.pin-border-width-index;
+                corner-level: root.pin-corner-radius-index;
+                pin-border-color: root.pin-effective-border-color;
+                preview-icon: root.app-icon-key == "custom" && root.has-custom-icon
+                    ? root.icon-custom-preview
+                    : root.icon-preset-0;
+            }
+
+            SettingRow {
+                title: "边框颜色";
+
+                HorizontalLayout {
+                    height: 28px;
+                    spacing: 8px;
+                    alignment: end;
+
+                    Rectangle {
+                        height: 28px;
+                        width: follow-lbl.preferred-width + 16px;
+                        border-radius: 6px;
+                        background: root.pin-border-color == ""
+                            ? Palette.bg-nav-active
+                            : (follow-ta.has-hover ? Palette.bg-btn-hover : Palette.bg-row-subtle);
+                        border-width: 1px;
+                        border-color: root.pin-border-color == ""
+                            ? Palette.accent.with-alpha(0.45)
+                            : Palette.border-control;
+
+                        follow-lbl := Text {
+                            width: parent.width;
+                            height: parent.height;
+                            text: "跟随主题";
+                            font-size: 12px;
+                            font-weight: root.pin-border-color == "" ? 600 : 400;
+                            color: root.pin-border-color == "" ? Palette.text-accent : Palette.text-secondary;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+
+                        follow-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.pin-border-color = "";
+                                root.pin-border-color-selected("");
+                            }
+                        }
+                    }
+
+                    for c[idx] in root.pin-color-swatches: AccentSwatch {
+                        swatch: c;
+                        selected: root.pin-border-color == root.pin-color-hexes[idx];
+                        light-border: idx == 4;
+                        check-tint: idx == 4 ? #1b2430 : #ffffff;
+                        clicked => {
+                            root.pin-border-color = root.pin-color-hexes[idx];
+                            root.pin-border-color-input = root.pin-color-hexes[idx];
+                            root.pin-border-color-selected(root.pin-color-hexes[idx]);
+                        }
+                    }
+
+                    HsvPaletteButton {
+                        active: root.is-custom-pin-color;
+                        preview-color: root.pin-border-preview-color;
+                        hex-input <=> root.pin-border-color-input;
+                        hue <=> root.pin-border-hue;
+                        sat <=> root.pin-border-sat;
+                        val <=> root.pin-border-val;
+                        hue-color <=> root.pin-border-hue-color;
+                        swatch-border: true;
+                        hsv-changed(h, s, v) => { root.pin-border-hsv-changed(h, s, v); }
+                        hex-confirmed(hex) => { root.pin-border-color-selected(hex); }
+                    }
+                }
+            }
+
+            SettingRow {
+                title: "边框粗细";
+
+                DragIntSlider {
+                    value <=> root.pin-border-width-index;
+                    max-value: 6;
+                    value-label: root.pin-border-width-index <= 0
+                        ? "无"
+                        : root.pin-border-width-index + "px";
+                    changed(v) => { root.config-index-changed("pin_border_width", v); }
+                }
+            }
+
+            SettingRow {
+                title: "边框圆角";
+                divider: false;
+
+                DragIntSlider {
+                    value <=> root.pin-corner-radius-index;
+                    max-value: 100;
+                    value-label: root.pin-corner-radius-index <= 0
+                        ? "直角"
+                        : clamp(root.pin-corner-radius-index, 0, 100) + "";
+                    changed(v) => { root.config-index-changed("pin_corner_radius", v); }
+                }
+            }
+        }
+
+        // 系统外观专属恢复默认（仅恢复主题、主题色、应用图标与贴图外观）
+        HorizontalLayout {
+            alignment: end;
+
+            ActionButton {
+                text: "恢复默认";
+                has-icon: true;
+                icon-src: @image-url("@/assets/icons/rotate-ccw.svg");
+                min-w: 96px;
+                btn-h: 32px;
+                clicked => { root.reset-system-appearance(); }
+            }
+        }
+    }
+}

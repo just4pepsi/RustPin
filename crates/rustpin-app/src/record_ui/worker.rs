@@ -24,8 +24,7 @@ use rustpin_platform::local_datetime_stamp;
 use rustpin_recorder::{AudioSource, GifRecorder, Mp4Recorder, RecordConfig, RecordFormat};
 use tracing::{error, info, warn};
 
-use super::hud_render::{draw_hud_onto_frame, HudGlyphCache};
-use super::hud_state::InputHudShared;
+use super::hud::{draw_hud_onto_frame, HudGlyphCache, InputHudShared};
 
 /// GIF 没有帧间压缩，采集/编码帧率上限（体积约束）。
 const GIF_MAX_FPS: u32 = 15;

@@ -2,46 +2,46 @@ import { Palette, ToolbarSpec, TooltipHost } from "theme.slint";
 import { ActionButton, NavItem, Tag } from "components/common.slint";
 import { SelectOption } from "components/inputs.slint";
 import { SystemPage } from "pages/system_page.slint";
-import { AppearancePage, ToolbarSlotItem } from "pages/appearance_page.slint";
+import { AppearancePage, ToolbarSlotItem } from "pages/appearance/appearance_page.slint";
 import { SavePage } from "pages/save_page.slint";
 import { OcrPage } from "pages/ocr_page.slint";
 import { TranslatePage } from "pages/translate_page.slint";
 import { ShortcutsPage, ShortcutRowData } from "pages/shortcuts_page.slint";
-import { HistoryPage, HistoryItem } from "pages/history_page.slint";
+import { HistoryPage, HistoryItem } from "pages/history/history_page.slint";
 import { AboutPage } from "pages/about_page.slint";
-import { TopBanner } from "components/top_banner.slint";
-import { CountdownOverlay } from "components/countdown.slint";
-import { ToastCard } from "components/toast_card.slint";
+import { TopBanner } from "floating/top_banner.slint";
+import { CountdownOverlay } from "floating/countdown.slint";
+import { ToastCard } from "floating/toast_card.slint";
 import {
     TranslateWindow,
     TranslateWordBox,
     TranslateOverlayBox,
-} from "translate_window.slint";
+} from "windows/translate_window.slint";
 import {
     ClipboardPopupWindow,
     ClipboardPopupItem,
-} from "clipboard_popup_window.slint";
-import { QuickTranslateWindow } from "quick_translate_window.slint";
+} from "windows/clipboard_popup_window.slint";
+import { QuickTranslateWindow } from "windows/quick_translate_window.slint";
 import {
     TranslateChatItem,
     TranslateSessionItem,
-} from "components/quick_translate_chat.slint";
-import { RecordResultWindow } from "record_result_window.slint";
-import { PinWindow } from "pin_window.slint";
-import { PinMenuWindow } from "pin_menu.slint";
+} from "components/quick_translate/quick_translate_chat.slint";
+import { RecordResultWindow } from "windows/record_result_window.slint";
+import { PinWindow } from "windows/pin_window.slint";
+import { PinMenuWindow } from "floating/pin_menu.slint";
 import {
     RecordBarSlot,
     RecordBarWindow,
     RecordPopupWindow,
-} from "components/record_bar.slint";
+} from "floating/record_bar.slint";
 import {
     StitchBarWindow,
     StitchPreviewWindow,
-} from "components/stitch_bar.slint";
-import { ImageEditorWindow } from "image_editor_window.slint";
-import { OverlayWindow } from "overlay_window.slint";
-import { HollowEdgeWindow } from "components/hollow_edge.slint";
-import { HudOverlayWindow } from "components/hud_overlay.slint";
+} from "floating/stitch_bar.slint";
+import { ImageEditorWindow } from "windows/image_editor_window.slint";
+import { OverlayWindow } from "windows/overlay_window.slint";
+import { HollowEdgeWindow } from "floating/hollow_edge.slint";
+import { HudOverlayWindow } from "floating/hud_overlay.slint";
 
 export {
     Palette,
