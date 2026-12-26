@@ -921,7 +921,7 @@ impl OverlayShared {
                 core.session.toggle_color_format();
                 self.mark_dirty();
             }
-            OverlayKey::Char(',' | '.') if !ctrl_down => {
+            OverlayKey::Char(ch) if !ctrl_down && is_history_shortcut_char(ch) => {
                 self.finish(CaptureOutcome::OpenHistory);
             }
             // WASD 逐像素微调光标位置，便于精准取色与对齐。
@@ -997,6 +997,11 @@ impl OverlayShared {
     }
 }
 
+/// 判断字符是否为截图蒙层触发「查看历史记录」的逗号/句号键（同时兼容中英文标点）。
+fn is_history_shortcut_char(ch: char) -> bool {
+    matches!(ch, ',' | '，' | '.' | '。' | '．')
+}
+
 #[cfg(not(target_os = "windows"))]
 fn overlay_key_to_vk(key: OverlayKey) -> Option<u32> {
     match key {
@@ -1017,8 +1022,8 @@ fn overlay_key_to_vk(key: OverlayKey) -> Option<u32> {
             } else {
                 match ch {
                     ' ' => Some(0x20),
-                    ',' => Some(0xBC),
-                    '.' => Some(0xBE),
+                    ',' | '，' => Some(0xBC),
+                    '.' | '。' | '．' => Some(0xBE),
                     '-' => Some(0xBD),
                     '=' => Some(0xBB),
                     '[' => Some(0xDB),
@@ -1033,5 +1038,23 @@ fn overlay_key_to_vk(key: OverlayKey) -> Option<u32> {
             }
         }
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_history_shortcut_char;
+
+    #[test]
+    fn history_shortcut_accepts_english_and_chinese_punctuation() {
+        for ch in [',', '，', '.', '。', '．'] {
+            assert!(is_history_shortcut_char(ch), "expected {ch:?} to match");
+        }
+        for ch in ['<', '《', '>', '》', '、', 'a', ' '] {
+            assert!(
+                !is_history_shortcut_char(ch),
+                "expected {ch:?} not to match"
+            );
+        }
     }
 }

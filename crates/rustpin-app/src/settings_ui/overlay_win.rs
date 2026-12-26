@@ -20,13 +20,14 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::Ime::{
-    ImmGetContext, ImmReleaseContext, ImmSetCompositionWindow, CFS_POINT, COMPOSITIONFORM,
+    ImmGetContext, ImmGetVirtualKey, ImmReleaseContext, ImmSetCompositionWindow, CFS_POINT,
+    COMPOSITIONFORM,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetCapture, GetKeyState, RegisterHotKey, ReleaseCapture, SetCapture, SetFocus,
-    UnregisterHotKey, HOT_KEY_MODIFIERS, VK_BACK, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END,
-    VK_ESCAPE, VK_F2, VK_HOME, VK_LEFT, VK_MENU, VK_NEXT, VK_OEM_COMMA, VK_OEM_MINUS,
-    VK_OEM_PERIOD, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_TAB, VK_UP,
+    GetCapture, GetKeyState, MapVirtualKeyW, RegisterHotKey, ReleaseCapture, SetCapture, SetFocus,
+    UnregisterHotKey, HOT_KEY_MODIFIERS, MAPVK_VSC_TO_VK, VK_BACK, VK_CONTROL, VK_DELETE, VK_DOWN,
+    VK_END, VK_ESCAPE, VK_F2, VK_HOME, VK_LEFT, VK_MENU, VK_NEXT, VK_OEM_COMMA, VK_OEM_MINUS,
+    VK_OEM_PERIOD, VK_PRIOR, VK_PROCESSKEY, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_TAB, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, LoadCursorW, RegisterClassW, SetCursor,
@@ -220,6 +221,7 @@ pub(in super::super) struct OverlaySlot {
     refresh_worker: Option<RefreshWorkerState>,
     refresh_active: bool,
     pending_high_surrogate: Option<u16>,
+    suppress_next_ime_history_char: bool,
 }
 
 impl Drop for OverlaySlot {
@@ -334,6 +336,75 @@ fn map_vk_key(vk: u16, allow_printable: bool) -> Option<OverlayKey> {
         x if allow_printable && x == VK_OEM_PERIOD.0 => Some(OverlayKey::Char('.')),
         _ => None,
     }
+}
+
+fn is_history_shortcut_vk(vk: u16) -> bool {
+    vk == VK_OEM_COMMA.0 || vk == VK_OEM_PERIOD.0
+}
+
+/// 将中文输入法上屏的逗号/句号字符映射为对应的 Win32 虚拟键码。
+fn ime_history_char_to_vk(ch: char) -> Option<u16> {
+    match ch {
+        '，' => Some(VK_OEM_COMMA.0),
+        '。' | '．' => Some(VK_OEM_PERIOD.0),
+        _ => None,
+    }
+}
+
+/// 从 `ImmGetVirtualKey` 与硬件扫描码反查结果中还原历史快捷键虚拟键码。
+fn resolve_ime_history_vk_from(vk: u16, imm_vk: u32, scancode_vk: u32) -> u16 {
+    if vk != VK_PROCESSKEY.0 {
+        return vk;
+    }
+    let candidate = if imm_vk != 0 && imm_vk != u32::from(VK_PROCESSKEY.0) {
+        imm_vk as u16
+    } else {
+        scancode_vk as u16
+    };
+    if is_history_shortcut_vk(candidate) {
+        candidate
+    } else {
+        vk
+    }
+}
+
+/// 中文输入法开启时，按下 `,` / `.` 在 `WM_KEYDOWN` 中常以 `VK_PROCESSKEY` 到达；
+/// 优先查 `ImmGetVirtualKey`，若已被 `TranslateMessage` 消费则用 `lParam` 扫描码反查物理键位。
+fn resolve_ime_history_vk(hwnd: HWND, vk: u16, lparam: LPARAM) -> u16 {
+    if vk != VK_PROCESSKEY.0 {
+        return vk;
+    }
+    let imm_vk = unsafe { ImmGetVirtualKey(hwnd) };
+    let is_extended = (lparam.0 & (1 << 24)) != 0;
+    let scancode = ((lparam.0 >> 16) & 0xFF) as u32;
+    let scancode_vk = if !is_extended && scancode != 0 {
+        unsafe { MapVirtualKeyW(scancode, MAPVK_VSC_TO_VK) }
+    } else {
+        0
+    };
+    resolve_ime_history_vk_from(vk, imm_vk, scancode_vk)
+}
+
+fn set_suppress_next_ime_history_char(suppress: bool) {
+    SLINT_CTX.with(|ctx_slot| {
+        if let Ok(mut borrow) = ctx_slot.try_borrow_mut() {
+            if let Some(slot) = borrow.as_mut().and_then(|ctx| ctx.overlay_slot.as_mut()) {
+                slot.suppress_next_ime_history_char = suppress;
+            }
+        }
+    });
+}
+
+fn take_suppress_next_ime_history_char() -> bool {
+    SLINT_CTX.with(|ctx_slot| {
+        let Ok(mut borrow) = ctx_slot.try_borrow_mut() else {
+            return false;
+        };
+        let Some(slot) = borrow.as_mut().and_then(|ctx| ctx.overlay_slot.as_mut()) else {
+            return false;
+        };
+        std::mem::take(&mut slot.suppress_next_ime_history_char)
+    })
 }
 
 /// 隐藏当前 GDI 蒙层窗口并归还复用池（零黑屏、零闪烁、不销毁窗口与 DIB）。
@@ -724,6 +795,7 @@ pub(in super::super) fn open_overlay_on_slint_thread(shared: Arc<Mutex<OverlaySh
                 refresh_worker: None,
                 refresh_active: false,
                 pending_high_surrogate: None,
+                suppress_next_ime_history_char: false,
             });
         }
     });
@@ -1037,10 +1109,29 @@ unsafe extern "system" fn overlay_wnd_proc(
             let Some((id, _, _, shared)) = lookup_hwnd_context(hwnd) else {
                 return LRESULT(0);
             };
+            let ctrl = GetKeyState(VK_CONTROL.0 as i32) < 0;
+            let alt = GetKeyState(VK_MENU.0 as i32) < 0;
             let shift = GetKeyState(VK_SHIFT.0 as i32) < 0;
+            let suppressed = take_suppress_next_ime_history_char();
             let effects = match shared.lock() {
-                Ok(mut g) if !g.is_finished() && g.is_text_input_active() => {
-                    g.key_down(OverlayKey::Char(ch), false, shift)
+                Ok(mut g) if !g.is_finished() => {
+                    if g.is_text_input_active() {
+                        g.key_down(OverlayKey::Char(ch), false, shift)
+                    } else if !suppressed && !ctrl && !alt {
+                        // 兜底处理未携带物理扫描码的虚拟键盘或输入法直出中文逗号/句号。
+                        let Some(mapped_vk) = ime_history_char_to_vk(ch) else {
+                            return LRESULT(0);
+                        };
+                        if let Some(sys_eff) =
+                            g.dispatch_system_key(u32::from(mapped_vk), false, false, shift)
+                        {
+                            sys_eff
+                        } else {
+                            g.key_down(OverlayKey::Char(ch), false, shift)
+                        }
+                    } else {
+                        return LRESULT(0);
+                    }
                 }
                 _ => return LRESULT(0),
             };
@@ -1064,27 +1155,41 @@ unsafe extern "system" fn overlay_wnd_proc(
             let Some((id, _, _, shared)) = lookup_hwnd_context(hwnd) else {
                 return LRESULT(0);
             };
+            set_suppress_next_ime_history_char(false);
             let ctrl = GetKeyState(VK_CONTROL.0 as i32) < 0;
             let alt = GetKeyState(VK_MENU.0 as i32) < 0;
             let shift = GetKeyState(VK_SHIFT.0 as i32) < 0;
             let vk = wparam.0 as u16;
-            let effects = match shared.lock() {
+            let (effects, resolved_from_ime) = match shared.lock() {
                 Ok(mut g) if !g.is_finished() => {
-                    if let Some(sys_eff) = g.dispatch_system_key(u32::from(vk), ctrl, alt, shift) {
-                        sys_eff
+                    let effective_vk = if msg == WM_KEYDOWN && !g.is_text_input_active() {
+                        resolve_ime_history_vk(hwnd, vk, lparam)
+                    } else {
+                        vk
+                    };
+                    let resolved = effective_vk != vk;
+                    if let Some(sys_eff) =
+                        g.dispatch_system_key(u32::from(effective_vk), ctrl, alt, shift)
+                    {
+                        (sys_eff, resolved)
                     } else if msg == WM_SYSKEYDOWN {
                         return LRESULT(0);
                     } else {
                         // 文字输入态下仅在按下 Ctrl 时拦截字母/数字键，其余可打印字符交由 WM_CHAR 上屏（兼容中文输入法与 Shift 符号）。
                         let allow_printable = ctrl || !g.is_text_input_active();
-                        let Some(key) = map_vk_key(vk, allow_printable) else {
+                        let Some(key) = map_vk_key(effective_vk, allow_printable) else {
                             return LRESULT(0);
                         };
-                        g.key_down(key, ctrl, shift)
+                        (g.key_down(key, ctrl, shift), resolved)
                     }
                 }
                 _ => return LRESULT(0),
             };
+            // 若本次由 `VK_PROCESSKEY` 还原触发但未结束会话（如先取消实时刷新或命中改绑系统快捷键），
+            // 抑制紧随其后的 `WM_CHAR('，'/'。')`，防止单次按键重复触发。
+            if resolved_from_ime && !effects.finish {
+                set_suppress_next_ime_history_char(true);
+            }
             apply_overlay_effects(id, effects);
             LRESULT(0)
         }
@@ -1115,5 +1220,45 @@ unsafe extern "system" fn overlay_wnd_proc(
             DefWindowProcW(hwnd, msg, wparam, lparam)
         }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ime_history_char_to_vk, resolve_ime_history_vk_from};
+    use windows::Win32::UI::Input::KeyboardAndMouse::{VK_OEM_COMMA, VK_OEM_PERIOD, VK_PROCESSKEY};
+
+    #[test]
+    fn ime_history_char_maps_chinese_comma_and_period() {
+        assert_eq!(ime_history_char_to_vk('，'), Some(VK_OEM_COMMA.0));
+        assert_eq!(ime_history_char_to_vk('。'), Some(VK_OEM_PERIOD.0));
+        assert_eq!(ime_history_char_to_vk('．'), Some(VK_OEM_PERIOD.0));
+        assert_eq!(ime_history_char_to_vk(','), None);
+        assert_eq!(ime_history_char_to_vk('.'), None);
+        assert_eq!(ime_history_char_to_vk('《'), None);
+    }
+
+    #[test]
+    fn resolve_ime_history_vk_prefers_imm_then_scancode_fallback() {
+        let proc_vk = VK_PROCESSKEY.0;
+        assert_eq!(
+            resolve_ime_history_vk_from(proc_vk, u32::from(VK_OEM_COMMA.0), 0),
+            VK_OEM_COMMA.0
+        );
+        assert_eq!(
+            resolve_ime_history_vk_from(proc_vk, u32::from(proc_vk), u32::from(VK_OEM_COMMA.0)),
+            VK_OEM_COMMA.0
+        );
+        assert_eq!(
+            resolve_ime_history_vk_from(proc_vk, 0, u32::from(VK_OEM_PERIOD.0)),
+            VK_OEM_PERIOD.0
+        );
+        // 非逗号/句号按键不应被改写，保留 VK_PROCESSKEY。
+        assert_eq!(
+            resolve_ime_history_vk_from(proc_vk, b'A' as u32, b'A' as u32),
+            proc_vk
+        );
+        // 非 VK_PROCESSKEY 保持原样。
+        assert_eq!(resolve_ime_history_vk_from(b'W' as u16, 0, 0), b'W' as u16);
     }
 }
