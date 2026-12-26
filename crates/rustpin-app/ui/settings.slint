@@ -2,6 +2,7 @@ import { Palette, ToolbarSpec, TooltipHost } from "theme.slint";
 import { ActionButton, NavItem, Tag } from "components/common.slint";
 import { SelectOption } from "components/inputs.slint";
 import { SystemPage } from "pages/system_page.slint";
+import { AppearancePage, ToolbarSlotItem } from "pages/appearance_page.slint";
 import { SavePage } from "pages/save_page.slint";
 import { OcrPage } from "pages/ocr_page.slint";
 import { TranslatePage } from "pages/translate_page.slint";
@@ -21,11 +22,15 @@ import {
     ClipboardPopupItem,
 } from "clipboard_popup_window.slint";
 import { QuickTranslateWindow } from "quick_translate_window.slint";
-import { TranslateChatItem, TranslateSessionItem } from "components/quick_translate_chat.slint";
+import {
+    TranslateChatItem,
+    TranslateSessionItem,
+} from "components/quick_translate_chat.slint";
 import { RecordResultWindow } from "record_result_window.slint";
 import { PinWindow } from "pin_window.slint";
 import { PinMenuWindow } from "pin_menu.slint";
 import {
+    RecordBarSlot,
     RecordBarWindow,
     RecordPopupWindow,
 } from "components/record_bar.slint";
@@ -39,7 +44,9 @@ import { HollowEdgeWindow } from "components/hollow_edge.slint";
 import { HudOverlayWindow } from "components/hud_overlay.slint";
 
 export {
+    Palette,
     ToolbarSpec,
+    ToolbarSlotItem,
     TopBanner,
     CountdownOverlay,
     ToastCard,
@@ -57,6 +64,7 @@ export {
     RecordResultWindow,
     PinWindow,
     PinMenuWindow,
+    RecordBarSlot,
     RecordBarWindow,
     RecordPopupWindow,
     StitchBarWindow,
@@ -85,10 +93,10 @@ export component SettingsWindow inherits Window {
     in-out property <bool> dark-mode: false;
     changed dark-mode => { Palette.dark = self.dark-mode; }
 
-    in-out property <int> active-tab: 0; // 0系统 1保存 2OCR 3翻译 4快捷键 5历史记录 6关于
+    in-out property <int> active-tab: 0; // 0系统 1外观 2保存 3OCR 4翻译 5快捷键 6历史记录 7关于
     changed active-tab => {
         TooltipHost.visible = false;
-        if self.active-tab != 4 && self.recording-target != "" {
+        if self.active-tab != 5 && self.recording-target != "" {
             self.cancel-hotkey-record();
         }
     }
@@ -99,8 +107,36 @@ export component SettingsWindow inherits Window {
     in-out property <bool> notice-is-error: false;
     in-out property <bool> reset-confirming: false;
 
-    // 系统
+    // 系统与外观
     in-out property <int> theme-mode-index: 0;
+    in-out property <string> theme-accent: "#2589FF";
+    in-out property <string> theme-accent-input: "#2589FF";
+    in-out property <float> accent-hue: 212.0;
+    in-out property <float> accent-sat: 0.85;
+    in-out property <float> accent-val: 1.0;
+    in-out property <color> accent-hue-color: #0077ff;
+    in-out property <string> app-icon-key: "default";
+    in property <image> icon-preset-0;
+    in property <image> icon-preset-1;
+    in property <image> icon-preset-2;
+    in property <image> icon-preset-3;
+    in property <image> icon-preset-4;
+    in property <image> icon-custom-preview;
+    in property <bool> has-custom-icon: false;
+    in-out property <string> pin-border-color: "";
+    in-out property <string> pin-border-color-input: "#2589FF";
+    in-out property <float> pin-border-hue: 212.0;
+    in-out property <float> pin-border-sat: 0.85;
+    in-out property <float> pin-border-val: 1.0;
+    in-out property <color> pin-border-hue-color: #0077ff;
+    in-out property <color> pin-border-preview-color: #2589ff;
+    in-out property <int> pin-border-width-index: 1;
+    in-out property <int> pin-corner-radius-index: 0;
+    in-out property <int> toolbar-kind-index: 0;
+    in-out property <int> toolbar-scale: 100;
+    in-out property <int> toolbar-radius-index: 1;
+    in property <[ToolbarSlotItem]> visible-toolbar-items: [];
+    in property <[ToolbarSlotItem]> hidden-toolbar-items: [];
     in-out property <bool> auto-start: false;
     in-out property <string> auto-start-desc: "";
     in-out property <bool> run-as-admin: false;
@@ -210,6 +246,19 @@ export component SettingsWindow inherits Window {
     callback config-bool-changed(string, bool);
     callback config-index-changed(string, int);
     callback config-string-changed(string, string);
+    callback accent-selected(string);
+    callback accent-hsv-changed(float, float, float);
+    callback app-icon-selected(string);
+    callback browse-custom-icon();
+    callback pin-border-color-selected(string);
+    callback pin-border-hsv-changed(float, float, float);
+    callback toolbar-kind-changed(int);
+    callback toolbar-scale-changed(int);
+    callback toolbar-item-moved(int, int);
+    callback toolbar-item-hide(string);
+    callback toolbar-item-show(string);
+    callback reset-system-appearance();
+    callback reset-toolbar-appearance();
     callback browse-data-dir();
     callback export-config();
     callback import-config();
@@ -327,46 +376,53 @@ export component SettingsWindow inherits Window {
             }
 
             NavItem {
-                label: "保存";
-                icon-src: @image-url("@/assets/icons/download.svg");
+                label: "外观";
+                icon-src: @image-url("@/assets/icons/contrast.svg");
                 active: active-tab == 1;
                 clicked => { active-tab = 1; tab-changed(1); }
             }
 
             NavItem {
-                label: "文字识别";
-                icon-src: @image-url("@/assets/icons/scan-text.svg");
+                label: "保存";
+                icon-src: @image-url("@/assets/icons/download.svg");
                 active: active-tab == 2;
                 clicked => { active-tab = 2; tab-changed(2); }
             }
 
             NavItem {
-                label: "翻译";
-                icon-src: @image-url("@/assets/icons/languages.svg");
+                label: "文字识别";
+                icon-src: @image-url("@/assets/icons/scan-text.svg");
                 active: active-tab == 3;
                 clicked => { active-tab = 3; tab-changed(3); }
             }
 
             NavItem {
-                label: "快捷键";
-                icon-src: @image-url("@/assets/icons/keyboard.svg");
+                label: "翻译";
+                icon-src: @image-url("@/assets/icons/languages.svg");
                 active: active-tab == 4;
                 clicked => { active-tab = 4; tab-changed(4); }
             }
 
             NavItem {
-                label: "历史记录";
-                icon-src: @image-url("@/assets/icons/history.svg");
+                label: "快捷键";
+                icon-src: @image-url("@/assets/icons/keyboard.svg");
                 active: active-tab == 5;
                 clicked => { active-tab = 5; tab-changed(5); }
             }
 
             NavItem {
+                label: "历史记录";
+                icon-src: @image-url("@/assets/icons/history.svg");
+                active: active-tab == 6;
+                clicked => { active-tab = 6; tab-changed(6); }
+            }
+
+            NavItem {
                 label: "关于";
                 icon-src: @image-url("@/assets/icons/info.svg");
-                active: active-tab == 6;
+                active: active-tab == 7;
                 show-badge: has-update-badge;
-                clicked => { active-tab = 6; tab-changed(6); }
+                clicked => { active-tab = 7; tab-changed(7); }
             }
 
             Rectangle {
@@ -427,7 +483,7 @@ export component SettingsWindow inherits Window {
 
         // 关于页右上角装饰底纹：无圆角 clip、无 cache-rendering-hint、无渐变遮罩，
         // 四边羽化已预烘焙至图片中，确保 femtovg 仅绘制单个纹理矩形（缩放零离屏 FBO 开销）。
-        if active-tab == 6 && !Palette.dark: Image {
+        if active-tab == 7 && !Palette.dark: Image {
             x: parent.width - self.width - 10px;
             y: 10px;
             width: 320px;
@@ -436,7 +492,7 @@ export component SettingsWindow inherits Window {
             image-fit: fill;
         }
         // 深色模式使用无裁剪轻量半透明光晕（避免亮色 JPG 底框与离屏 FBO）
-        if active-tab == 6 && Palette.dark: Rectangle {
+        if active-tab == 7 && Palette.dark: Rectangle {
             x: parent.width - 220px;
             y: 18px;
             width: 190px;
@@ -445,7 +501,7 @@ export component SettingsWindow inherits Window {
             background: Palette.accent.with-alpha(0.08);
         }
 
-        // 顶部页面标题 + 蓝色短指示条
+        // 顶部页面标题 + 强调色短指示条
         Rectangle {
             x: 24px;
             y: 20px;
@@ -456,11 +512,12 @@ export component SettingsWindow inherits Window {
                 x: 0px;
                 y: 0px;
                 text: active-tab == 0 ? "系统"
-                    : active-tab == 1 ? "保存"
-                    : active-tab == 2 ? "文字识别"
-                    : active-tab == 3 ? "翻译"
-                    : active-tab == 4 ? "快捷键"
-                    : active-tab == 5 ? "历史记录"
+                    : active-tab == 1 ? "外观"
+                    : active-tab == 2 ? "保存"
+                    : active-tab == 3 ? "文字识别"
+                    : active-tab == 4 ? "翻译"
+                    : active-tab == 5 ? "快捷键"
+                    : active-tab == 6 ? "历史记录"
                     : "关于";
                 font-size: 20px;
                 font-weight: 700;
@@ -497,7 +554,6 @@ export component SettingsWindow inherits Window {
                 width: parent.width;
                 height: parent.height;
                 is-windows: root.is-windows;
-                theme-mode-index <=> root.theme-mode-index;
                 auto-start <=> root.auto-start;
                 auto-start-desc <=> root.auto-start-desc;
                 run-as-admin <=> root.run-as-admin;
@@ -507,10 +563,57 @@ export component SettingsWindow inherits Window {
                 notify-on-startup <=> root.notify-on-startup;
                 show-shortcut-guide <=> root.show-shortcut-guide;
                 config-bool-changed(k, v) => { root.config-bool-changed(k, v); }
-                config-index-changed(k, idx) => { root.config-index-changed(k, idx); }
             }
 
-            if active-tab == 1: SavePage {
+            if active-tab == 1: AppearancePage {
+                width: parent.width;
+                height: parent.height;
+                theme-mode-index <=> root.theme-mode-index;
+                theme-accent <=> root.theme-accent;
+                theme-accent-input <=> root.theme-accent-input;
+                accent-hue <=> root.accent-hue;
+                accent-sat <=> root.accent-sat;
+                accent-val <=> root.accent-val;
+                accent-hue-color <=> root.accent-hue-color;
+                app-icon-key <=> root.app-icon-key;
+                icon-preset-0: root.icon-preset-0;
+                icon-preset-1: root.icon-preset-1;
+                icon-preset-2: root.icon-preset-2;
+                icon-preset-3: root.icon-preset-3;
+                icon-preset-4: root.icon-preset-4;
+                icon-custom-preview: root.icon-custom-preview;
+                has-custom-icon: root.has-custom-icon;
+                pin-border-color <=> root.pin-border-color;
+                pin-border-color-input <=> root.pin-border-color-input;
+                pin-border-hue <=> root.pin-border-hue;
+                pin-border-sat <=> root.pin-border-sat;
+                pin-border-val <=> root.pin-border-val;
+                pin-border-hue-color <=> root.pin-border-hue-color;
+                pin-border-preview-color <=> root.pin-border-preview-color;
+                pin-border-width-index <=> root.pin-border-width-index;
+                pin-corner-radius-index <=> root.pin-corner-radius-index;
+                toolbar-kind-index <=> root.toolbar-kind-index;
+                toolbar-scale <=> root.toolbar-scale;
+                toolbar-radius-index <=> root.toolbar-radius-index;
+                visible-toolbar-items: root.visible-toolbar-items;
+                hidden-toolbar-items: root.hidden-toolbar-items;
+                config-index-changed(k, idx) => { root.config-index-changed(k, idx); }
+                accent-selected(hex) => { root.accent-selected(hex); }
+                accent-hsv-changed(h, s, v) => { root.accent-hsv-changed(h, s, v); }
+                app-icon-selected(k) => { root.app-icon-selected(k); }
+                browse-custom-icon => { root.browse-custom-icon(); }
+                pin-border-color-selected(hex) => { root.pin-border-color-selected(hex); }
+                pin-border-hsv-changed(h, s, v) => { root.pin-border-hsv-changed(h, s, v); }
+                toolbar-kind-changed(idx) => { root.toolbar-kind-changed(idx); }
+                toolbar-scale-changed(v) => { root.toolbar-scale-changed(v); }
+                toolbar-item-moved(from, to) => { root.toolbar-item-moved(from, to); }
+                toolbar-item-hide(k) => { root.toolbar-item-hide(k); }
+                toolbar-item-show(k) => { root.toolbar-item-show(k); }
+                reset-system-appearance => { root.reset-system-appearance(); }
+                reset-toolbar-appearance => { root.reset-toolbar-appearance(); }
+            }
+
+            if active-tab == 2: SavePage {
                 width: parent.width;
                 height: parent.height;
                 auto-save <=> root.auto-save;
@@ -524,7 +627,7 @@ export component SettingsWindow inherits Window {
                 open-save-dir => { root.open-save-dir(); }
             }
 
-            if active-tab == 2: OcrPage {
+            if active-tab == 3: OcrPage {
                 width: parent.width;
                 height: parent.height;
                 is-windows: root.is-windows;
@@ -556,7 +659,7 @@ export component SettingsWindow inherits Window {
                 test-ai-ocr => { root.test-ai-ocr(); }
             }
 
-            if active-tab == 3: TranslatePage {
+            if active-tab == 4: TranslatePage {
                 width: parent.width;
                 height: parent.height;
                 sub-tab-index <=> root.trans-sub-tab-index;
@@ -617,7 +720,7 @@ export component SettingsWindow inherits Window {
                 qt-sub-tab-changed(idx) => { root.qt-sub-tab-changed(idx); }
             }
 
-            if active-tab == 4: ShortcutsPage {
+            if active-tab == 5: ShortcutsPage {
                 width: parent.width;
                 height: parent.height;
                 tab-index <=> root.shortcuts-tab-index;
@@ -633,7 +736,7 @@ export component SettingsWindow inherits Window {
                 reset-shortcuts-tab(idx) => { root.reset-shortcuts-tab(idx); }
             }
 
-            if active-tab == 5: HistoryPage {
+            if active-tab == 6: HistoryPage {
                 width: parent.width;
                 height: parent.height;
                 items <=> root.history-items;
@@ -660,7 +763,7 @@ export component SettingsWindow inherits Window {
                 confirm-clear-all => { root.history-confirm-clear-all(); }
             }
 
-            if active-tab == 6: AboutPage {
+            if active-tab == 7: AboutPage {
                 width: parent.width;
                 height: parent.height;
                 app-version <=> root.app-version;

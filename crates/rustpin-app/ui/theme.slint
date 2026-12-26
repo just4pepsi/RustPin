@@ -1,5 +1,5 @@
 // ---------------------------------------------------------------------------
-// 主题色板（浅色 / 深色）—— 无过渡动画，响应即时
+// 主题色板（浅色 / 深色 + 自定义强调色 + 表面中性色调）—— 无过渡动画，响应即时
 // ---------------------------------------------------------------------------
 // 全局悬浮提示宿主：在主窗口顶层渲染纯 Slint 矩形，既避免被 sibling/下拉框遮挡，
 // 也避免独立 OS PopupWindow 抢占鼠标悬停焦点导致的闪烁。
@@ -11,7 +11,7 @@ export global TooltipHost {
 }
 
 // 全局工具栏尺寸规格：默认值与 Rust 端 `theme.rs` 的 `TOOLBAR_*` 常量保持一致，
-// 运行时由宿主从 `ToolbarTheme::for_scale(1.0)` 覆盖，实现全应用单一配置源。
+// 运行时由宿主从 `ToolbarTheme::for_logical_ui()` 覆盖，实现全应用单一配置源。
 export global ToolbarSpec {
     in-out property <length> icon-size: 18px;
     in-out property <length> btn-size: 32px;
@@ -25,34 +25,37 @@ export global ToolbarSpec {
     in-out property <length> chip-h: 28px;
 }
 
+// 全局语义色板：运行时由宿主从 Rust `theme::slint_palette()` 统一注入，
+// 使所有窗口实时联动明暗主题、主强调色、表面中性色调与工具栏不透明度。
 export global Palette {
     in-out property <bool> dark: false;
 
-    out property <color> bg-window:       dark ? #14171c : #f3f6fb;
-    out property <color> bg-sidebar:      dark ? #181c22 : #eef3fa;
-    out property <color> bg-card:         dark ? #1e232b : #ffffff;
-    out property <color> bg-row-subtle:   dark ? #252b35 : #f6f8fc;
-    out property <color> bg-tag:          dark ? #2a313d : #edf1f7;
-    out property <color> bg-tag-blue:     dark ? #1d3557 : #e8f3ff;
-    out property <color> bg-nav-active:   dark ? #1f3a60 : #e2efff;
-    out property <color> bg-nav-hover:    dark ? #232a34 : #e7edf6;
-    out property <color> bg-btn:          dark ? #252c36 : #ffffff;
-    out property <color> bg-btn-hover:    dark ? #2e3642 : #f2f6fc;
-    out property <color> bg-plain-hover:  dark ? #263142 : #ebf3ff;
-    out property <color> bg-tooltip:      dark ? #0e1116 : #1f2937;
-    out property <color> bg-input:        dark ? #161a20 : #ffffff;
+    in-out property <color> bg-window:       #f3f6fb;
+    in-out property <color> bg-sidebar:      #eef3fa;
+    in-out property <color> bg-card:         #ffffff;
+    in-out property <color> bg-toolbar:      #fffffffa;
+    in-out property <color> bg-row-subtle:   #f6f8fc;
+    in-out property <color> bg-tag:          #edf1f7;
+    in-out property <color> bg-tag-blue:     #e8f3ff;
+    in-out property <color> bg-nav-active:   #e2efff;
+    in-out property <color> bg-nav-hover:    #e7edf6;
+    in-out property <color> bg-btn:          #ffffff;
+    in-out property <color> bg-btn-hover:    #f2f6fc;
+    in-out property <color> bg-plain-hover:  #ebf3ff;
+    in-out property <color> bg-tooltip:      #1f2937;
+    in-out property <color> bg-input:        #ffffff;
 
-    out property <color> border:          dark ? #2f3744 : #e4e9f2;
-    out property <color> border-control:  dark ? #3a4454 : #d5dde9;
+    in-out property <color> border:          #e4e9f2;
+    in-out property <color> border-control:  #d5dde9;
 
-    out property <color> text-primary:    dark ? #eef2f7 : #1b2430;
-    out property <color> text-secondary:  dark ? #b0bac9 : #525d6e;
-    out property <color> text-muted:      dark ? #8d99aa : #64748b;
-    out property <color> text-accent:     dark ? #5aa6ff : #1f7bf2;
+    in-out property <color> text-primary:    #1b2430;
+    in-out property <color> text-secondary:  #525d6e;
+    in-out property <color> text-muted:      #64748b;
+    in-out property <color> text-accent:     #1f7bf2;
 
-    out property <color> accent:          #2589ff;
-    out property <color> accent-hover:    #1976eb;
-    out property <color> danger:          #ef4444;
-    out property <color> success:         #22c55e;
-    out property <color> warning:         #f59e0b;
+    in-out property <color> accent:          #2589ff;
+    in-out property <color> accent-hover:    #1976eb;
+    in-out property <color> danger:          #ef4444;
+    in-out property <color> success:         #22c55e;
+    in-out property <color> warning:         #f59e0b;
 }

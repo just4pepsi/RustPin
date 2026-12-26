@@ -27,11 +27,12 @@ use rustpin_platform::{
 use rustpin_recorder::RecordFormat;
 use tracing::info;
 
+use crate::canvas::ToolKind;
 use crate::controller_bus::{self, ControllerMsg};
 use crate::floating_ui::{
     compute_floating_bar_pos, scale_factor_for_rect, GlobalEscGuard, HollowFrameWindow,
 };
-use crate::theme::{ACCENT, DANGER};
+use crate::theme::DANGER;
 
 use self::annot_overlay::RecordAnnotOverlay;
 use self::hud_render::{HudGlyphCache, InputHudOverlay};
@@ -62,6 +63,10 @@ pub(crate) struct RecordBarSnapshot {
     pub audio_is_gif: bool,
     pub show_input_hud: bool,
     pub annotating: bool,
+    pub active_tool: String,
+    pub style_bar_open: bool,
+    pub can_undo: bool,
+    pub has_annotations: bool,
     pub timer_text: String,
     pub active_popup: i32,
     pub popup_title: String,
@@ -84,6 +89,7 @@ pub(crate) enum RecordBarEvent {
     },
     DismissPopup,
     AnnotationExited,
+    AnnotationStateChanged,
     Escape,
     BarRectChanged {
         bar: PhysicalRect,
@@ -114,6 +120,7 @@ struct RecordSessionState {
     hud_overlay: Option<InputHudOverlay>,
     annot_burn_bus: Arc<AnnotationBurnBus>,
     annot_overlay: RecordAnnotOverlay,
+    was_annotating_before_countdown: bool,
     elapsed_secs: u32,
     worker: Option<RecorderWorker>,
     active_popup: Option<RecordPopupKind>,
@@ -158,6 +165,10 @@ impl RecordSessionState {
             audio_is_gif: RecordFormat::ALL[self.format_idx] == RecordFormat::Gif,
             show_input_hud: self.show_input_hud,
             annotating: self.annot_overlay.is_interactive(),
+            active_tool: self.annot_overlay.active_tool_key().to_string(),
+            style_bar_open: self.annot_overlay.is_style_bar_open(),
+            can_undo: self.annot_overlay.can_undo(),
+            has_annotations: self.annot_overlay.has_renderables(),
             timer_text,
             active_popup,
             popup_title,
@@ -206,8 +217,11 @@ pub fn spawn_record_session(owner: WindowHandle, rect: PhysicalRect) -> Result<(
     let hud_hook = LowLevelInputHook::install(&hud_shared);
     let hud_overlay = InputHudOverlay::new(rect, scale);
     let annot_burn_bus = AnnotationBurnBus::new();
-    let annot_overlay =
+    let mut annot_overlay =
         RecordAnnotOverlay::new(rect, Arc::clone(&annot_burn_bus), saved.annotation);
+    annot_overlay.set_bar_rect(PhysicalRect::new(bar_x, bar_y, bar_w as u32, bar_h as u32));
+    // 默认开启持续绘画态（选中画笔），无需先点笔即可直接绘制，同时一体双排控制条始终保持在最顶层可随时操控。
+    annot_overlay.set_interactive(true);
 
     let hud_timer = slint::Timer::default();
     hud_timer.start(
@@ -246,6 +260,7 @@ pub fn spawn_record_session(owner: WindowHandle, rect: PhysicalRect) -> Result<(
         hud_overlay,
         annot_burn_bus,
         annot_overlay,
+        was_annotating_before_countdown: false,
         elapsed_secs: 0,
         worker: None,
         active_popup: None,
@@ -256,7 +271,7 @@ pub fn spawn_record_session(owner: WindowHandle, rect: PhysicalRect) -> Result<(
     };
 
     let init_snap = state.snapshot(Some((bar_x, bar_y)));
-    state.frame = HollowFrameWindow::new_synced(rect, ACCENT, wait_for_bar);
+    state.frame = HollowFrameWindow::new_synced(rect, crate::theme::accent(), wait_for_bar);
     crate::settings_ui::show_record_bar(init_snap);
     ACTIVE_RECORD.with(|slot| *slot.borrow_mut() = Some(state));
 
@@ -372,6 +387,10 @@ fn begin_recording_now(state: &mut RecordSessionState) {
     state.phase = RecordPhase::Recording;
     state.elapsed_secs = 0;
     state.frame.set_color(DANGER);
+    if state.was_annotating_before_countdown {
+        state.was_annotating_before_countdown = false;
+        state.annot_overlay.set_interactive(true);
+    }
     state.tick_timer.start(
         slint::TimerMode::Repeated,
         Duration::from_secs(1),
@@ -462,6 +481,13 @@ pub(crate) fn handle_bar_event(event: RecordBarEvent) {
                 }
             });
         }
+        RecordBarEvent::AnnotationStateChanged => {
+            ACTIVE_RECORD.with(|slot| {
+                if let Some(state) = slot.borrow().as_ref() {
+                    sync_bar(state);
+                }
+            });
+        }
         RecordBarEvent::DismissPopup => {
             ACTIVE_RECORD.with(|slot| {
                 if let Some(state) = slot.borrow_mut().as_mut() {
@@ -473,8 +499,9 @@ pub(crate) fn handle_bar_event(event: RecordBarEvent) {
         }
         RecordBarEvent::BarRectChanged { bar, popup } => {
             ACTIVE_RECORD.with(|slot| {
-                if let Some(state) = slot.borrow().as_ref() {
+                if let Some(state) = slot.borrow_mut().as_mut() {
                     state.hud_shared.set_excluded_rects(bar, popup);
+                    state.annot_overlay.set_bar_rect(bar);
                 }
             });
         }
@@ -567,6 +594,83 @@ fn handle_bar_button(kind: &str, anchor_x: f32) {
                 }
             });
         }
+        "tool_pointer" => {
+            ACTIVE_RECORD.with(|slot| {
+                if let Some(state) = slot.borrow_mut().as_mut() {
+                    if !matches!(state.phase, RecordPhase::Countdown(_)) {
+                        state.active_popup = None;
+                        state.annot_overlay.set_interactive(false);
+                        sync_bar(state);
+                    }
+                }
+            });
+        }
+        "tool_pen" | "tool_shape" | "tool_arrow" | "tool_polyline" | "tool_text" | "tool_step"
+        | "tool_mosaic" | "tool_eraser" => {
+            let tool = match kind {
+                "tool_shape" => ToolKind::Shape,
+                "tool_arrow" => ToolKind::Arrow,
+                "tool_polyline" => ToolKind::Polyline,
+                "tool_text" => ToolKind::Text,
+                "tool_step" => ToolKind::Step,
+                "tool_mosaic" => ToolKind::Mosaic,
+                "tool_eraser" => ToolKind::Eraser,
+                _ => ToolKind::Pen,
+            };
+            ACTIVE_RECORD.with(|slot| {
+                if let Some(state) = slot.borrow_mut().as_mut() {
+                    if !matches!(state.phase, RecordPhase::Countdown(_)) {
+                        state.active_popup = None;
+                        if state.annot_overlay.is_interactive()
+                            && state.annot_overlay.active_tool() == tool
+                        {
+                            // 再次点击当前已激活的绘图工具时便捷切换样式条展开/收起
+                            let next_open = !state.annot_overlay.is_style_bar_open();
+                            state.annot_overlay.set_style_bar_open(next_open);
+                        } else {
+                            state.annot_overlay.select_tool(tool);
+                        }
+                        sync_bar(state);
+                    }
+                }
+            });
+        }
+        "toggle_style_bar" => {
+            ACTIVE_RECORD.with(|slot| {
+                if let Some(state) = slot.borrow_mut().as_mut() {
+                    if !matches!(state.phase, RecordPhase::Countdown(_)) {
+                        state.active_popup = None;
+                        let next_open = if !state.annot_overlay.is_interactive() {
+                            true
+                        } else {
+                            !state.annot_overlay.is_style_bar_open()
+                        };
+                        state.annot_overlay.set_style_bar_open(next_open);
+                        sync_bar(state);
+                    }
+                }
+            });
+        }
+        "annot_undo" => {
+            ACTIVE_RECORD.with(|slot| {
+                if let Some(state) = slot.borrow_mut().as_mut() {
+                    if !matches!(state.phase, RecordPhase::Countdown(_)) {
+                        state.annot_overlay.undo();
+                        sync_bar(state);
+                    }
+                }
+            });
+        }
+        "annot_clear" => {
+            ACTIVE_RECORD.with(|slot| {
+                if let Some(state) = slot.borrow_mut().as_mut() {
+                    if !matches!(state.phase, RecordPhase::Countdown(_)) {
+                        state.annot_overlay.clear();
+                        sync_bar(state);
+                    }
+                }
+            });
+        }
         "record" => stop_or_toggle_record(false),
         "stop_save_as" => stop_or_toggle_record(true),
         "pause" => {
@@ -578,7 +682,7 @@ fn handle_bar_button(kind: &str, anchor_x: f32) {
                             if let Some(w) = &state.worker {
                                 w.set_paused(true);
                             }
-                            state.frame.set_color(ACCENT);
+                            state.frame.set_color(crate::theme::accent());
                             sync_bar(state);
                         }
                         RecordPhase::Paused => {
@@ -612,7 +716,9 @@ fn stop_or_toggle_record(save_as: bool) {
                     if delay == 0 {
                         begin_recording_now(state);
                     } else {
-                        if state.annot_overlay.is_interactive() {
+                        state.was_annotating_before_countdown =
+                            state.annot_overlay.is_interactive();
+                        if state.was_annotating_before_countdown {
                             state.annot_overlay.set_interactive(false);
                         }
                         state.phase = RecordPhase::Countdown(delay);
@@ -628,6 +734,10 @@ fn stop_or_toggle_record(save_as: bool) {
                 RecordPhase::Countdown(_) if !save_as => {
                     state.tick_timer.stop();
                     state.phase = RecordPhase::Idle;
+                    if state.was_annotating_before_countdown {
+                        state.was_annotating_before_countdown = false;
+                        state.annot_overlay.set_interactive(true);
+                    }
                     sync_bar(state);
                 }
                 RecordPhase::Recording | RecordPhase::Paused => {

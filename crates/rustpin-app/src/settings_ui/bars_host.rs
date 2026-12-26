@@ -255,20 +255,7 @@ unsafe extern "system" fn stitch_preview_wnd_proc(
     }
 }
 
-/// 将 Rust `theme::ToolbarTheme` 单一配置源同步到 Slint 全局 `ToolbarSpec`（1x 逻辑像素，由 Slint 按窗口 DPI 自动缩放）。
-fn sync_toolbar_spec(spec: &ToolbarSpec<'_>) {
-    let t = theme::ToolbarTheme::for_scale(1.0);
-    spec.set_icon_size(t.icon_size);
-    spec.set_btn_size(t.btn_size as f32);
-    spec.set_pad_x(t.pad_x as f32);
-    spec.set_pad_y(t.pad_y as f32);
-    spec.set_gap(t.gap as f32);
-    spec.set_grip_w(t.grip_w as f32);
-    spec.set_bar_h(t.bar_h as f32);
-    spec.set_bar_radius(t.bar_radius);
-    spec.set_btn_radius(t.btn_radius);
-    spec.set_chip_h(t.chip_h as f32);
-}
+// `sync_toolbar_spec` 已统一提升至 `slint_bridge` 以便全套 Slint 窗口共享。
 
 fn report_record_bar_rects() {
     let (bar_rc, popup_rc) = SLINT_CTX.with(|slot| {
@@ -647,6 +634,7 @@ fn present_popup_window(
     let px = bar_pos.x + (anchor_x * scale).round() as i32 - popup_w_px / 2;
     let py = (bar_pos.y - popup_h_px - 4).max(8);
     popup.set_dark_mode(theme::is_dark());
+    sync_palette(&popup.global::<Palette>());
     popup.set_card_w(card_w);
     popup.set_popup_title(title.into());
     popup.set_items(slint::ModelRc::new(slint::VecModel::from(items)));
@@ -729,6 +717,8 @@ pub(super) fn show_record_bar_on_slint_thread(snap: crate::record_ui::RecordBarS
         return;
     };
     bar.set_dark_mode(theme::is_dark());
+    sync_palette(&bar.global::<Palette>());
+    sync_toolbar_spec(&bar.global::<ToolbarSpec>());
     bar.set_phase(snap.phase);
     bar.set_delay_label(snap.delay_label.into());
     bar.set_format_label(snap.format_label.into());
@@ -738,6 +728,37 @@ pub(super) fn show_record_bar_on_slint_thread(snap: crate::record_ui::RecordBarS
     bar.set_audio_is_gif(snap.audio_is_gif);
     bar.set_show_input_hud(snap.show_input_hud);
     bar.set_annotating(snap.annotating);
+    bar.set_active_tool(snap.active_tool.into());
+    bar.set_style_bar_open(snap.style_bar_open);
+    bar.set_can_undo(snap.can_undo);
+    bar.set_has_annotations(snap.has_annotations);
+    let visible_slots = crate::config::current_record_toolbar_visible_slots();
+    let mut slot_items = Vec::with_capacity(visible_slots.len());
+    for (idx, meta) in visible_slots.iter().enumerate() {
+        let divider_before = idx > 0 && visible_slots[idx - 1].group != meta.group;
+        let action = match meta.key {
+            "style" => "toggle_style_bar",
+            "undo" => "annot_undo",
+            "clear" => "annot_clear",
+            "pointer" => "tool_pointer",
+            "pen" => "tool_pen",
+            "shape" => "tool_shape",
+            "arrow" => "tool_arrow",
+            "polyline" => "tool_polyline",
+            "text" => "tool_text",
+            "step" => "tool_step",
+            "mosaic" => "tool_mosaic",
+            "eraser" => "tool_eraser",
+            _ => "",
+        };
+        slot_items.push(RecordBarSlot {
+            key: meta.key.into(),
+            action: action.into(),
+            icon_id: meta.icon_id,
+            divider_before,
+        });
+    }
+    bar.set_annot_slots(slint::ModelRc::new(slint::VecModel::from(slot_items)));
     bar.set_timer_text(snap.timer_text.into());
     bar.set_active_popup(snap.active_popup);
 
@@ -799,24 +820,7 @@ pub(super) fn show_record_bar_on_slint_thread(snap: crate::record_ui::RecordBarS
     }
 
     if !need_present && snap.annotating {
-        // 标注浮窗获取前景焦点时确保录屏主控制条保持在最顶层，便于随时暂停/停止/退出标注。
-        #[cfg(target_os = "windows")]
-        if let Some(h_raw) = cached_hwnd.or_else(|| native_hwnd(bar.window())) {
-            unsafe {
-                use windows::Win32::UI::WindowsAndMessaging::{
-                    SetWindowPos, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-                };
-                let _ = SetWindowPos(
-                    HWND(h_raw as *mut _),
-                    HWND_TOPMOST,
-                    0,
-                    0,
-                    0,
-                    0,
-                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-                );
-            }
-        }
+        raise_record_bar_topmost_on_slint_thread();
     }
 
     if snap.active_popup >= 0 && !snap.popup_items.is_empty() {
@@ -837,6 +841,68 @@ pub(super) fn show_record_bar_on_slint_thread(snap: crate::record_ui::RecordBarS
         dismiss_popup_window_fast();
     }
     report_record_bar_rects();
+}
+
+/// 将录屏一体控制条及已展开的选项弹层重新压到 `HWND_TOPMOST` 最顶层（不抢占焦点），
+/// 确保在持续绘画态下即使控制条位于录制区域上方，也能随时无缝点击操作。
+pub(super) fn raise_record_bar_topmost_on_slint_thread() {
+    #[cfg(target_os = "windows")]
+    {
+        let (bar_hwnd, popup_hwnd) = SLINT_CTX.with(|slot| {
+            let borrow = slot.borrow();
+            let Some(ctx) = borrow.as_ref() else {
+                return (None, None);
+            };
+            let bar = if ctx.record_bar_shown {
+                ctx.record_bar_hwnd.or_else(|| {
+                    ctx.record_bar_win
+                        .as_ref()
+                        .and_then(|w| w.upgrade())
+                        .and_then(|w| native_hwnd(w.window()))
+                })
+            } else {
+                None
+            };
+            let popup = if ctx.record_popup_shown && !ctx.popup_owner_stitch {
+                ctx.record_popup_hwnd.or_else(|| {
+                    ctx.record_popup_win
+                        .as_ref()
+                        .and_then(|w| w.upgrade())
+                        .and_then(|w| native_hwnd(w.window()))
+                })
+            } else {
+                None
+            };
+            (bar, popup)
+        });
+        unsafe {
+            use windows::Win32::UI::WindowsAndMessaging::{
+                SetWindowPos, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+            };
+            if let Some(raw) = bar_hwnd {
+                let _ = SetWindowPos(
+                    HWND(raw as *mut _),
+                    HWND_TOPMOST,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                );
+            }
+            if let Some(raw) = popup_hwnd {
+                let _ = SetWindowPos(
+                    HWND(raw as *mut _),
+                    HWND_TOPMOST,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                );
+            }
+        }
+    }
 }
 
 pub(super) fn hide_record_bar_on_slint_thread() {
@@ -1003,6 +1069,8 @@ pub(super) fn show_stitch_bar_on_slint_thread(snap: crate::stitch_ui::StitchBarS
         return;
     };
     bar.set_dark_mode(theme::is_dark());
+    sync_palette(&bar.global::<Palette>());
+    sync_toolbar_spec(&bar.global::<ToolbarSpec>());
     bar.set_size_label(snap.size_label.into());
     bar.set_is_horizontal(snap.is_horizontal);
     bar.set_auto_scrolling(snap.auto_scrolling);

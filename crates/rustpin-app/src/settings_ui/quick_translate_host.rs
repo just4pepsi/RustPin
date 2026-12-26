@@ -27,8 +27,8 @@ use crate::translate_history::{
 use super::clipboard_popup_host::focus_topmost_window;
 use super::settings_helpers::{build_lang_options_model, compute_popup_pos_near_cursor};
 use super::{
-    send_ui_cmd, QuickTranslateWindow, SettingsWindow, TranslateChatItem, TranslateSessionItem,
-    UiCmd, SLINT_CTX,
+    send_ui_cmd, sync_palette, Palette, QuickTranslateWindow, SettingsWindow, TranslateChatItem,
+    TranslateSessionItem, UiCmd, SLINT_CTX,
 };
 
 const POPUP_LOGICAL_W: f32 = 600.0;
@@ -1050,7 +1050,9 @@ pub(super) fn open_quick_translate_on_slint_thread(
         (was_vis, job)
     };
 
-    win.set_dark_mode(theme::is_dark());
+    let dark = theme::is_dark();
+    win.set_dark_mode(dark);
+    sync_palette(&win.global::<Palette>());
     win.set_clear_confirming(false);
     if !was_visible {
         if let Some(pos) = compute_popup_pos_near_cursor(POPUP_LOGICAL_W, POPUP_LOGICAL_H) {
@@ -1060,6 +1062,7 @@ pub(super) fn open_quick_translate_on_slint_thread(
         }
     }
     let _ = win.show();
+    super::apply_window_dark_titlebar(win.window(), dark);
     focus_topmost_window(win.window());
 
     if let Some((cfg, src, dst, text)) = auto_send_job {
@@ -1146,6 +1149,8 @@ pub(super) fn refresh_quick_translate_theme_on_slint_thread() {
         if let Some(ctx) = slot.borrow().as_ref() {
             if let Some(w) = ctx.quick_translate_win.as_ref().and_then(|wk| wk.upgrade()) {
                 w.set_dark_mode(dark);
+                sync_palette(&w.global::<Palette>());
+                super::apply_window_dark_titlebar(w.window(), dark);
             }
         }
     });

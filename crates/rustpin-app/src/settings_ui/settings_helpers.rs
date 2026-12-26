@@ -18,7 +18,11 @@ use crate::config::AppConfig;
 use crate::theme;
 use crate::updater::{cached_available_update, CURRENT_VERSION};
 
-use super::{SelectOption, SettingsWindow, ShortcutRowData, PP_OCR_DOWNLOADING};
+use super::{
+    apply_window_app_icon, apply_window_dark_titlebar, sync_palette, sync_toolbar_spec, Palette,
+    SelectOption, SettingsWindow, ShortcutRowData, ToolbarSlotItem, ToolbarSpec,
+    PP_OCR_DOWNLOADING,
+};
 
 pub(super) fn config_prefers_dark(cfg: &AppConfig) -> bool {
     match cfg.theme_mode.as_str() {
@@ -215,18 +219,38 @@ pub(super) fn sync_startup_status_to_ui(win: &SettingsWindow, cfg: &AppConfig) {
 pub(super) fn apply_config_to_ui(win: &SettingsWindow, cfg: &AppConfig) {
     let dark = config_prefers_dark(cfg);
     win.set_dark_mode(dark);
+    sync_palette(&win.global::<Palette>());
+    sync_toolbar_spec(&win.global::<ToolbarSpec>());
+    apply_window_dark_titlebar(win.window(), dark);
     win.set_app_version(format!("v{CURRENT_VERSION}").into());
     let (env_badge, _) = os_env_badge_and_copy_text();
     win.set_env_badge_text(env_badge.into());
     win.set_has_update_badge(cfg.auto_check_update && cached_available_update().is_some());
 
-    // 系统
+    // 系统与外观
     let theme_idx = match cfg.theme_mode.as_str() {
         "light" => 1,
         "dark" => 2,
         _ => 0,
     };
     win.set_theme_mode_index(theme_idx);
+    win.set_theme_accent(cfg.theme_accent.clone().into());
+    win.set_theme_accent_input(cfg.theme_accent.clone().into());
+    let accent_rgba = crate::config::parse_theme_color(&cfg.theme_accent).unwrap_or(theme::ACCENT);
+    let (h, s, v) = crate::color_picker::rgba_to_hsv(accent_rgba);
+    let hue_rgb = crate::color_picker::hsv_to_rgba(h, 1.0, 1.0, 255);
+    win.set_accent_hue(h);
+    win.set_accent_sat(s);
+    win.set_accent_val(v);
+    win.set_accent_hue_color(Color::from_rgb_u8(hue_rgb.r, hue_rgb.g, hue_rgb.b));
+    sync_app_icon_previews_to_ui(win, cfg);
+    apply_window_app_icon(win.window(), &cfg.app_icon);
+    sync_pin_appearance_to_ui(win, cfg);
+    win.set_toolbar_scale(i32::from(cfg.toolbar_scale));
+    win.set_toolbar_radius_index(
+        theme::RadiusStyle::from_key(&cfg.toolbar_radius_style).to_index(),
+    );
+    sync_toolbar_items_to_ui(win, cfg);
     sync_startup_status_to_ui(win, cfg);
     win.set_notify_on_startup(cfg.notify_on_startup);
     win.set_show_shortcut_guide(cfg.show_shortcut_guide);
@@ -312,6 +336,83 @@ pub(super) fn apply_config_to_ui(win: &SettingsWindow, cfg: &AppConfig) {
         win.set_update_ready_to_install(false);
         win.set_update_button_label("检查更新".into());
     }
+}
+
+/// 同步应用图标预设预览与自定义图标状态。
+pub(super) fn sync_app_icon_previews_to_ui(win: &SettingsWindow, cfg: &AppConfig) {
+    let (presets, custom) = crate::app_icon::preview_images();
+    win.set_app_icon_key(cfg.app_icon.clone().into());
+    win.set_icon_preset_0(presets[0].clone());
+    win.set_icon_preset_1(presets[1].clone());
+    win.set_icon_preset_2(presets[2].clone());
+    win.set_icon_preset_3(presets[3].clone());
+    win.set_icon_preset_4(presets[4].clone());
+    if let Some(img) = custom {
+        win.set_icon_custom_preview(img);
+        win.set_has_custom_icon(true);
+    } else {
+        win.set_has_custom_icon(false);
+    }
+}
+
+/// 将贴图边框颜色、粗细与圆角同步至系统外观页 UI。
+pub(super) fn sync_pin_appearance_to_ui(win: &SettingsWindow, cfg: &AppConfig) {
+    win.set_pin_border_color(cfg.pin_border_color.clone().into());
+    let effective_hex = if cfg.pin_border_color.is_empty() {
+        cfg.theme_accent.as_str()
+    } else {
+        cfg.pin_border_color.as_str()
+    };
+    win.set_pin_border_color_input(effective_hex.into());
+    let rgba = crate::config::parse_theme_color(effective_hex).unwrap_or(theme::ACCENT);
+    let (h, s, v) = crate::color_picker::rgba_to_hsv(rgba);
+    let hue_rgb = crate::color_picker::hsv_to_rgba(h, 1.0, 1.0, 255);
+    win.set_pin_border_hue(h);
+    win.set_pin_border_sat(s);
+    win.set_pin_border_val(v);
+    win.set_pin_border_hue_color(Color::from_rgb_u8(hue_rgb.r, hue_rgb.g, hue_rgb.b));
+    win.set_pin_border_preview_color(Color::from_rgb_u8(rgba.r, rgba.g, rgba.b));
+    win.set_pin_border_width_index(i32::from(cfg.pin_border_width.min(6)));
+    let radius_idx = match cfg.pin_corner_radius {
+        0..=2 => 0,
+        3..=9 => 1,
+        10..=15 => 2,
+        _ => 3,
+    };
+    win.set_pin_corner_radius_index(radius_idx);
+}
+
+/// 将当前选中的工具栏（截图 / 录屏 / 演示）可见与隐藏按钮顺序同步至外观设置页。
+pub(super) fn sync_toolbar_items_to_ui(win: &SettingsWindow, cfg: &AppConfig) {
+    let kind = crate::config::ToolbarKind::from_index(win.get_toolbar_kind_index());
+    let (raw_order, raw_hidden) = match kind {
+        crate::config::ToolbarKind::Screenshot => (&cfg.toolbar_order, &cfg.toolbar_hidden),
+        crate::config::ToolbarKind::Record => {
+            (&cfg.record_toolbar_order, &cfg.record_toolbar_hidden)
+        }
+        crate::config::ToolbarKind::Demo => (&cfg.demo_toolbar_order, &cfg.demo_toolbar_hidden),
+    };
+    let order = crate::config::normalize_toolbar_order_for(kind, raw_order);
+    let hidden = crate::config::normalize_toolbar_hidden_for(kind, raw_hidden, &order);
+    let mut vis_items = Vec::with_capacity(order.len());
+    let mut hid_items = Vec::new();
+    for key in &order {
+        let Some(meta) = crate::config::toolbar_slot_meta_for(kind, key) else {
+            continue;
+        };
+        let item = ToolbarSlotItem {
+            key: meta.key.into(),
+            label: meta.label.into(),
+            icon_id: meta.icon_id,
+        };
+        if hidden.iter().any(|h| h == key) {
+            hid_items.push(item);
+        } else {
+            vis_items.push(item);
+        }
+    }
+    win.set_visible_toolbar_items(ModelRc::new(VecModel::from(vis_items)));
+    win.set_hidden_toolbar_items(ModelRc::new(VecModel::from(hid_items)));
 }
 
 fn build_shortcut_model(rows: &[(&str, &str, &str, &str)]) -> ModelRc<ShortcutRowData> {

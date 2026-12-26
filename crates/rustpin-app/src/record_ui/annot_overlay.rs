@@ -3,25 +3,41 @@
 //! 设计要点：
 //! - 复用项目完整的 [`CaptureSession`] + [`AnnotationCanvas`] + [`crate::render::render_record_annot_transparent`]，
 //!   在录屏准备、录制与暂停期间提供 100% 完整的标注能力：形状（矩形/椭圆/填充/圆角/5 种线型/拖拽缩放）、
-//!   平滑画笔、7 种样式可弯曲箭头、可弯曲折线、内联中英文/IME 文本、平铺水印、自动递增序列号、
+//!   平滑画笔、7 种样式可弯曲箭头、可弯曲折线、内联中英文/IME 文本、自动递增序列号、
 //!   实时视频马赛克/高斯模糊、框选/画笔橡皮擦、完整 HSVA 调色板、撤销/重做与一键清空；
-//! - **零启动成本**：底层分层窗口与像素缓冲在用户首次点击「标注」按钮时才延迟创建；
-//! - **交互/穿透双态无缝切换**：
-//!   - 标注开启时去掉 `WS_EX_TRANSPARENT`，在录制选区内铺设肉眼不可见的 `alpha=1` 承接层承接绘制，
-//!     选区外保持 `alpha=0` 让鼠标仍可直接点击录屏主控制条；
-//!   - 退出标注后恢复 `WS_EX_TRANSPARENT | WS_EX_NOACTIVATE`，已绘制标注继续悬浮保留在画面上，
+//! - **一体双排融合控制**：主标注按钮（指针穿透、工具切换、样式开关、撤销、清空）全部融合进
+//!   `RecordBarWindow` 第二排，不再在选区上方额外悬浮独立主工具栏；二级样式条紧贴 `RecordBarWindow` 按需展开；
+//! - **持续绘画 + 随时操控工具栏**：
+//!   - 绘画态去掉 `WS_EX_TRANSPARENT`，在录制选区内铺设肉眼不可见的 `alpha=1` 承接层，支持进入录屏即直接持续绘制；
+//!   - 选区外保持 `alpha=0` 且 `RecordBarWindow` 始终维持在更高 `HWND_TOPMOST` 层级，录制中可随时暂停/停止/切工具/开关音频而不打断绘画；
+//!   - 切换指针穿透态后恢复 `WS_EX_TRANSPARENT | WS_EX_NOACTIVATE`，已绘制标注继续悬浮保留并烧录进视频，
 //!     鼠标与键盘 100% 穿透直达底层应用；
-//! - Windows 10 2004+ 启用 `WDA_EXCLUDEFROMCAPTURE`，使标注工具栏、样式条、控点与文本光标绝不入镜，
+//! - Windows 10 2004+ 启用 `WDA_EXCLUDEFROMCAPTURE`，使样式条、控点与文本光标绝不入镜，
 //!   成片由后台编码线程通过 [`AnnotationBurnBus`] 将矢量标注与实时画面马赛克/模糊烧录进视频帧。
 
 use std::sync::Arc;
 
 use rustpin_core::PhysicalRect;
 
+use crate::canvas::ToolKind;
 use crate::config::AnnotationPrefs;
 use crate::floating_ui::supports_exclude_from_capture;
 
 use super::worker::AnnotationBurnBus;
+
+pub(super) fn tool_kind_key(tool: Option<ToolKind>) -> &'static str {
+    match tool {
+        Some(ToolKind::Pen) => "pen",
+        Some(ToolKind::Shape) => "shape",
+        Some(ToolKind::Arrow) => "arrow",
+        Some(ToolKind::Polyline) => "polyline",
+        Some(ToolKind::Text | ToolKind::Watermark) => "text",
+        Some(ToolKind::Step) => "step",
+        Some(ToolKind::Mosaic) => "mosaic",
+        Some(ToolKind::Eraser) => "eraser",
+        None => "",
+    }
+}
 
 /// 跨平台录屏实时标注浮窗控制器。
 pub(super) struct RecordAnnotOverlay {
@@ -30,6 +46,8 @@ pub(super) struct RecordAnnotOverlay {
     #[cfg(not(target_os = "windows"))]
     _phantom: (),
     interactive: bool,
+    active_tool: ToolKind,
+    style_bar_open: bool,
     burn_into_frames: bool,
 }
 
@@ -44,6 +62,8 @@ impl RecordAnnotOverlay {
             Self {
                 inner: win_impl::WinAnnotController::new(rect, burn_bus, prefs),
                 interactive: false,
+                active_tool: ToolKind::Pen,
+                style_bar_open: false,
                 burn_into_frames: supports_exclude_from_capture(),
             }
         }
@@ -53,6 +73,8 @@ impl RecordAnnotOverlay {
             Self {
                 _phantom: (),
                 interactive: false,
+                active_tool: ToolKind::Pen,
+                style_bar_open: false,
                 burn_into_frames: supports_exclude_from_capture(),
             }
         }
@@ -66,10 +88,85 @@ impl RecordAnnotOverlay {
         self.interactive
     }
 
+    pub(super) fn active_tool(&self) -> ToolKind {
+        #[cfg(target_os = "windows")]
+        if let Some(t) = self.inner.active_tool() {
+            return t;
+        }
+        self.active_tool
+    }
+
+    pub(super) fn active_tool_key(&self) -> &'static str {
+        tool_kind_key(Some(self.active_tool()))
+    }
+
+    pub(super) fn is_style_bar_open(&self) -> bool {
+        #[cfg(target_os = "windows")]
+        if let Some(open) = self.inner.is_style_bar_open() {
+            return open;
+        }
+        self.style_bar_open
+    }
+
+    pub(super) fn can_undo(&self) -> bool {
+        #[cfg(target_os = "windows")]
+        {
+            self.inner.can_undo()
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            false
+        }
+    }
+
+    pub(super) fn has_renderables(&self) -> bool {
+        #[cfg(target_os = "windows")]
+        {
+            self.inner.has_renderables()
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            false
+        }
+    }
+
     pub(super) fn set_interactive(&mut self, interactive: bool) {
         self.interactive = interactive;
         #[cfg(target_os = "windows")]
         self.inner.set_interactive(interactive);
+    }
+
+    pub(super) fn select_tool(&mut self, tool: ToolKind) {
+        self.active_tool = tool;
+        self.interactive = true;
+        #[cfg(target_os = "windows")]
+        self.inner.select_tool(tool);
+    }
+
+    pub(super) fn set_style_bar_open(&mut self, open: bool) {
+        self.style_bar_open = open;
+        if open {
+            self.interactive = true;
+        }
+        #[cfg(target_os = "windows")]
+        self.inner.set_style_bar_open(open);
+    }
+
+    pub(super) fn set_bar_rect(&mut self, bar: PhysicalRect) {
+        #[cfg(target_os = "windows")]
+        self.inner.set_bar_rect(bar);
+        #[cfg(not(target_os = "windows"))]
+        let _ = bar;
+    }
+
+    pub(super) fn undo(&mut self) {
+        #[cfg(target_os = "windows")]
+        self.inner.undo();
+    }
+
+    pub(super) fn clear(&mut self) {
+        #[cfg(target_os = "windows")]
+        self.inner.clear();
     }
 
     /// 导出最新标注样式偏好以便持久化至配置。
@@ -113,11 +210,11 @@ mod win_impl {
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DestroyWindow, GetWindowLongW, LoadCursorW,
-        RegisterClassW, SetCursor, SetForegroundWindow, SetWindowLongW, SetWindowPos, ShowWindow,
-        UpdateLayeredWindow, CS_DBLCLKS, GWL_EXSTYLE, HTCLIENT, HWND_TOPMOST, IDC_ARROW, IDC_CROSS,
-        IDC_HAND, IDC_IBEAM, IDC_SIZEALL, IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE,
-        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_HIDE, SW_SHOW, SW_SHOWNOACTIVATE, ULW_ALPHA,
-        WM_CHAR, WM_ERASEBKGND, WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDBLCLK,
+        RegisterClassW, SetCursor, SetWindowLongW, SetWindowPos, ShowWindow, UpdateLayeredWindow,
+        CS_DBLCLKS, GWL_EXSTYLE, HTCLIENT, HWND_TOPMOST, IDC_ARROW, IDC_CROSS, IDC_HAND, IDC_IBEAM,
+        IDC_SIZEALL, IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, SWP_NOACTIVATE,
+        SWP_NOMOVE, SWP_NOSIZE, SW_HIDE, SW_SHOWNOACTIVATE, ULW_ALPHA, WM_ACTIVATE, WM_CHAR,
+        WM_ERASEBKGND, WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDBLCLK,
         WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONUP,
         WM_SETCURSOR, WM_SYSKEYDOWN, WM_XBUTTONDOWN, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
         WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
@@ -128,8 +225,8 @@ mod win_impl {
     use crate::record_ui::worker::AnnotationBurnBus;
     use crate::record_ui::{post_bar_event, RecordBarEvent};
     use crate::session::{
-        ArrowHit, CaptureOutcome, CaptureSession, DragMode, PolylineHit, ResizeHandle, ShapeHit,
-        StylePopover, TextHit, ToolbarAction, ToolbarMenu,
+        ArrowHit, CaptureSession, DragMode, PolylineHit, ResizeHandle, ShapeHit, StylePopover,
+        TextHit, ToolbarMenu,
     };
 
     const CLASS_NAME: PCWSTR = w!("RustPin.RecordAnnotLayered");
@@ -229,6 +326,9 @@ mod win_impl {
         session: CaptureSession,
         burn_bus: Arc<AnnotationBurnBus>,
         last_fingerprint: u64,
+        last_can_undo: bool,
+        last_has_renderables: bool,
+        last_tool_key: &'static str,
         interactive: bool,
         visible: bool,
         pending_high_surrogate: Option<u16>,
@@ -240,6 +340,18 @@ mod win_impl {
             if fp != self.last_fingerprint {
                 self.last_fingerprint = fp;
                 self.burn_bus.update(&self.session.canvas);
+            }
+            let can_undo = self.session.canvas.can_undo();
+            let has_renderables = self.session.canvas.has_renderables();
+            let tool_key = super::tool_kind_key(self.session.canvas.active_tool);
+            if can_undo != self.last_can_undo
+                || has_renderables != self.last_has_renderables
+                || tool_key != self.last_tool_key
+            {
+                self.last_can_undo = can_undo;
+                self.last_has_renderables = has_renderables;
+                self.last_tool_key = tool_key;
+                post_bar_event(RecordBarEvent::AnnotationStateChanged);
             }
         }
 
@@ -281,12 +393,7 @@ mod win_impl {
             };
             unsafe {
                 if !self.visible {
-                    let cmd = if self.interactive {
-                        SW_SHOW
-                    } else {
-                        SW_SHOWNOACTIVATE
-                    };
-                    let _ = ShowWindow(self.hwnd, cmd);
+                    let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
                     let _ = SetWindowPos(
                         self.hwnd,
                         HWND_TOPMOST,
@@ -297,6 +404,8 @@ mod win_impl {
                         SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE,
                     );
                     self.visible = true;
+                    // 每次显示标注浮层后立即将一体录屏控制条重新置于更顶层，确保随时可点击操作。
+                    crate::settings_ui::raise_record_bar_topmost();
                 }
                 let _ = UpdateLayeredWindow(
                     self.hwnd,
@@ -314,6 +423,9 @@ mod win_impl {
 
         fn set_interactive(&mut self, interactive: bool) {
             if self.interactive == interactive && self.visible == interactive {
+                if interactive {
+                    crate::settings_ui::raise_record_bar_topmost();
+                }
                 return;
             }
             self.interactive = interactive;
@@ -348,10 +460,7 @@ mod win_impl {
 
             self.present();
             if interactive {
-                unsafe {
-                    let _ = SetForegroundWindow(self.hwnd);
-                    let _ = SetFocus(self.hwnd);
-                }
+                crate::settings_ui::raise_record_bar_topmost();
             } else if unsafe { GetCapture() } == self.hwnd {
                 unsafe {
                     let _ = ReleaseCapture();
@@ -361,11 +470,7 @@ mod win_impl {
 
         fn cursor_resource(&self) -> PCWSTR {
             let pt = self.session.cursor;
-            if self.session.color_picker.is_some()
-                || self.session.hit_toolbar(pt).is_some()
-                || self.session.hit_style_bar(pt).is_some()
-                || self.session.point_in_toolbar_menu(pt)
-            {
+            if self.session.color_picker.is_some() || self.session.hit_style_bar(pt).is_some() {
                 return IDC_HAND;
             }
             if let Some(hit) = self.session.hit_active_text(pt) {
@@ -470,6 +575,8 @@ mod win_impl {
         rect: PhysicalRect,
         burn_bus: Arc<AnnotationBurnBus>,
         initial_prefs: AnnotationPrefs,
+        bar_rect: Option<PhysicalRect>,
+        style_bar_open: bool,
         initialized: bool,
     }
 
@@ -483,6 +590,8 @@ mod win_impl {
                 rect,
                 burn_bus,
                 initial_prefs,
+                bar_rect: None,
+                style_bar_open: false,
                 initialized: false,
             }
         }
@@ -546,6 +655,8 @@ mod win_impl {
             );
             let mut session = CaptureSession::new(snapshot, vec![monitor], Vec::new(), center);
             session.record_annot_mode = true;
+            session.external_bar_rect = self.bar_rect;
+            session.record_show_style_bar = self.style_bar_open;
             session.selection = Some(self.rect);
             session.apply_annotation_prefs(&self.initial_prefs);
             session.canvas.select_tool(ToolKind::Pen);
@@ -560,6 +671,9 @@ mod win_impl {
                     session,
                     burn_bus: Arc::clone(&self.burn_bus),
                     last_fingerprint: fp,
+                    last_can_undo: false,
+                    last_has_renderables: false,
+                    last_tool_key: super::tool_kind_key(Some(ToolKind::Pen)),
                     interactive: false,
                     visible: false,
                     pending_high_surrogate: None,
@@ -581,6 +695,151 @@ mod win_impl {
                     st.set_interactive(interactive);
                 }
             });
+        }
+
+        pub(super) fn select_tool(&mut self, tool: ToolKind) {
+            if !self.ensure_created() {
+                return;
+            }
+            ACTIVE_ANNOT.with(|slot| {
+                if let Some(st) = slot.borrow_mut().as_mut() {
+                    st.session.canvas.commit_text();
+                    st.session.canvas.commit_polyline();
+                    st.session.style_popover = StylePopover::None;
+                    st.session.color_picker = None;
+                    st.session.canvas.select_tool(tool);
+                    if !st.interactive {
+                        st.set_interactive(true);
+                    } else {
+                        st.present();
+                        crate::settings_ui::raise_record_bar_topmost();
+                    }
+                }
+            });
+        }
+
+        pub(super) fn set_style_bar_open(&mut self, open: bool) {
+            self.style_bar_open = open;
+            if open && !self.ensure_created() {
+                return;
+            }
+            if !self.initialized {
+                return;
+            }
+            ACTIVE_ANNOT.with(|slot| {
+                if let Some(st) = slot.borrow_mut().as_mut() {
+                    st.session.record_show_style_bar = open;
+                    if !open {
+                        st.session.style_popover = StylePopover::None;
+                        st.session.color_picker = None;
+                    }
+                    if open && !st.interactive {
+                        st.set_interactive(true);
+                    } else {
+                        st.present();
+                        if st.interactive {
+                            crate::settings_ui::raise_record_bar_topmost();
+                        }
+                    }
+                }
+            });
+        }
+
+        pub(super) fn set_bar_rect(&mut self, bar: PhysicalRect) {
+            if bar.is_empty() {
+                return;
+            }
+            let next = Some(bar);
+            if self.bar_rect == next {
+                return;
+            }
+            self.bar_rect = next;
+            if !self.initialized {
+                return;
+            }
+            ACTIVE_ANNOT.with(|slot| {
+                if let Some(st) = slot.borrow_mut().as_mut() {
+                    st.session.external_bar_rect = next;
+                    if st.interactive && st.session.record_show_style_bar {
+                        st.present();
+                    }
+                }
+            });
+        }
+
+        pub(super) fn undo(&mut self) {
+            if !self.initialized {
+                return;
+            }
+            ACTIVE_ANNOT.with(|slot| {
+                if let Some(st) = slot.borrow_mut().as_mut() {
+                    st.session.canvas.commit_text();
+                    st.session.canvas.commit_polyline();
+                    if st.session.canvas.undo() {
+                        st.present();
+                    }
+                }
+            });
+        }
+
+        pub(super) fn clear(&mut self) {
+            if !self.initialized {
+                return;
+            }
+            ACTIVE_ANNOT.with(|slot| {
+                if let Some(st) = slot.borrow_mut().as_mut() {
+                    st.session.canvas.commit_text();
+                    st.session.canvas.commit_polyline();
+                    if st.session.canvas.has_renderables() {
+                        st.session.canvas.clear();
+                        st.present();
+                    }
+                }
+            });
+        }
+
+        pub(super) fn active_tool(&self) -> Option<ToolKind> {
+            if !self.initialized {
+                return None;
+            }
+            ACTIVE_ANNOT.with(|slot| {
+                slot.borrow()
+                    .as_ref()
+                    .and_then(|st| st.session.canvas.active_tool)
+            })
+        }
+
+        pub(super) fn is_style_bar_open(&self) -> Option<bool> {
+            if !self.initialized {
+                return None;
+            }
+            ACTIVE_ANNOT.with(|slot| {
+                slot.borrow()
+                    .as_ref()
+                    .map(|st| st.session.record_show_style_bar)
+            })
+        }
+
+        pub(super) fn can_undo(&self) -> bool {
+            if !self.initialized {
+                return false;
+            }
+            ACTIVE_ANNOT.with(|slot| {
+                slot.borrow()
+                    .as_ref()
+                    .is_some_and(|st| st.session.canvas.can_undo())
+            })
+        }
+
+        pub(super) fn has_renderables(&self) -> bool {
+            if !self.initialized {
+                return false;
+            }
+            ACTIVE_ANNOT.with(|slot| {
+                slot.borrow()
+                    .as_ref()
+                    .is_some_and(|st| st.session.canvas.has_renderables())
+            })
         }
 
         pub(super) fn export_prefs(&self) -> Option<AnnotationPrefs> {
@@ -657,16 +916,32 @@ mod win_impl {
         post_bar_event(RecordBarEvent::AnnotationExited);
     }
 
-    fn handle_toolbar_action(st: &mut ActiveAnnotState, action: ToolbarAction) {
-        if action == ToolbarAction::Cancel {
-            exit_interactive_mode(st);
+    /// 录屏持续绘画态下的右键/Esc 消解：先关闭调色板/样式弹层或提交文本/折线，
+    /// 否则直接切换至指针穿透态并保留当前工具，避免工具被意外清空。
+    fn dismiss_or_exit_interactive(st: &mut ActiveAnnotState) {
+        if st.session.color_picker.is_some() {
+            st.session.color_picker = None;
+            st.present();
             return;
         }
-        if let Some(CaptureOutcome::Cancelled) = st.session.trigger_toolbar(action) {
-            exit_interactive_mode(st);
-        } else {
+        if st.session.style_popover != StylePopover::None {
+            st.session.style_popover = StylePopover::None;
             st.present();
+            return;
         }
+        if st.session.canvas.is_editing_text() {
+            st.session.canvas.commit_text();
+            st.session.drag = DragMode::Idle;
+            st.present();
+            return;
+        }
+        if st.session.canvas.is_drawing_polyline() {
+            st.session.canvas.commit_polyline();
+            st.session.drag = DragMode::Idle;
+            st.present();
+            return;
+        }
+        exit_interactive_mode(st);
     }
 
     fn decode_char(st: &mut ActiveAnnotState, code_unit: u16) -> Option<char> {
@@ -692,6 +967,13 @@ mod win_impl {
     ) -> LRESULT {
         match msg {
             WM_ERASEBKGND => LRESULT(1),
+            WM_ACTIVATE => {
+                // 点击画布绘制激活标注浮层时，同步将一体录屏控制条保持在最顶层（不抢焦点）。
+                if (wparam.0 & 0xFFFF) != 0 {
+                    crate::settings_ui::raise_record_bar_topmost();
+                }
+                DefWindowProcW(hwnd, msg, wparam, lparam)
+            }
             WM_SETCURSOR => {
                 if (lparam.0 & 0xFFFF) as u32 == HTCLIENT {
                     let res = ACTIVE_ANNOT.with(|slot| {
@@ -750,26 +1032,12 @@ mod win_impl {
                         st.present();
                         return;
                     }
-                    if st.session.toolbar_menu != ToolbarMenu::None {
-                        if let Some(action) = st.session.hit_toolbar(pt) {
-                            handle_toolbar_action(st, action);
-                            return;
-                        }
-                        if st.session.point_in_toolbar_menu(pt) {
-                            return;
-                        }
-                        st.session.toolbar_menu = ToolbarMenu::None;
-                    }
                     if let Some(action) = st.session.hit_style_bar(pt) {
                         st.session.trigger_style_action(action, pt);
                         st.present();
                         return;
                     }
                     st.session.style_popover = StylePopover::None;
-                    if let Some(action) = st.session.hit_toolbar(pt) {
-                        handle_toolbar_action(st, action);
-                        return;
-                    }
                     st.session.on_left_down(pt);
                     st.present();
                 });
@@ -804,11 +1072,7 @@ mod win_impl {
                     if st.hwnd != hwnd || !st.interactive {
                         return;
                     }
-                    if let Some(CaptureOutcome::Cancelled) = st.session.on_right_click() {
-                        exit_interactive_mode(st);
-                    } else {
-                        st.present();
-                    }
+                    dismiss_or_exit_interactive(st);
                 });
                 LRESULT(0)
             }
@@ -966,11 +1230,7 @@ mod win_impl {
                         return;
                     }
                     if vk == VK_ESCAPE.0 {
-                        if let Some(CaptureOutcome::Cancelled) = st.session.on_right_click() {
-                            exit_interactive_mode(st);
-                        } else {
-                            st.present();
-                        }
+                        dismiss_or_exit_interactive(st);
                         return;
                     }
                     if st.session.color_picker.is_some() {

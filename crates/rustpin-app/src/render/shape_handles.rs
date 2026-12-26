@@ -5,7 +5,7 @@ use rustpin_core::{PhysicalPoint, PhysicalRect, Rgba};
 use crate::canvas::ShapeKind;
 use crate::session::{ArrowHit, CaptureSession, DragMode, PolylineHit, ResizeHandle, ShapeHit};
 use crate::text::{measure_text_width, TextAlign, TextRun, TextStyle};
-use crate::theme::{ACCENT, ACCENT_SOFT, GLASS_BG, GLASS_BORDER, TEXT_PRIMARY, WHITE};
+use crate::theme::{GLASS_BG, GLASS_BORDER, TEXT_PRIMARY, WHITE};
 
 use super::primitives::draw_dashed_rect_outline;
 use super::surface::Surface;
@@ -363,7 +363,7 @@ pub(super) fn draw_active_shape_handles(
     let Some((kind, rect, _corner_radius)) = session.canvas.active_shape() else {
         if let Some(mrect) = session.canvas.active_mosaic_rect() {
             if mrect.intersect(&mb).is_some() {
-                draw_dashed_rect_outline(surface, mrect, mb, scale, ACCENT);
+                draw_dashed_rect_outline(surface, mrect, mb, scale, crate::theme::accent());
                 let handle_sz = (7.2 * scale).round().max(6.0) as i32;
                 let half = handle_sz / 2;
                 let fill = crate::theme::palette().active;
@@ -377,7 +377,7 @@ pub(super) fn draw_active_shape_handles(
                         handle_sz as u32,
                     );
                     surface.fill_rect(hr.x, hr.y, handle_sz, handle_sz, fill);
-                    surface.stroke_rounded_rect(hr, 1.0, stroke, ACCENT);
+                    surface.stroke_rounded_rect(hr, 1.0, stroke, crate::theme::accent());
                 }
             }
             return;
@@ -389,7 +389,7 @@ pub(super) fn draw_active_shape_handles(
                 let lx = (pt.x - mb.x) as f32;
                 let ly = (pt.y - mb.y) as f32;
                 surface.fill_circle(lx, ly, r, WHITE);
-                surface.stroke_circle(lx, ly, r, stroke, ACCENT);
+                surface.stroke_circle(lx, ly, r, stroke, crate::theme::accent());
             }
             let mid = crate::canvas::quad_bezier_midpoint(start, control, end);
             let mx = (mid.x - mb.x) as f32;
@@ -397,11 +397,11 @@ pub(super) fn draw_active_shape_handles(
             let curve_hot = session.drag == DragMode::BendingArrow
                 || session.hit_active_arrow(session.cursor) == Some(ArrowHit::CurveControl);
             if curve_hot {
-                surface.fill_circle(mx, my, 8.2 * scale, ACCENT_SOFT);
+                surface.fill_circle(mx, my, 8.2 * scale, crate::theme::accent_soft());
             }
             surface.fill_circle(mx, my, 4.6 * scale, WHITE);
-            surface.stroke_circle(mx, my, 4.6 * scale, stroke, ACCENT);
-            surface.fill_circle(mx, my, 1.7 * scale, ACCENT);
+            surface.stroke_circle(mx, my, 4.6 * scale, stroke, crate::theme::accent());
+            surface.fill_circle(mx, my, 1.7 * scale, crate::theme::accent());
             return;
         }
         if let Some(pd) = &session.canvas.polyline_draft {
@@ -411,7 +411,7 @@ pub(super) fn draw_active_shape_handles(
                 let lx = (pt.x - mb.x) as f32;
                 let ly = (pt.y - mb.y) as f32;
                 surface.fill_circle(lx, ly, r, WHITE);
-                surface.stroke_circle(lx, ly, r, stroke, ACCENT);
+                surface.stroke_circle(lx, ly, r, stroke, crate::theme::accent());
             }
             return;
         }
@@ -422,7 +422,7 @@ pub(super) fn draw_active_shape_handles(
                 let lx = (pt.x - mb.x) as f32;
                 let ly = (pt.y - mb.y) as f32;
                 surface.fill_circle(lx, ly, r, WHITE);
-                surface.stroke_circle(lx, ly, r, stroke, ACCENT);
+                surface.stroke_circle(lx, ly, r, stroke, crate::theme::accent());
             }
             let hovered_seg = match session.drag {
                 DragMode::BendingPolylineSegment { seg_index } => Some(seg_index),
@@ -437,11 +437,11 @@ pub(super) fn draw_active_shape_handles(
                 let mx = (mid.x - mb.x) as f32;
                 let my = (mid.y - mb.y) as f32;
                 if hovered_seg == Some(seg_idx) {
-                    surface.fill_circle(mx, my, 8.2 * scale, ACCENT_SOFT);
+                    surface.fill_circle(mx, my, 8.2 * scale, crate::theme::accent_soft());
                 }
                 surface.fill_circle(mx, my, 4.6 * scale, WHITE);
-                surface.stroke_circle(mx, my, 4.6 * scale, stroke, ACCENT);
-                surface.fill_circle(mx, my, 1.7 * scale, ACCENT);
+                surface.stroke_circle(mx, my, 4.6 * scale, stroke, crate::theme::accent());
+                surface.fill_circle(mx, my, 1.7 * scale, crate::theme::accent());
             }
             return;
         }
@@ -461,14 +461,14 @@ pub(super) fn draw_active_shape_handles(
                     scale,
                     Rgba::new(0xFF, 0xFF, 0xFF, 0xCC),
                 );
-                draw_dashed_rect_outline(surface, trect, mb, scale, ACCENT);
+                draw_dashed_rect_outline(surface, trect, mb, scale, crate::theme::accent());
                 if session.canvas.editing_text.is_some() {
                     let r = 4.2 * scale;
                     let stroke = (1.5 * scale).max(1.3);
                     let mid_y = (trect.y - mb.y) as f32 + trect.height as f32 * 0.5;
                     for hx in [(trect.x - mb.x) as f32, (trect.right() - mb.x) as f32] {
                         surface.fill_circle(hx, mid_y, r, WHITE);
-                        surface.stroke_circle(hx, mid_y, r, stroke, ACCENT);
+                        surface.stroke_circle(hx, mid_y, r, stroke, crate::theme::accent());
                     }
                 }
             }
@@ -478,7 +478,13 @@ pub(super) fn draw_active_shape_handles(
             let cx = (center.x - mb.x) as f32;
             let cy = (center.y - mb.y) as f32;
             let ring_r = size as f32 * 0.5 + (4.0 * scale).max(3.0);
-            surface.stroke_circle(cx, cy, ring_r, (1.6 * scale).max(1.4), ACCENT);
+            surface.stroke_circle(
+                cx,
+                cy,
+                ring_r,
+                (1.6 * scale).max(1.4),
+                crate::theme::accent(),
+            );
             return;
         }
         if let Some((center, diameter)) = session.eraser_brush_cursor() {
@@ -526,7 +532,7 @@ pub(super) fn draw_active_shape_handles(
             handle_sz as u32,
         );
         surface.fill_rect(hr.x, hr.y, handle_sz, handle_sz, fill);
-        surface.stroke_rounded_rect(hr, 1.0, stroke, ACCENT);
+        surface.stroke_rounded_rect(hr, 1.0, stroke, crate::theme::accent());
     }
 
     if kind == ShapeKind::Rect {
@@ -539,14 +545,27 @@ pub(super) fn draw_active_shape_handles(
 
             if hovering {
                 let right_x = (rect.right() - mb.x) as f32;
-                surface.draw_line_aa(lx, ly, right_x, ly, (1.2 * scale).max(1.0), ACCENT_SOFT);
-                surface.fill_circle(lx, ly, 8.2 * scale, ACCENT_SOFT);
+                surface.draw_line_aa(
+                    lx,
+                    ly,
+                    right_x,
+                    ly,
+                    (1.2 * scale).max(1.0),
+                    crate::theme::accent_soft(),
+                );
+                surface.fill_circle(lx, ly, 8.2 * scale, crate::theme::accent_soft());
             }
 
             let knob_r = 4.8 * scale;
             surface.fill_circle(lx, ly, knob_r, WHITE);
-            surface.stroke_circle(lx, ly, knob_r, (1.6 * scale).max(1.4), ACCENT);
-            surface.fill_circle(lx, ly, 1.7 * scale, ACCENT);
+            surface.stroke_circle(
+                lx,
+                ly,
+                knob_r,
+                (1.6 * scale).max(1.4),
+                crate::theme::accent(),
+            );
+            surface.fill_circle(lx, ly, 1.7 * scale, crate::theme::accent());
 
             if dragging {
                 let level = session.canvas.shape_corner_radius.min(100);

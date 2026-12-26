@@ -20,7 +20,7 @@ use super::history_host::{
     frame_to_slint_thumb, history_entry_meta_text, refresh_history_on_slint_thread,
 };
 use super::settings_helpers::compute_popup_pos_near_cursor;
-use super::{ClipboardPopupItem, ClipboardPopupWindow, SLINT_CTX};
+use super::{sync_palette, ClipboardPopupItem, ClipboardPopupWindow, Palette, SLINT_CTX};
 
 const POPUP_LOGICAL_W: f32 = 420.0;
 const POPUP_LOGICAL_H: f32 = 540.0;
@@ -511,7 +511,9 @@ pub(super) fn toggle_clipboard_popup_on_slint_thread() {
         st.prev_foreground_hwnd = prev_hwnd.filter(|&h| Some(h) != own_hwnd);
     }
 
-    win.set_dark_mode(theme::is_dark());
+    let dark = theme::is_dark();
+    win.set_dark_mode(dark);
+    sync_palette(&win.global::<Palette>());
     win.set_toast_text("".into());
     sync_clipboard_popup_ui(&win, &st_rc, &store_rc, &cache_rc, true);
 
@@ -521,6 +523,7 @@ pub(super) fn toggle_clipboard_popup_on_slint_thread() {
         ));
     }
     let _ = win.show();
+    super::apply_window_dark_titlebar(win.window(), dark);
     focus_topmost_window(win.window());
     win.invoke_focus_search();
 }
@@ -551,6 +554,8 @@ pub(super) fn refresh_clipboard_popup_theme_on_slint_thread() {
         if let Some(ctx) = slot.borrow().as_ref() {
             if let Some(w) = ctx.clipboard_popup_win.as_ref().and_then(|wk| wk.upgrade()) {
                 w.set_dark_mode(dark);
+                sync_palette(&w.global::<Palette>());
+                super::apply_window_dark_titlebar(w.window(), dark);
             }
         }
     });

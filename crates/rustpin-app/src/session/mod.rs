@@ -37,8 +37,12 @@ pub struct CaptureSession {
     pub record_select_mode: bool,
     /// 演示画板模式（托盘「演示画布」触发）：顶部居中操作栏、隐藏选区框、支持白板切换与一键清空。
     pub demo_canvas_mode: bool,
-    /// 录屏实时标注模式：选区锁定为录制范围，不绘制选区框与缩放手柄，仅呈现全套标注工具栏。
+    /// 录屏实时标注模式：选区锁定为录制范围，不绘制选区框、缩放手柄与独立顶部工具栏（主标注按钮已融合进录屏一体双排浮动条）。
     pub record_annot_mode: bool,
+    /// 外部融合浮动条（如 `RecordBarWindow`）的物理屏幕区域，用于锚定录屏标注二级样式条。
+    pub external_bar_rect: Option<PhysicalRect>,
+    /// 录屏实时标注模式下是否展开二级样式条（颜色/粗细/线型/填充/马赛克参数）。
+    pub record_show_style_bar: bool,
     /// 演示画板是否处于纯白点阵白板模式（false 表示叠加在当前桌面画面上演示）。
     pub whiteboard_mode: bool,
     /// 演示画板底图切换版本号（用于触发增量渲染器全屏刷新底图）。
@@ -97,6 +101,8 @@ impl CaptureSession {
             record_select_mode: false,
             demo_canvas_mode: false,
             record_annot_mode: false,
+            external_bar_rect: None,
+            record_show_style_bar: false,
             whiteboard_mode: false,
             demo_bg_epoch: 0,
             demo_desktop_snapshot: None,
@@ -1101,7 +1107,7 @@ mod tests {
     }
 
     #[test]
-    fn record_annot_mode_exposes_all_tools_and_keeps_selection_on_exit() {
+    fn record_annot_mode_anchors_style_bar_to_external_bar_and_keeps_selection_on_exit() {
         let bounds = PhysicalRect::new(0, 0, 1920, 1080);
         let sel = PhysicalRect::new(200, 200, 1280, 720);
         let frame = CapturedFrame {
@@ -1126,11 +1132,22 @@ mod tests {
         session.canvas.active_tool = Some(ToolKind::Pen);
 
         assert!(session.region_frame().is_none());
-        let bar = session.toolbar_layout().expect("record annot toolbar");
+        // 录屏标注按钮已融合进一体双排录屏控制条，不再渲染独立顶部标注工具栏。
+        assert!(session.toolbar_layout().is_none());
+        assert!(session.style_bar_layout().is_none());
+
+        // 开启样式条后应紧贴一体录屏控制条下方居中锚定。
+        let ext_bar = PhysicalRect::new(620, 930, 460, 84);
+        session.external_bar_rect = Some(ext_bar);
+        session.record_show_style_bar = true;
+        let sb = session
+            .style_bar_layout()
+            .expect("record style bar anchored to external bar");
         assert!(
-            bar.bar_rect.bottom() <= sel.y,
-            "annotation toolbar should sit above recording selection"
+            sb.bar_rect.y >= ext_bar.bottom() || sb.bar_rect.bottom() <= ext_bar.y,
+            "style bar should not overlap external record bar"
         );
+
         // 先取消激活工具，再右键退出标注态，但仍保留选区与已画标注。
         assert_eq!(session.on_right_click(), None);
         assert!(session.canvas.active_tool.is_none());

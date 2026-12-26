@@ -22,7 +22,7 @@ use super::{
 impl CaptureSession {
     /// 选区完成后在选区下方生成主白色图标工具栏，触底时自动上翻；箭头/文本槽位附带下拉切换。
     pub fn toolbar_layout(&self) -> Option<ToolbarLayout> {
-        if self.quick_copy_mode || self.record_select_mode {
+        if self.quick_copy_mode || self.record_select_mode || self.record_annot_mode {
             return None;
         }
         if !matches!(
@@ -63,44 +63,57 @@ impl CaptureSession {
         let chevron_w = m.chevron_w;
         let editing_pin = self.pin_image_bounds.is_some();
         let demo_mode = self.demo_canvas_mode;
-        let record_annot = self.record_annot_mode;
-        let has_qr = !demo_mode && !record_annot && !self.qr_results.is_empty();
-        let raw_list: &[ToolbarAction] = if record_annot {
-            &ToolbarAction::RECORD_ANNOT
-        } else if demo_mode {
-            &ToolbarAction::DEMO
+        let has_qr = !demo_mode && !self.qr_results.is_empty();
+
+        // 计算本次可见按钮列表（演示画板与主截图工具栏均支持用户自定义顺序与显隐）。
+        let visible_actions: Vec<ToolbarAction> = if demo_mode {
+            let mut list = crate::config::current_demo_toolbar_visible_actions();
+            if list.is_empty() {
+                list.push(ToolbarAction::Copy);
+            }
+            list
         } else {
-            &ToolbarAction::ALL
+            let mut list = crate::config::current_toolbar_visible_actions();
+            if editing_pin {
+                list.retain(|a| {
+                    !matches!(
+                        a,
+                        ToolbarAction::LongScreenshot | ToolbarAction::RecordScreen
+                    )
+                });
+            }
+            if list.is_empty() {
+                list.push(ToolbarAction::Copy);
+            }
+            list
         };
-        let base_count = if demo_mode || record_annot {
-            raw_list.len() as i32
-        } else if editing_pin {
-            raw_list.len() as i32 - 2
-        } else {
-            raw_list.len() as i32
-        };
-        let count = base_count + i32::from(has_qr);
+
+        // 计算分隔线位置索引（相邻可见按钮逻辑分组变化时自动插入分隔线）
+        let mut divider_before: Vec<usize> = Vec::new();
+        for i in 1..visible_actions.len() {
+            let prev_g = crate::config::toolbar_action_group(visible_actions[i - 1]);
+            let cur_g = crate::config::toolbar_action_group(visible_actions[i]);
+            if prev_g != cur_g {
+                divider_before.push(i);
+            }
+        }
+
+        let chevron_count = visible_actions
+            .iter()
+            .filter(|a| matches!(a, ToolbarAction::Tool(ToolKind::Arrow | ToolKind::Text)))
+            .count() as i32;
+        let count = visible_actions.len() as i32 + i32::from(has_qr);
+        let div_count = divider_before.len() as i32;
         let bar_w = m.pad_x * 2
             + m.grip_w
             + m.btn_size * count
-            + chevron_w * 2
-            + m.gap * (count - 1)
-            + div_w * 2;
+            + chevron_w * chevron_count
+            + m.gap * (count - 1).max(0)
+            + div_w * div_count;
         let bar_h = m.bar_h;
         let margin = m.margin;
 
-        let (bar_x, bar_y) = if record_annot {
-            // 录屏标注操作栏优先置于录制选区上方居中（避免与选区下方的录屏主控制条重叠）；
-            // 若选区贴顶则自动内收至选区顶部居中。
-            let cx = (sel.x + (sel.width as i32 - bar_w) / 2)
-                .clamp(mb.x + 8, (mb.right() - bar_w - 8).max(mb.x + 8));
-            let cy = if sel.y - margin - bar_h >= mb.y + 8 {
-                sel.y - margin - bar_h
-            } else {
-                (sel.y + margin).min((mb.bottom() - bar_h - 8).max(mb.y + 8))
-            };
-            (cx, cy)
-        } else if demo_mode {
+        let (bar_x, bar_y) = if demo_mode {
             // 演示画板操作栏居中置顶，类似腾讯文档演示画板布局。
             let cx = (mb.x + (mb.width as i32 - bar_w) / 2)
                 .clamp(mb.x + 8, (mb.right() - bar_w - 8).max(mb.x + 8));
@@ -119,59 +132,44 @@ impl CaptureSession {
         };
 
         let bar_rect = PhysicalRect::new(bar_x, bar_y, bar_w as u32, bar_h as u32);
-        let mut buttons = [ToolbarButton {
-            action: ToolbarAction::Pin,
-            rect: PhysicalRect::default(),
-        }; 16];
+        let mut buttons = Vec::with_capacity(visible_actions.len());
         let mut qr_button = None;
-        let mut dividers = [0i32; 2];
-        let mut arrow_chevron_rect = PhysicalRect::default();
-        let mut text_chevron_rect = PhysicalRect::default();
+        let mut dividers = Vec::with_capacity(divider_before.len());
+        let mut arrow_chevron_rect = None;
+        let mut text_chevron_rect = None;
 
-        let second_divider_idx = if record_annot {
-            9
-        } else if demo_mode {
-            10
-        } else {
-            8
-        };
         let mut cx = bar_x + m.pad_x + m.grip_w;
         let by = bar_y + m.pad_y;
-        for (i, &raw_action) in raw_list.iter().enumerate() {
-            if i == 7 {
-                dividers[0] = cx + div_w / 2;
-                cx += div_w;
-            } else if i == second_divider_idx {
-                dividers[1] = cx + div_w / 2;
+        for (i, &raw_action) in visible_actions.iter().enumerate() {
+            if divider_before.contains(&i) {
+                dividers.push(cx + div_w / 2);
                 cx += div_w;
             }
-            if !demo_mode
-                && !record_annot
-                && editing_pin
-                && matches!(
-                    raw_action,
-                    ToolbarAction::LongScreenshot | ToolbarAction::RecordScreen
-                )
-            {
-                continue;
-            }
-            let action = if i == 2 {
-                ToolbarAction::Tool(self.arrow_group_tool)
-            } else if i == 3 {
-                ToolbarAction::Tool(self.text_group_tool)
-            } else {
-                raw_action
+            let action = match raw_action {
+                ToolbarAction::Tool(ToolKind::Arrow) => ToolbarAction::Tool(self.arrow_group_tool),
+                ToolbarAction::Tool(ToolKind::Text) => ToolbarAction::Tool(self.text_group_tool),
+                other => other,
             };
-            buttons[i] = ToolbarButton {
+            buttons.push(ToolbarButton {
                 action,
                 rect: PhysicalRect::new(cx, by, m.btn_size as u32, m.btn_size as u32),
-            };
+            });
             cx += m.btn_size;
-            if i == 2 {
-                arrow_chevron_rect = PhysicalRect::new(cx, by, chevron_w as u32, m.btn_size as u32);
+            if raw_action == ToolbarAction::Tool(ToolKind::Arrow) {
+                arrow_chevron_rect = Some(PhysicalRect::new(
+                    cx,
+                    by,
+                    chevron_w as u32,
+                    m.btn_size as u32,
+                ));
                 cx += chevron_w;
-            } else if i == 3 {
-                text_chevron_rect = PhysicalRect::new(cx, by, chevron_w as u32, m.btn_size as u32);
+            } else if raw_action == ToolbarAction::Tool(ToolKind::Text) {
+                text_chevron_rect = Some(PhysicalRect::new(
+                    cx,
+                    by,
+                    chevron_w as u32,
+                    m.btn_size as u32,
+                ));
                 cx += chevron_w;
             }
             cx += m.gap;
@@ -184,6 +182,15 @@ impl CaptureSession {
                 ));
                 cx += m.btn_size + m.gap;
             }
+        }
+        // 若用户隐藏了翻译按钮，仍将二维码按钮追加到工具栏末尾，确保二维码识别入口不丢失。
+        if has_qr && qr_button.is_none() {
+            qr_button = Some(PhysicalRect::new(
+                cx,
+                by,
+                m.btn_size as u32,
+                m.btn_size as u32,
+            ));
         }
 
         Some(ToolbarLayout {
@@ -218,8 +225,28 @@ impl CaptureSession {
         let gap_y = (8.0 * scale).round() as i32;
 
         let anchor_btn = match self.toolbar_menu {
-            ToolbarMenu::ArrowGroup => bar.buttons[2].rect,
-            ToolbarMenu::TextGroup => bar.buttons[3].rect,
+            ToolbarMenu::ArrowGroup => {
+                bar.buttons
+                    .iter()
+                    .find(|b| {
+                        matches!(
+                            b.action,
+                            ToolbarAction::Tool(ToolKind::Arrow | ToolKind::Polyline)
+                        )
+                    })?
+                    .rect
+            }
+            ToolbarMenu::TextGroup => {
+                bar.buttons
+                    .iter()
+                    .find(|b| {
+                        matches!(
+                            b.action,
+                            ToolbarAction::Tool(ToolKind::Text | ToolKind::Watermark)
+                        )
+                    })?
+                    .rect
+            }
             ToolbarMenu::None | ToolbarMenu::Qr => return None,
         };
         let anchor_x = anchor_btn.x - (6.0 * scale).round() as i32;
@@ -382,8 +409,17 @@ impl CaptureSession {
     /// 根据当前激活的标注工具动态生成专属二级样式条。
     pub fn style_bar_layout(&self) -> Option<StyleBarLayout> {
         let tool = self.canvas.active_tool?;
-        let main = self.toolbar_layout()?;
         let sel = self.selection?;
+        let anchor_bar = if self.record_annot_mode {
+            if !self.record_show_style_bar {
+                return None;
+            }
+            self.external_bar_rect
+                .filter(|r| !r.is_empty())
+                .unwrap_or_else(|| PhysicalRect::new(sel.x, sel.bottom(), sel.width, 1))
+        } else {
+            self.toolbar_layout()?.bar_rect
+        };
         let anchor = PhysicalPoint::new(sel.right() - 1, sel.bottom() - 1);
         let monitor = self.monitor_for(anchor)?;
         let mb = monitor.bounds;
@@ -554,17 +590,29 @@ impl CaptureSession {
 
         let bar_w = pad_x * 2 + content_w;
         let bar_h = pad_y * 2 + h;
-        let gap_y = (6.0 * scale).round() as i32;
-        let preferred_x = if self.demo_canvas_mode || self.record_annot_mode {
-            main.bar_rect.x + main.bar_rect.width as i32 / 2 - bar_w / 2
+        let gap_y = if self.record_annot_mode {
+            // 外部 Slint 录屏条窗口已包含约 5px 透明阴影边距，这里仅补 2px 缝隙即可形成均匀间距。
+            (2.0 * scale).round() as i32
         } else {
-            main.bar_rect.x
+            (6.0 * scale).round() as i32
+        };
+        let preferred_x = if self.demo_canvas_mode || self.record_annot_mode {
+            anchor_bar.x + anchor_bar.width as i32 / 2 - bar_w / 2
+        } else {
+            anchor_bar.x
         };
         let bar_x = preferred_x.clamp(mb.x + 8, (mb.right() - bar_w - 8).max(mb.x + 8));
-        let bar_y = if main.bar_rect.bottom() + gap_y + bar_h + 8 <= mb.bottom() {
-            main.bar_rect.bottom() + gap_y
+        let bar_y = if self.record_annot_mode && anchor_bar.bottom() <= sel.y + 4 {
+            // 录屏条位于选区上方时，样式条优先向选区外（上方）展开。
+            if anchor_bar.y - gap_y - bar_h >= mb.y + 8 {
+                anchor_bar.y - gap_y - bar_h
+            } else {
+                (anchor_bar.bottom() + gap_y).min((mb.bottom() - bar_h - 8).max(mb.y + 8))
+            }
+        } else if anchor_bar.bottom() + gap_y + bar_h + 8 <= mb.bottom() {
+            anchor_bar.bottom() + gap_y
         } else {
-            (main.bar_rect.y - gap_y - bar_h).max(mb.y + 8)
+            (anchor_bar.y - gap_y - bar_h).max(mb.y + 8)
         };
 
         let mut items = Vec::with_capacity(specs.len());
@@ -1161,10 +1209,10 @@ impl CaptureSession {
             }
         }
         let layout = self.toolbar_layout()?;
-        if layout.arrow_chevron_rect.contains(pt) {
+        if layout.arrow_chevron_rect.is_some_and(|r| r.contains(pt)) {
             return Some(ToolbarAction::ToggleArrowMenu);
         }
-        if layout.text_chevron_rect.contains(pt) {
+        if layout.text_chevron_rect.is_some_and(|r| r.contains(pt)) {
             return Some(ToolbarAction::ToggleTextMenu);
         }
         if layout.qr_button.is_some_and(|r| r.contains(pt)) {

@@ -6,7 +6,7 @@ use rustpin_core::{PhysicalRect, Rgba};
 
 use crate::canvas::{ArrowStyle, LineStyle};
 use crate::icons::draw_chevron_icon;
-use crate::theme::{ACCENT, WHITE};
+use crate::theme::WHITE;
 
 use super::surface::Surface;
 pub(super) fn draw_chevron(surface: &mut Surface<'_>, cx: f32, cy: f32, scale: f32, up: bool) {
@@ -37,7 +37,7 @@ pub(super) fn draw_slider_track(
     let frac = (value.clamp(min, max) - min) as f32 / (max - min).max(1) as f32;
     let fill_w = ((tw as f32 * frac).round() as i32).max(track_h);
     let fill = PhysicalRect::new(rect.x, ty, fill_w as u32, track_h as u32);
-    surface.fill_rounded_rect(fill, track_h as f32 * 0.5, ACCENT);
+    surface.fill_rounded_rect(fill, track_h as f32 * 0.5, crate::theme::accent());
 
     let knob_r = (track_h as f32 * 0.5 - 1.5 * scale).max(3.5);
     let knob_cx = rect.x as f32 + fill_w as f32 - track_h as f32 * 0.5;

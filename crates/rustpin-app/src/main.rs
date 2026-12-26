@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app_events;
+mod app_icon;
 mod canvas;
 mod color_picker;
 mod config;
@@ -271,12 +272,34 @@ impl AppController {
             self.history = HistoryStore::open(expected_history_dir);
             history_ui::refresh_if_open();
         }
+        let app_icon_changed = self.config.app_icon != next.app_icon;
         pin::apply_pin_preferences(
             &next.pin_card_style,
+            &next.pin_border_color,
+            next.pin_border_width,
+            next.pin_corner_radius,
             &next.pin_double_click,
             next.pin_default_topmost,
         );
-        let theme_changed = theme::apply_theme_mode(&next.theme_mode);
+        let theme_changed = theme::apply_appearance(
+            &next.theme_mode,
+            &next.theme_accent,
+            &next.theme_surface,
+            next.toolbar_scale,
+            &next.toolbar_radius_style,
+            next.toolbar_opacity,
+        );
+        config::sync_runtime_toolbar_layouts(
+            &next.toolbar_order,
+            &next.toolbar_hidden,
+            &next.record_toolbar_order,
+            &next.record_toolbar_hidden,
+            &next.demo_toolbar_order,
+            &next.demo_toolbar_hidden,
+        );
+        if app_icon_changed || next.app_icon == "custom" {
+            app_icon::apply_tray_icon(&mut self.tray, &next.app_icon);
+        }
         self.config = next;
         if let Err(err) = self.config.save() {
             warn!("failed to persist applied config: {err}");
@@ -1219,9 +1242,27 @@ fn run_app(config: AppConfig, launch_args: LaunchArgs) -> Result<(), PlatformErr
     let owner = bridge.handle();
 
     config::sync_runtime_system_shortcuts(&config.sys_shortcuts);
-    theme::apply_theme_mode(&config.theme_mode);
+    config::sync_runtime_toolbar_layouts(
+        &config.toolbar_order,
+        &config.toolbar_hidden,
+        &config.record_toolbar_order,
+        &config.record_toolbar_hidden,
+        &config.demo_toolbar_order,
+        &config.demo_toolbar_hidden,
+    );
+    theme::apply_appearance(
+        &config.theme_mode,
+        &config.theme_accent,
+        &config.theme_surface,
+        config.toolbar_scale,
+        &config.toolbar_radius_style,
+        config.toolbar_opacity,
+    );
     pin::apply_pin_preferences(
         &config.pin_card_style,
+        &config.pin_border_color,
+        config.pin_border_width,
+        config.pin_corner_radius,
         &config.pin_double_click,
         config.pin_default_topmost,
     );
@@ -1239,7 +1280,10 @@ fn run_app(config: AppConfig, launch_args: LaunchArgs) -> Result<(), PlatformErr
         (true, Some(p)) => format!("RustPin ({p})"),
         (true, None) => "RustPin".to_string(),
     };
-    let tray = TrayIcon::create(owner, &tooltip)?;
+    let mut tray = TrayIcon::create(owner, &tooltip)?;
+    if config.app_icon != "default" {
+        app_icon::apply_tray_icon(&mut tray, &config.app_icon);
+    }
     let _clipboard_listener = match ClipboardListener::start(owner) {
         Ok(guard) => {
             info!("system clipboard history listener enabled");

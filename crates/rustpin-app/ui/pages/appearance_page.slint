@@ -1,0 +1,1597 @@
+import { ScrollView } from "std-widgets.slint";
+import { Palette, ToolbarSpec } from "../theme.slint";
+import {
+    ActionButton,
+    SectionCard,
+    SettingRow,
+} from "../components/common.slint";
+import { FlatLineEdit } from "../components/inputs.slint";
+
+export struct ToolbarSlotItem {
+    key: string,
+    label: string,
+    icon-id: int,
+}
+
+// 扁平分段选项条（文字与胶囊严格水平/垂直居中；在 SettingRow 中由父容器 padding 对称居中）
+component SegmentGroup inherits Rectangle {
+    in property <[string]> labels;
+    in-out property <int> current-index: 0;
+    in property <length> item-h: 28px;
+    in property <length> min-item-w: 56px;
+    callback selected(int);
+
+    height: root.item-h + 6px;
+    border-radius: 8px;
+    background: Palette.bg-row-subtle;
+    border-width: 1px;
+    border-color: Palette.border;
+
+    HorizontalLayout {
+        padding: 3px;
+        spacing: 2px;
+
+        for label[idx] in root.labels: Rectangle {
+            height: root.item-h;
+            min-width: max(root.min-item-w, seg-lbl.preferred-width + 18px);
+            border-radius: 6px;
+            background: idx == root.current-index
+                ? Palette.bg-nav-active
+                : (seg-ta.has-hover ? Palette.bg-btn-hover : transparent);
+            border-width: idx == root.current-index ? 1px : 0px;
+            border-color: idx == root.current-index ? Palette.accent.with-alpha(0.35) : transparent;
+
+            seg-lbl := Text {
+                width: parent.width;
+                height: parent.height;
+                text: label;
+                font-size: 12px;
+                font-weight: idx == root.current-index ? 600 : 400;
+                color: idx == root.current-index ? Palette.text-accent : Palette.text-secondary;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+
+            seg-ta := TouchArea {
+                mouse-cursor: pointer;
+                clicked => {
+                    if root.current-index != idx {
+                        root.current-index = idx;
+                        root.selected(idx);
+                    }
+                }
+            }
+        }
+    }
+}
+
+// 将三套工具栏槽位 icon-id 映射为对应 Lucide SVG 图标
+component ToolbarSlotIcon inherits Image {
+    in property <int> icon-id: 0;
+    in property <color> tint: Palette.text-primary;
+
+    source: root.icon-id == 0 ? @image-url("@/assets/icons/square.svg")
+        : root.icon-id == 1 ? @image-url("@/assets/icons/pencil.svg")
+        : root.icon-id == 2 ? @image-url("@/assets/icons/arrow-up-right.svg")
+        : root.icon-id == 3 ? @image-url("@/assets/icons/type.svg")
+        : root.icon-id == 4 ? @image-url("@/assets/icons/numbers.svg")
+        : root.icon-id == 5 ? @image-url("@/assets/icons/mosaic.svg")
+        : root.icon-id == 6 ? @image-url("@/assets/icons/eraser.svg")
+        : root.icon-id == 7 ? @image-url("@/assets/icons/undo-2.svg")
+        : root.icon-id == 8 ? @image-url("@/assets/icons/move-vertical.svg")
+        : root.icon-id == 9 ? @image-url("@/assets/icons/video.svg")
+        : root.icon-id == 10 ? @image-url("@/assets/icons/scan-text.svg")
+        : root.icon-id == 11 ? @image-url("@/assets/icons/languages.svg")
+        : root.icon-id == 12 ? @image-url("@/assets/icons/pin.svg")
+        : root.icon-id == 13 ? @image-url("@/assets/icons/download.svg")
+        : root.icon-id == 14 ? @image-url("@/assets/icons/x.svg")
+        : root.icon-id == 15 ? @image-url("@/assets/icons/copy.svg")
+        : root.icon-id == 16 ? @image-url("@/assets/icons/mouse.svg")
+        : root.icon-id == 17 ? @image-url("@/assets/icons/spline.svg")
+        : root.icon-id == 18 ? @image-url("@/assets/icons/palette.svg")
+        : root.icon-id == 19 ? @image-url("@/assets/icons/trash-2.svg")
+        : @image-url("@/assets/icons/contrast.svg");
+    colorize: root.tint;
+    image-fit: contain;
+}
+
+// 扁平圆角方色块（无小圆环锯齿毛边，所有 DPI 下边缘锐利）
+component AccentSwatch inherits Rectangle {
+    in property <color> swatch;
+    in property <bool> selected: false;
+    in property <bool> light-border: false;
+    in property <color> check-tint: #ffffff;
+    callback clicked();
+
+    width: 24px;
+    height: 28px;
+    background: transparent;
+
+    Rectangle {
+        x: 0px;
+        y: 2px;
+        width: 24px;
+        height: 24px;
+        border-radius: 6px;
+        background: root.swatch;
+        border-width: root.light-border ? 1px : 0px;
+        border-color: root.light-border ? Palette.border-control : transparent;
+        opacity: ta.has-hover && !root.selected ? 0.86 : 1.0;
+
+        if root.selected: Image {
+            width: 13px;
+            height: 13px;
+            source: @image-url("@/assets/icons/check.svg");
+            colorize: root.check-tint;
+            image-fit: contain;
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// 应用图标选项按钮
+component IconOptionBtn inherits Rectangle {
+    in property <image> icon-src;
+    in property <bool> selected: false;
+    in property <bool> dark-bg: false;
+    callback clicked();
+
+    width: 32px;
+    height: 32px;
+    border-radius: 8px;
+    background: root.dark-bg
+        ? #1e2430
+        : (root.selected ? Palette.bg-nav-active : (ta.has-hover ? Palette.bg-btn-hover : Palette.bg-row-subtle));
+    border-width: root.selected ? 1.5px : 1px;
+    border-color: root.selected
+        ? Palette.accent
+        : (ta.has-hover ? Palette.accent.with-alpha(0.5) : Palette.border);
+
+    Image {
+        width: 22px;
+        height: 22px;
+        source: root.icon-src;
+        image-fit: contain;
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// Tab 1: 外观（双子 Tab：系统外观 / 工具栏外观）
+export component AppearancePage inherits Rectangle {
+    in-out property <int> sub-tab-index: 0; // 0 系统外观 1 工具栏外观
+    in-out property <bool> show-preview: false;
+    in-out property <int> toolbar-kind-index: 0; // 0 截图 1 录屏 2 演示
+
+    // 系统外观：主题、主题色、应用图标
+    in-out property <int> theme-mode-index: 0;
+    in-out property <string> theme-accent: "#2589FF";
+    in-out property <string> theme-accent-input: "#2589FF";
+    in-out property <float> accent-hue: 212.0;
+    in-out property <float> accent-sat: 0.85;
+    in-out property <float> accent-val: 1.0;
+    in-out property <color> accent-hue-color: #0077ff;
+    in-out property <string> app-icon-key: "default";
+    in property <image> icon-preset-0;
+    in property <image> icon-preset-1;
+    in property <image> icon-preset-2;
+    in property <image> icon-preset-3;
+    in property <image> icon-preset-4;
+    in property <image> icon-custom-preview;
+    in property <bool> has-custom-icon: false;
+
+    // 贴图外观：边框颜色、边框粗细、圆角
+    in-out property <string> pin-border-color: "";
+    in-out property <string> pin-border-color-input: "#2589FF";
+    in-out property <float> pin-border-hue: 212.0;
+    in-out property <float> pin-border-sat: 0.85;
+    in-out property <float> pin-border-val: 1.0;
+    in-out property <color> pin-border-hue-color: #0077ff;
+    in-out property <color> pin-border-preview-color: #2589ff;
+    in-out property <int> pin-border-width-index: 1; // 0无 1..4px
+    in-out property <int> pin-corner-radius-index: 0; // 0直角 1小 2中 3大
+
+    // 工具栏外观：缩放、圆角与当前选中工具栏的按钮列表
+    in-out property <int> toolbar-scale: 100;
+    in-out property <int> toolbar-radius-index: 1;
+    in property <[ToolbarSlotItem]> visible-toolbar-items: [];
+    in property <[ToolbarSlotItem]> hidden-toolbar-items: [];
+
+    callback config-index-changed(string, int);
+    callback accent-selected(string);
+    callback accent-hsv-changed(float, float, float);
+    callback app-icon-selected(string);
+    callback browse-custom-icon();
+    callback pin-border-color-selected(string);
+    callback pin-border-hsv-changed(float, float, float);
+    callback toolbar-kind-changed(int);
+    callback toolbar-scale-changed(int);
+    callback toolbar-item-moved(int, int);
+    callback toolbar-item-hide(string);
+    callback toolbar-item-show(string);
+    callback reset-system-appearance();
+    callback reset-toolbar-appearance();
+
+    property <[string]> tab-labels: ["系统外观", "工具栏外观"];
+    property <[string]> accent-hexes: [
+        "#2589FF",
+        "#6366F1",
+        "#10B981",
+        "#06B6D4",
+        "#F59E0B",
+        "#F43F5E",
+    ];
+    property <[color]> accent-colors: [
+        #2589ff,
+        #6366f1,
+        #10b981,
+        #06b6d4,
+        #f59e0b,
+        #f43f5e,
+    ];
+    property <bool> is-custom-accent:
+        root.theme-accent != "#2589FF"
+        && root.theme-accent != "#6366F1"
+        && root.theme-accent != "#10B981"
+        && root.theme-accent != "#06B6D4"
+        && root.theme-accent != "#F59E0B"
+        && root.theme-accent != "#F43F5E";
+
+    property <[string]> pin-color-hexes: [
+        "#2589FF",
+        "#10B981",
+        "#F59E0B",
+        "#F43F5E",
+        "#FFFFFF",
+    ];
+    property <[color]> pin-color-swatches: [
+        #2589ff,
+        #10b981,
+        #f59e0b,
+        #f43f5e,
+        #ffffff,
+    ];
+    property <bool> is-custom-pin-color:
+        root.pin-border-color != ""
+        && root.pin-border-color != "#2589FF"
+        && root.pin-border-color != "#10B981"
+        && root.pin-border-color != "#F59E0B"
+        && root.pin-border-color != "#F43F5E"
+        && root.pin-border-color != "#FFFFFF";
+
+    property <int> scale-preset-index:
+        root.toolbar-scale <= 92 ? 0 : (root.toolbar-scale >= 108 ? 2 : 1);
+
+    // 工具栏按钮拖拽排序状态
+    property <bool> dragging-item: false;
+    property <int> drag-from-idx: -1;
+    property <int> drag-target-idx: -1;
+    property <int> drag-icon-id: 0;
+    property <length> drag-offset-x: 0px;
+    property <length> edit-btn-size: 32px;
+    property <length> edit-gap: 4px;
+    property <length> edit-stride: root.edit-btn-size + root.edit-gap;
+    property <length> edit-bar-w:
+        16px + max(1, root.visible-toolbar-items.length) * root.edit-stride - root.edit-gap;
+
+    property <length> preview-stride: ToolbarSpec.btn-size + ToolbarSpec.gap;
+    property <length> preview-slots-x: ToolbarSpec.pad-x + ToolbarSpec.grip-w;
+    property <length> preview-bar-w:
+        root.preview-slots-x
+        + max(1, root.visible-toolbar-items.length) * root.preview-stride
+        - ToolbarSpec.gap
+        + ToolbarSpec.pad-x;
+    property <length> record-row2-w:
+        max(1, root.visible-toolbar-items.length) * root.preview-stride - ToolbarSpec.gap;
+    property <length> record-preview-w:
+        ToolbarSpec.pad-x * 2 + ToolbarSpec.grip-w + ToolbarSpec.gap
+        + max(310px, root.record-row2-w);
+
+    background: transparent;
+
+    // -------------------------------------------------------------------
+    // 顶部下划线双 Tab：系统外观 / 工具栏外观
+    // -------------------------------------------------------------------
+    top-bar := Rectangle {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: 40px;
+
+        Rectangle {
+            x: 0px;
+            y: parent.height - 1px;
+            width: parent.width;
+            height: 1px;
+            background: Palette.border;
+        }
+
+        HorizontalLayout {
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: parent.height;
+            spacing: 4px;
+            alignment: start;
+
+            for label[idx] in root.tab-labels: Rectangle {
+                width: max(76px, tab-lbl.preferred-width + 20px);
+                height: parent.height;
+                border-radius: 6px;
+                background: idx != root.sub-tab-index && tab-ta.has-hover
+                    ? Palette.bg-row-subtle
+                    : transparent;
+
+                tab-lbl := Text {
+                    x: 0px;
+                    y: 0px;
+                    width: parent.width;
+                    height: parent.height - 3px;
+                    text: label;
+                    font-size: 14px;
+                    font-weight: idx == root.sub-tab-index ? 700 : 400;
+                    color: idx == root.sub-tab-index
+                        ? Palette.text-accent
+                        : (tab-ta.has-hover ? Palette.text-primary : Palette.text-secondary);
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+
+                if idx == root.sub-tab-index: Rectangle {
+                    x: (parent.width - 28px) / 2;
+                    y: parent.height - 3px;
+                    width: 28px;
+                    height: 3px;
+                    border-radius: 2px;
+                    background: Palette.accent;
+                }
+
+                tab-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        if root.sub-tab-index != idx {
+                            root.sub-tab-index = idx;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------
+    // 子 Tab 0：系统外观（主题 / 主题色 / 应用图标 / 贴图外观 / 恢复默认）
+    // -------------------------------------------------------------------
+    if root.sub-tab-index == 0: ScrollView {
+        x: 0px;
+        y: 52px;
+        width: parent.width;
+        height: parent.height - 52px;
+
+        VerticalLayout {
+            width: parent.width - 14px;
+            alignment: start;
+            spacing: 12px;
+            padding-bottom: 14px;
+
+            SectionCard {
+                title: "系统外观";
+
+                SettingRow {
+                    title: "主题";
+
+                    SegmentGroup {
+                        labels: ["跟随系统", "浅色", "深色"];
+                        current-index <=> root.theme-mode-index;
+                        selected(idx) => { root.config-index-changed("theme_mode", idx); }
+                    }
+                }
+
+                SettingRow {
+                    title: "主题色";
+
+                    HorizontalLayout {
+                        height: 28px;
+                        spacing: 8px;
+                        alignment: end;
+
+                        for c[idx] in root.accent-colors: AccentSwatch {
+                            swatch: c;
+                            selected: root.theme-accent == root.accent-hexes[idx];
+                            clicked => {
+                                root.theme-accent = root.accent-hexes[idx];
+                                root.theme-accent-input = root.accent-hexes[idx];
+                                root.accent-selected(root.accent-hexes[idx]);
+                            }
+                        }
+
+                        // 色盘取色入口按钮
+                        Rectangle {
+                            width: 28px;
+                            height: 28px;
+                            border-radius: 6px;
+                            background: root.is-custom-accent
+                                ? Palette.accent
+                                : (pal-ta.has-hover ? Palette.bg-btn-hover : Palette.bg-row-subtle);
+                            border-width: 1px;
+                            border-color: root.is-custom-accent
+                                ? Palette.accent
+                                : (pal-ta.has-hover ? Palette.accent.with-alpha(0.6) : Palette.border-control);
+
+                            Image {
+                                width: 16px;
+                                height: 16px;
+                                source: @image-url("@/assets/icons/palette.svg");
+                                colorize: root.is-custom-accent ? #ffffff : Palette.text-primary;
+                                image-fit: contain;
+                            }
+
+                            pal-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { color-popup.show(); }
+                            }
+
+                            color-popup := PopupWindow {
+                                x: -212px;
+                                y: parent.height + 6px;
+                                width: 240px;
+                                close-policy: close-on-click-outside;
+
+                                Rectangle {
+                                    background: Palette.bg-card;
+                                    border-radius: 10px;
+                                    border-width: 1px;
+                                    border-color: Palette.border;
+                                    drop-shadow-blur: 14px;
+                                    drop-shadow-offset-y: 4px;
+                                    drop-shadow-color: Palette.dark ? #00000080 : #0f172a28;
+
+                                    VerticalLayout {
+                                        padding: 12px;
+                                        spacing: 10px;
+
+                                        sv-box := Rectangle {
+                                            width: 216px;
+                                            height: 132px;
+                                            border-radius: 6px;
+                                            background: @linear-gradient(90deg, #ffffff 0%, root.accent-hue-color 100%);
+
+                                            Rectangle {
+                                                width: parent.width;
+                                                height: parent.height;
+                                                border-radius: 6px;
+                                                background: @linear-gradient(180deg, #00000000 0%, #000000ff 100%);
+                                            }
+
+                                            Rectangle {
+                                                x: clamp(parent.width * root.accent-sat - 6px, 0px, parent.width - 12px);
+                                                y: clamp(parent.height * (1.0 - root.accent-val) - 6px, 0px, parent.height - 12px);
+                                                width: 12px;
+                                                height: 12px;
+                                                border-radius: 3px;
+                                                background: Palette.accent;
+                                                border-width: 2px;
+                                                border-color: #ffffff;
+                                            }
+
+                                            TouchArea {
+                                                mouse-cursor: crosshair;
+                                                property <bool> dragging: false;
+
+                                                function pick-sv(mx: length, my: length) {
+                                                    let s = clamp(mx / sv-box.width, 0.0, 1.0);
+                                                    let v = clamp(1.0 - my / sv-box.height, 0.0, 1.0);
+                                                    root.accent-sat = s;
+                                                    root.accent-val = v;
+                                                    root.accent-hsv-changed(root.accent-hue, s, v);
+                                                }
+
+                                                pointer-event(ev) => {
+                                                    if ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left {
+                                                        self.dragging = true;
+                                                        self.pick-sv(self.mouse-x, self.mouse-y);
+                                                    } else if ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel {
+                                                        self.dragging = false;
+                                                    }
+                                                }
+
+                                                moved => {
+                                                    if self.dragging {
+                                                        self.pick-sv(self.mouse-x, self.mouse-y);
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        hue-bar := Rectangle {
+                                            width: 216px;
+                                            height: 14px;
+                                            border-radius: 4px;
+                                            background: @linear-gradient(90deg,
+                                                #ff0000 0%,
+                                                #ffff00 17%,
+                                                #00ff00 33%,
+                                                #00ffff 50%,
+                                                #0000ff 67%,
+                                                #ff00ff 83%,
+                                                #ff0000 100%);
+
+                                            Rectangle {
+                                                x: clamp(parent.width * (root.accent-hue / 360.0) - 4px, 0px, parent.width - 8px);
+                                                y: -1px;
+                                                width: 8px;
+                                                height: 16px;
+                                                border-radius: 3px;
+                                                background: #ffffff;
+                                                border-width: 1.5px;
+                                                border-color: Palette.border-control;
+                                            }
+
+                                            TouchArea {
+                                                mouse-cursor: pointer;
+                                                property <bool> dragging: false;
+
+                                                function pick-hue(mx: length) {
+                                                    let h = clamp(mx / hue-bar.width, 0.0, 0.999) * 360.0;
+                                                    root.accent-hue = h;
+                                                    root.accent-hsv-changed(h, root.accent-sat, root.accent-val);
+                                                }
+
+                                                pointer-event(ev) => {
+                                                    if ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left {
+                                                        self.dragging = true;
+                                                        self.pick-hue(self.mouse-x);
+                                                    } else if ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel {
+                                                        self.dragging = false;
+                                                    }
+                                                }
+
+                                                moved => {
+                                                    if self.dragging {
+                                                        self.pick-hue(self.mouse-x);
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        HorizontalLayout {
+                                            spacing: 8px;
+                                            alignment: space-between;
+
+                                            Rectangle {
+                                                y: (parent.height - self.height) / 2;
+                                                width: 24px;
+                                                height: 24px;
+                                                border-radius: 6px;
+                                                background: Palette.accent;
+                                            }
+
+                                            FlatLineEdit {
+                                                width: 118px;
+                                                text <=> root.theme-accent-input;
+                                                placeholder-text: "#2589FF";
+                                            }
+
+                                            ActionButton {
+                                                text: "确定";
+                                                min-w: 54px;
+                                                btn-h: 32px;
+                                                clicked => {
+                                                    root.accent-selected(root.theme-accent-input);
+                                                    color-popup.close();
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                SettingRow {
+                    title: "应用图标";
+                    divider: false;
+
+                    HorizontalLayout {
+                        height: 32px;
+                        spacing: 8px;
+                        alignment: end;
+
+                        IconOptionBtn {
+                            icon-src: root.icon-preset-0;
+                            selected: root.app-icon-key == "default";
+                            clicked => { root.app-icon-selected("default"); }
+                        }
+
+                        IconOptionBtn {
+                            icon-src: root.icon-preset-1;
+                            selected: root.app-icon-key == "light";
+                            dark-bg: true;
+                            clicked => { root.app-icon-selected("light"); }
+                        }
+
+                        IconOptionBtn {
+                            icon-src: root.icon-preset-2;
+                            selected: root.app-icon-key == "violet";
+                            clicked => { root.app-icon-selected("violet"); }
+                        }
+
+                        IconOptionBtn {
+                            icon-src: root.icon-preset-3;
+                            selected: root.app-icon-key == "emerald";
+                            clicked => { root.app-icon-selected("emerald"); }
+                        }
+
+                        IconOptionBtn {
+                            icon-src: root.icon-preset-4;
+                            selected: root.app-icon-key == "coral";
+                            clicked => { root.app-icon-selected("coral"); }
+                        }
+
+                        // 选择自定义图标文件
+                        Rectangle {
+                            width: 32px;
+                            height: 32px;
+                            border-radius: 8px;
+                            background: root.app-icon-key == "custom"
+                                ? Palette.bg-nav-active
+                                : (custom-icon-ta.has-hover ? Palette.bg-btn-hover : Palette.bg-row-subtle);
+                            border-width: root.app-icon-key == "custom" ? 1.5px : 1px;
+                            border-color: root.app-icon-key == "custom"
+                                ? Palette.accent
+                                : (custom-icon-ta.has-hover ? Palette.accent.with-alpha(0.5) : Palette.border);
+
+                            if root.has-custom-icon && root.app-icon-key == "custom": Image {
+                                width: 22px;
+                                height: 22px;
+                                source: root.icon-custom-preview;
+                                image-fit: contain;
+                            }
+
+                            if !(root.has-custom-icon && root.app-icon-key == "custom"): Image {
+                                width: 16px;
+                                height: 16px;
+                                source: @image-url("@/assets/icons/image-plus.svg");
+                                colorize: Palette.text-primary;
+                                image-fit: contain;
+                            }
+
+                            custom-icon-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.browse-custom-icon(); }
+                            }
+                        }
+                    }
+                }
+            }
+
+            SectionCard {
+                title: "贴图外观";
+
+                SettingRow {
+                    title: "边框颜色";
+
+                    HorizontalLayout {
+                        height: 28px;
+                        spacing: 8px;
+                        alignment: end;
+
+                        // 跟随主题色快捷项
+                        Rectangle {
+                            height: 28px;
+                            width: follow-lbl.preferred-width + 16px;
+                            border-radius: 6px;
+                            background: root.pin-border-color == ""
+                                ? Palette.bg-nav-active
+                                : (follow-ta.has-hover ? Palette.bg-btn-hover : Palette.bg-row-subtle);
+                            border-width: 1px;
+                            border-color: root.pin-border-color == ""
+                                ? Palette.accent.with-alpha(0.45)
+                                : Palette.border-control;
+
+                            follow-lbl := Text {
+                                width: parent.width;
+                                height: parent.height;
+                                text: "跟随主题";
+                                font-size: 12px;
+                                font-weight: root.pin-border-color == "" ? 600 : 400;
+                                color: root.pin-border-color == "" ? Palette.text-accent : Palette.text-secondary;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+
+                            follow-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    root.pin-border-color = "";
+                                    root.pin-border-color-selected("");
+                                }
+                            }
+                        }
+
+                        for c[idx] in root.pin-color-swatches: AccentSwatch {
+                            swatch: c;
+                            selected: root.pin-border-color == root.pin-color-hexes[idx];
+                            light-border: idx == 4;
+                            check-tint: idx == 4 ? #1b2430 : #ffffff;
+                            clicked => {
+                                root.pin-border-color = root.pin-color-hexes[idx];
+                                root.pin-border-color-input = root.pin-color-hexes[idx];
+                                root.pin-border-color-selected(root.pin-color-hexes[idx]);
+                            }
+                        }
+
+                        // 自定义贴图边框色盘
+                        Rectangle {
+                            width: 28px;
+                            height: 28px;
+                            border-radius: 6px;
+                            background: root.is-custom-pin-color
+                                ? root.pin-border-preview-color
+                                : (pin-pal-ta.has-hover ? Palette.bg-btn-hover : Palette.bg-row-subtle);
+                            border-width: 1px;
+                            border-color: root.is-custom-pin-color
+                                ? root.pin-border-preview-color
+                                : (pin-pal-ta.has-hover ? Palette.accent.with-alpha(0.6) : Palette.border-control);
+
+                            Image {
+                                width: 16px;
+                                height: 16px;
+                                source: @image-url("@/assets/icons/palette.svg");
+                                colorize: root.is-custom-pin-color ? #ffffff : Palette.text-primary;
+                                image-fit: contain;
+                            }
+
+                            pin-pal-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { pin-color-popup.show(); }
+                            }
+
+                            pin-color-popup := PopupWindow {
+                                x: -212px;
+                                y: parent.height + 6px;
+                                width: 240px;
+                                close-policy: close-on-click-outside;
+
+                                Rectangle {
+                                    background: Palette.bg-card;
+                                    border-radius: 10px;
+                                    border-width: 1px;
+                                    border-color: Palette.border;
+                                    drop-shadow-blur: 14px;
+                                    drop-shadow-offset-y: 4px;
+                                    drop-shadow-color: Palette.dark ? #00000080 : #0f172a28;
+
+                                    VerticalLayout {
+                                        padding: 12px;
+                                        spacing: 10px;
+
+                                        pin-sv-box := Rectangle {
+                                            width: 216px;
+                                            height: 132px;
+                                            border-radius: 6px;
+                                            background: @linear-gradient(90deg, #ffffff 0%, root.pin-border-hue-color 100%);
+
+                                            Rectangle {
+                                                width: parent.width;
+                                                height: parent.height;
+                                                border-radius: 6px;
+                                                background: @linear-gradient(180deg, #00000000 0%, #000000ff 100%);
+                                            }
+
+                                            Rectangle {
+                                                x: clamp(parent.width * root.pin-border-sat - 6px, 0px, parent.width - 12px);
+                                                y: clamp(parent.height * (1.0 - root.pin-border-val) - 6px, 0px, parent.height - 12px);
+                                                width: 12px;
+                                                height: 12px;
+                                                border-radius: 3px;
+                                                background: root.pin-border-preview-color;
+                                                border-width: 2px;
+                                                border-color: #ffffff;
+                                            }
+
+                                            TouchArea {
+                                                mouse-cursor: crosshair;
+                                                property <bool> dragging: false;
+
+                                                function pick-sv(mx: length, my: length) {
+                                                    let s = clamp(mx / pin-sv-box.width, 0.0, 1.0);
+                                                    let v = clamp(1.0 - my / pin-sv-box.height, 0.0, 1.0);
+                                                    root.pin-border-sat = s;
+                                                    root.pin-border-val = v;
+                                                    root.pin-border-hsv-changed(root.pin-border-hue, s, v);
+                                                }
+
+                                                pointer-event(ev) => {
+                                                    if ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left {
+                                                        self.dragging = true;
+                                                        self.pick-sv(self.mouse-x, self.mouse-y);
+                                                    } else if ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel {
+                                                        self.dragging = false;
+                                                    }
+                                                }
+
+                                                moved => {
+                                                    if self.dragging {
+                                                        self.pick-sv(self.mouse-x, self.mouse-y);
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        pin-hue-bar := Rectangle {
+                                            width: 216px;
+                                            height: 14px;
+                                            border-radius: 4px;
+                                            background: @linear-gradient(90deg,
+                                                #ff0000 0%,
+                                                #ffff00 17%,
+                                                #00ff00 33%,
+                                                #00ffff 50%,
+                                                #0000ff 67%,
+                                                #ff00ff 83%,
+                                                #ff0000 100%);
+
+                                            Rectangle {
+                                                x: clamp(parent.width * (root.pin-border-hue / 360.0) - 4px, 0px, parent.width - 8px);
+                                                y: -1px;
+                                                width: 8px;
+                                                height: 16px;
+                                                border-radius: 3px;
+                                                background: #ffffff;
+                                                border-width: 1.5px;
+                                                border-color: Palette.border-control;
+                                            }
+
+                                            TouchArea {
+                                                mouse-cursor: pointer;
+                                                property <bool> dragging: false;
+
+                                                function pick-hue(mx: length) {
+                                                    let h = clamp(mx / pin-hue-bar.width, 0.0, 0.999) * 360.0;
+                                                    root.pin-border-hue = h;
+                                                    root.pin-border-hsv-changed(h, root.pin-border-sat, root.pin-border-val);
+                                                }
+
+                                                pointer-event(ev) => {
+                                                    if ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left {
+                                                        self.dragging = true;
+                                                        self.pick-hue(self.mouse-x);
+                                                    } else if ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel {
+                                                        self.dragging = false;
+                                                    }
+                                                }
+
+                                                moved => {
+                                                    if self.dragging {
+                                                        self.pick-hue(self.mouse-x);
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        HorizontalLayout {
+                                            spacing: 8px;
+                                            alignment: space-between;
+
+                                            Rectangle {
+                                                y: (parent.height - self.height) / 2;
+                                                width: 24px;
+                                                height: 24px;
+                                                border-radius: 6px;
+                                                background: root.pin-border-preview-color;
+                                                border-width: 1px;
+                                                border-color: Palette.border-control;
+                                            }
+
+                                            FlatLineEdit {
+                                                width: 118px;
+                                                text <=> root.pin-border-color-input;
+                                                placeholder-text: "#2589FF";
+                                            }
+
+                                            ActionButton {
+                                                text: "确定";
+                                                min-w: 54px;
+                                                btn-h: 32px;
+                                                clicked => {
+                                                    root.pin-border-color-selected(root.pin-border-color-input);
+                                                    pin-color-popup.close();
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                SettingRow {
+                    title: "边框粗细";
+
+                    HorizontalLayout {
+                        height: 28px;
+                        spacing: 10px;
+                        alignment: end;
+
+                        // 可拖动边框粗细滑轨（0 = 无边框，1 ~ 6px 实时生效）
+                        bw-track-box := Rectangle {
+                            width: 168px;
+                            height: 28px;
+                            background: transparent;
+
+                            Rectangle {
+                                x: 7px;
+                                y: (parent.height - self.height) / 2;
+                                width: parent.width - 14px;
+                                height: 4px;
+                                border-radius: 2px;
+                                background: Palette.border-control;
+
+                                Rectangle {
+                                    x: 0px;
+                                    y: 0px;
+                                    width: parent.width * (clamp(root.pin-border-width-index, 0, 6) / 6.0);
+                                    height: parent.height;
+                                    border-radius: 2px;
+                                    background: Palette.accent;
+                                }
+                            }
+
+                            Rectangle {
+                                x: (parent.width - 14px) * (clamp(root.pin-border-width-index, 0, 6) / 6.0);
+                                y: (parent.height - self.height) / 2;
+                                width: 14px;
+                                height: 14px;
+                                border-radius: 4px;
+                                background: #ffffff;
+                                border-width: 2px;
+                                border-color: Palette.accent;
+                            }
+
+                            TouchArea {
+                                mouse-cursor: pointer;
+                                property <bool> dragging: false;
+
+                                function update-width(mx: length) {
+                                    let ratio = clamp((mx - 7px) / (bw-track-box.width - 14px), 0.0, 1.0);
+                                    let next = clamp(round(ratio * 6.0), 0, 6);
+                                    if root.pin-border-width-index != next {
+                                        root.pin-border-width-index = next;
+                                        root.config-index-changed("pin_border_width", next);
+                                    }
+                                }
+
+                                pointer-event(ev) => {
+                                    if ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left {
+                                        self.dragging = true;
+                                        self.update-width(self.mouse-x);
+                                    } else if ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel {
+                                        self.dragging = false;
+                                    }
+                                }
+
+                                moved => {
+                                    if self.dragging {
+                                        self.update-width(self.mouse-x);
+                                    }
+                                }
+                            }
+                        }
+
+                        Text {
+                            width: 34px;
+                            height: parent.height;
+                            text: root.pin-border-width-index <= 0
+                                ? "无"
+                                : root.pin-border-width-index + "px";
+                            font-size: 12px;
+                            font-weight: 600;
+                            color: Palette.text-secondary;
+                            horizontal-alignment: right;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+
+                SettingRow {
+                    title: "边框圆角";
+                    divider: false;
+
+                    SegmentGroup {
+                        labels: ["直角", "小", "中", "大"];
+                        min-item-w: 48px;
+                        current-index <=> root.pin-corner-radius-index;
+                        selected(idx) => { root.config-index-changed("pin_corner_radius", idx); }
+                    }
+                }
+            }
+
+            // 系统外观专属恢复默认（仅恢复主题、主题色、应用图标与贴图外观）
+            HorizontalLayout {
+                alignment: end;
+
+                ActionButton {
+                    text: "恢复默认";
+                    has-icon: true;
+                    icon-src: @image-url("@/assets/icons/rotate-ccw.svg");
+                    min-w: 96px;
+                    btn-h: 32px;
+                    clicked => { root.reset-system-appearance(); }
+                }
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------
+    // 子 Tab 1：工具栏外观（预览在最上方 + 三套工具栏切换 + 排序显隐 + 大小圆角 + 恢复默认）
+    // -------------------------------------------------------------------
+    if root.sub-tab-index == 1: ScrollView {
+        x: 0px;
+        y: 52px;
+        width: parent.width;
+        height: parent.height - 52px;
+
+        VerticalLayout {
+            width: parent.width - 14px;
+            alignment: start;
+            spacing: 12px;
+            padding-bottom: 14px;
+
+            Rectangle {
+                background: Palette.bg-card;
+                border-radius: 12px;
+                border-width: 1px;
+                border-color: Palette.border;
+
+                VerticalLayout {
+                    padding-left: 18px;
+                    padding-right: 18px;
+                    padding-top: 14px;
+                    padding-bottom: 14px;
+                    spacing: 10px;
+
+                    // 顶部：三套工具栏切换 + 预览图标开关
+                    HorizontalLayout {
+                        height: 34px;
+                        alignment: space-between;
+
+                        SegmentGroup {
+                            labels: ["截图工具栏", "录屏工具栏", "演示工具栏"];
+                            item-h: 26px;
+                            min-item-w: 76px;
+                            current-index <=> root.toolbar-kind-index;
+                            selected(idx) => {
+                                root.dragging-item = false;
+                                root.drag-from-idx = -1;
+                                root.drag-target-idx = -1;
+                                root.toolbar-kind-changed(idx);
+                            }
+                        }
+
+                        // 点击预览图标后在最上方展开/收起实时效果预览
+                        Rectangle {
+                            y: (parent.height - self.height) / 2;
+                            width: 30px;
+                            height: 30px;
+                            border-radius: 6px;
+                            background: root.show-preview
+                                ? Palette.bg-nav-active
+                                : (prev-toggle-ta.has-hover ? Palette.bg-btn-hover : transparent);
+                            border-width: root.show-preview ? 1px : 0px;
+                            border-color: root.show-preview ? Palette.accent.with-alpha(0.35) : transparent;
+
+                            Image {
+                                width: 16px;
+                                height: 16px;
+                                source: root.show-preview
+                                    ? @image-url("@/assets/icons/eye-off.svg")
+                                    : @image-url("@/assets/icons/eye.svg");
+                                colorize: root.show-preview ? Palette.text-accent : Palette.text-secondary;
+                                image-fit: contain;
+                            }
+
+                            prev-toggle-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.show-preview = !root.show-preview; }
+                            }
+                        }
+                    }
+
+                    // 1. 实时效果预览（位于最上方，点击预览图标展开）
+                    if root.show-preview && root.toolbar-kind-index != 1: Rectangle {
+                        height: ToolbarSpec.bar-h + 24px;
+                        border-radius: 10px;
+                        background: Palette.bg-row-subtle;
+                        border-width: 1px;
+                        border-color: Palette.border;
+
+                        Flickable {
+                            x: 0px;
+                            y: 0px;
+                            width: parent.width;
+                            height: parent.height;
+                            content-width: max(self.width, root.preview-bar-w + 24px);
+                            content-height: self.height;
+
+                            Rectangle {
+                                x: max(12px, (parent.width - self.width) / 2);
+                                y: (parent.height - self.height) / 2;
+                                width: root.preview-bar-w;
+                                height: ToolbarSpec.bar-h;
+                                border-radius: ToolbarSpec.bar-radius;
+                                background: Palette.bg-toolbar;
+                                border-width: 1px;
+                                border-color: Palette.border;
+                                drop-shadow-blur: 10px;
+                                drop-shadow-offset-y: 2px;
+                                drop-shadow-color: Palette.dark ? #00000066 : #0f172a20;
+
+                                // 6 点抓手
+                                Rectangle {
+                                    x: ToolbarSpec.pad-x;
+                                    y: (parent.height - self.height) / 2;
+                                    width: ToolbarSpec.grip-w;
+                                    height: ToolbarSpec.btn-size;
+
+                                    for row in 3: Rectangle {
+                                        for col in 2: Rectangle {
+                                            x: parent.width / 2 - 3.3px + col * 4.4px;
+                                            y: parent.height / 2 - 5.3px + row * 4.2px;
+                                            width: 2.2px;
+                                            height: 2.2px;
+                                            border-radius: 1.1px;
+                                            background: Palette.text-muted.with-alpha(0.55);
+                                        }
+                                    }
+                                }
+
+                                for item[idx] in root.visible-toolbar-items: Rectangle {
+                                    x: root.preview-slots-x + idx * root.preview-stride;
+                                    y: ToolbarSpec.pad-y;
+                                    width: ToolbarSpec.btn-size;
+                                    height: ToolbarSpec.btn-size;
+                                    border-radius: ToolbarSpec.btn-radius;
+                                    background: idx == 1 ? Palette.bg-nav-active : transparent;
+
+                                    ToolbarSlotIcon {
+                                        width: ToolbarSpec.icon-size;
+                                        height: ToolbarSpec.icon-size;
+                                        icon-id: item.icon-id;
+                                        tint: idx == 1 ? Palette.text-accent : Palette.text-primary;
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // 录屏工具栏专属一体双排实时预览（位于最上方）
+                    if root.show-preview && root.toolbar-kind-index == 1: Rectangle {
+                        height: ToolbarSpec.bar-h * 2 + 26px;
+                        border-radius: 10px;
+                        background: Palette.bg-row-subtle;
+                        border-width: 1px;
+                        border-color: Palette.border;
+
+                        Flickable {
+                            x: 0px;
+                            y: 0px;
+                            width: parent.width;
+                            height: parent.height;
+                            content-width: max(self.width, root.record-preview-w + 24px);
+                            content-height: self.height;
+
+                            Rectangle {
+                                x: max(12px, (parent.width - self.width) / 2);
+                                y: (parent.height - self.height) / 2;
+                                width: root.record-preview-w;
+                                height: ToolbarSpec.bar-h * 2 + 1px;
+                                border-radius: ToolbarSpec.bar-radius;
+                                background: Palette.bg-toolbar;
+                                border-width: 1px;
+                                border-color: Palette.border;
+                                drop-shadow-blur: 10px;
+                                drop-shadow-offset-y: 2px;
+                                drop-shadow-color: Palette.dark ? #00000066 : #0f172a20;
+
+                                HorizontalLayout {
+                                    padding-left: ToolbarSpec.pad-x;
+                                    padding-right: ToolbarSpec.pad-x;
+                                    spacing: ToolbarSpec.gap;
+
+                                    // 左侧跨双排抓手
+                                    Rectangle {
+                                        width: ToolbarSpec.grip-w;
+                                        height: parent.height;
+
+                                        for row in 3: Rectangle {
+                                            for col in 2: Rectangle {
+                                                x: parent.width / 2 - 3.3px + col * 4.4px;
+                                                y: parent.height / 2 - 5.3px + row * 4.2px;
+                                                width: 2.2px;
+                                                height: 2.2px;
+                                                border-radius: 1.1px;
+                                                background: Palette.text-muted.with-alpha(0.55);
+                                            }
+                                        }
+                                    }
+
+                                    VerticalLayout {
+                                        spacing: 0px;
+
+                                        // 预览上排：录屏主控条
+                                        Rectangle {
+                                            height: ToolbarSpec.bar-h;
+
+                                            HorizontalLayout {
+                                                spacing: ToolbarSpec.gap;
+                                                alignment: start;
+
+                                                for chip in ["无延迟", "MP4", "60FPS"]: Rectangle {
+                                                    y: (parent.height - self.height) / 2;
+                                                    height: ToolbarSpec.chip-h;
+                                                    width: chip-t.preferred-width + 14px;
+                                                    border-radius: ToolbarSpec.btn-radius;
+                                                    background: Palette.bg-row-subtle;
+
+                                                    chip-t := Text {
+                                                        text: chip;
+                                                        font-size: 11px;
+                                                        font-weight: 600;
+                                                        color: Palette.text-primary;
+                                                        horizontal-alignment: center;
+                                                        vertical-alignment: center;
+                                                    }
+                                                }
+
+                                                for ic in [
+                                                    @image-url("@/assets/icons/volume-2.svg"),
+                                                    @image-url("@/assets/icons/mic-off.svg"),
+                                                    @image-url("@/assets/icons/keyboard.svg"),
+                                                ]: Rectangle {
+                                                    y: (parent.height - self.height) / 2;
+                                                    width: ToolbarSpec.btn-size;
+                                                    height: ToolbarSpec.btn-size;
+                                                    border-radius: ToolbarSpec.btn-radius;
+
+                                                    Image {
+                                                        width: ToolbarSpec.icon-size;
+                                                        height: ToolbarSpec.icon-size;
+                                                        source: ic;
+                                                        colorize: Palette.text-primary;
+                                                        image-fit: contain;
+                                                    }
+                                                }
+
+                                                Rectangle {
+                                                    y: (parent.height - self.height) / 2;
+                                                    width: ToolbarSpec.btn-size;
+                                                    height: ToolbarSpec.btn-size;
+                                                    border-radius: ToolbarSpec.btn-radius;
+
+                                                    Image {
+                                                        width: ToolbarSpec.icon-size;
+                                                        height: ToolbarSpec.icon-size;
+                                                        source: @image-url("@/assets/icons/circle-dot.svg");
+                                                        colorize: Palette.danger;
+                                                        image-fit: contain;
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        Rectangle {
+                                            height: 1px;
+                                            background: Palette.border;
+                                        }
+
+                                        // 预览下排：动态标注按钮顺序
+                                        Rectangle {
+                                            height: ToolbarSpec.bar-h;
+
+                                            HorizontalLayout {
+                                                spacing: ToolbarSpec.gap;
+                                                alignment: start;
+
+                                                for item[idx] in root.visible-toolbar-items: Rectangle {
+                                                    y: (parent.height - self.height) / 2;
+                                                    width: ToolbarSpec.btn-size;
+                                                    height: ToolbarSpec.btn-size;
+                                                    border-radius: ToolbarSpec.btn-radius;
+                                                    background: idx == 1 ? Palette.bg-nav-active : transparent;
+
+                                                    ToolbarSlotIcon {
+                                                        width: ToolbarSpec.icon-size;
+                                                        height: ToolbarSpec.icon-size;
+                                                        icon-id: item.icon-id;
+                                                        tint: idx == 1 ? Palette.text-accent : Palette.text-primary;
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // 2. 按钮拖拽排序与显隐编排栏
+                    Rectangle {
+                        height: 48px;
+                        border-radius: 8px;
+                        background: Palette.bg-row-subtle;
+                        border-width: 1px;
+                        border-color: Palette.border;
+
+                        Flickable {
+                            x: 0px;
+                            y: 0px;
+                            width: parent.width;
+                            height: parent.height;
+                            content-width: max(self.width, root.edit-bar-w + 16px);
+                            content-height: self.height;
+                            interactive: !root.dragging-item;
+
+                            edit-strip := Rectangle {
+                                x: max(8px, (parent.width - self.width) / 2);
+                                y: (parent.height - self.height) / 2;
+                                width: root.edit-bar-w;
+                                height: 36px;
+                                background: transparent;
+
+                                for item[idx] in root.visible-toolbar-items: Rectangle {
+                                    x: 8px + idx * root.edit-stride;
+                                    y: 2px;
+                                    width: root.edit-btn-size;
+                                    height: root.edit-btn-size;
+                                    border-radius: 6px;
+                                    background: root.dragging-item && root.drag-from-idx == idx
+                                        ? Palette.bg-nav-active.with-alpha(0.4)
+                                        : (slot-ta.has-hover || hide-ta.has-hover)
+                                        ? Palette.bg-btn-hover
+                                        : Palette.bg-card;
+                                    border-width: 1px;
+                                    border-color: Palette.border;
+                                    opacity: root.dragging-item && root.drag-from-idx == idx ? 0.35 : 1.0;
+
+                                    ToolbarSlotIcon {
+                                        width: 16px;
+                                        height: 16px;
+                                        icon-id: item.icon-id;
+                                        tint: Palette.text-primary;
+                                    }
+
+                                    slot-ta := TouchArea {
+                                        mouse-cursor: root.dragging-item ? grabbing : grab;
+                                        property <bool> pressed-down: false;
+                                        property <length> press-x: 0px;
+
+                                        pointer-event(ev) => {
+                                            if ev.kind == PointerEventKind.down && ev.button == PointerEventButton.right {
+                                                root.toolbar-item-hide(item.key);
+                                            } else if ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left {
+                                                self.pressed-down = true;
+                                                self.press-x = self.mouse-x;
+                                                root.drag-from-idx = idx;
+                                                root.drag-target-idx = idx;
+                                                root.drag-icon-id = item.icon-id;
+                                                root.drag-offset-x = 0px;
+                                            } else if ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel {
+                                                if self.pressed-down && root.dragging-item {
+                                                    let from = root.drag-from-idx;
+                                                    let to = root.drag-target-idx;
+                                                    root.dragging-item = false;
+                                                    root.drag-from-idx = -1;
+                                                    root.drag-target-idx = -1;
+                                                    root.drag-offset-x = 0px;
+                                                    if from >= 0 && to >= 0 && from != to {
+                                                        root.toolbar-item-moved(from, to);
+                                                    }
+                                                }
+                                                self.pressed-down = false;
+                                            }
+                                        }
+
+                                        moved => {
+                                            if self.pressed-down {
+                                                let dx = self.mouse-x - self.press-x;
+                                                if !root.dragging-item && abs(dx / 1px) > 4.0 {
+                                                    root.dragging-item = true;
+                                                }
+                                                if root.dragging-item {
+                                                    root.drag-offset-x = dx;
+                                                    let center-in-strip =
+                                                        8px + idx * root.edit-stride + self.mouse-x;
+                                                    let raw = floor((center-in-strip - 8px) / root.edit-stride);
+                                                    root.drag-target-idx = clamp(
+                                                        raw,
+                                                        0,
+                                                        max(0, root.visible-toolbar-items.length - 1),
+                                                    );
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    // 悬停右上角迷你隐藏按钮
+                                    hide-badge := Rectangle {
+                                        visible: !root.dragging-item
+                                            && root.visible-toolbar-items.length > 1
+                                            && (slot-ta.has-hover || hide-ta.has-hover);
+                                        x: parent.width - 11px;
+                                        y: -2px;
+                                        width: 13px;
+                                        height: 13px;
+                                        border-radius: 6.5px;
+                                        background: hide-ta.has-hover ? Palette.danger : Palette.text-muted;
+
+                                        Image {
+                                            width: 8px;
+                                            height: 8px;
+                                            source: @image-url("@/assets/icons/x.svg");
+                                            colorize: #ffffff;
+                                            image-fit: contain;
+                                        }
+
+                                        hide-ta := TouchArea {
+                                            enabled: hide-badge.visible;
+                                            mouse-cursor: pointer;
+                                            clicked => { root.toolbar-item-hide(item.key); }
+                                        }
+                                    }
+                                }
+
+                                // 拖拽目标插入竖线
+                                if root.dragging-item
+                                    && root.drag-target-idx >= 0
+                                    && root.drag-target-idx != root.drag-from-idx: Rectangle {
+                                    property <int> insert-slot:
+                                        root.drag-target-idx > root.drag-from-idx
+                                        ? root.drag-target-idx + 1
+                                        : root.drag-target-idx;
+                                    x: 8px + self.insert-slot * root.edit-stride - root.edit-gap / 2 - 1px;
+                                    y: 4px;
+                                    width: 2px;
+                                    height: root.edit-btn-size - 4px;
+                                    border-radius: 1px;
+                                    background: Palette.accent;
+                                }
+
+                                // 跟随鼠标的浮动拖拽图标
+                                if root.dragging-item && root.drag-from-idx >= 0: Rectangle {
+                                    x: clamp(
+                                        8px + root.drag-from-idx * root.edit-stride + root.drag-offset-x,
+                                        8px,
+                                        edit-strip.width - 8px - root.edit-btn-size,
+                                    );
+                                    y: 0px;
+                                    width: root.edit-btn-size;
+                                    height: root.edit-btn-size;
+                                    border-radius: 6px;
+                                    background: Palette.bg-card;
+                                    border-width: 1.5px;
+                                    border-color: Palette.accent;
+
+                                    ToolbarSlotIcon {
+                                        width: 16px;
+                                        height: 16px;
+                                        icon-id: root.drag-icon-id;
+                                        tint: Palette.text-accent;
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // 3. 已隐藏按钮恢复池（仅显示纯图标，点击即恢复显示）
+                    if root.hidden-toolbar-items.length > 0: Rectangle {
+                        height: 40px;
+                        border-radius: 8px;
+                        background: Palette.bg-row-subtle;
+                        border-width: 1px;
+                        border-color: Palette.border;
+
+                        Flickable {
+                            x: 8px;
+                            y: 0px;
+                            width: parent.width - 16px;
+                            height: parent.height;
+                            content-width: max(self.width, hidden-row.preferred-width);
+                            content-height: self.height;
+
+                            hidden-row := HorizontalLayout {
+                                height: parent.height;
+                                spacing: 6px;
+                                alignment: start;
+
+                                Text {
+                                    height: parent.height;
+                                    text: "已隐藏：";
+                                    font-size: 11px;
+                                    color: Palette.text-muted;
+                                    vertical-alignment: center;
+                                }
+
+                                for item in root.hidden-toolbar-items: Rectangle {
+                                    y: (parent.height - self.height) / 2;
+                                    width: 28px;
+                                    height: 28px;
+                                    border-radius: 6px;
+                                    background: chip-ta.has-hover ? Palette.bg-nav-active : Palette.bg-card;
+                                    border-width: 1px;
+                                    border-color: chip-ta.has-hover
+                                        ? Palette.accent.with-alpha(0.45)
+                                        : Palette.border-control;
+
+                                    ToolbarSlotIcon {
+                                        width: 15px;
+                                        height: 15px;
+                                        icon-id: item.icon-id;
+                                        tint: chip-ta.has-hover ? Palette.text-accent : Palette.text-secondary;
+                                    }
+
+                                    chip-ta := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => { root.toolbar-item-show(item.key); }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 工具栏大小与圆角设置
+            SectionCard {
+                title: "工具栏样式";
+
+                SettingRow {
+                    title: "工具栏大小";
+
+                    SegmentGroup {
+                        labels: ["小", "标准", "大"];
+                        current-index: root.scale-preset-index;
+                        selected(idx) => {
+                            let val = idx == 0 ? 85 : (idx == 2 ? 115 : 100);
+                            root.toolbar-scale = val;
+                            root.toolbar-scale-changed(val);
+                        }
+                    }
+                }
+
+                SettingRow {
+                    title: "工具栏圆角";
+                    divider: false;
+
+                    SegmentGroup {
+                        labels: ["直角", "标准", "圆润"];
+                        current-index <=> root.toolbar-radius-index;
+                        selected(idx) => { root.config-index-changed("toolbar_radius", idx); }
+                    }
+                }
+            }
+
+            // 工具栏外观专属恢复默认（仅恢复工具栏大小、圆角及三套工具栏排序显隐）
+            HorizontalLayout {
+                alignment: end;
+
+                ActionButton {
+                    text: "恢复默认";
+                    has-icon: true;
+                    icon-src: @image-url("@/assets/icons/rotate-ccw.svg");
+                    min-w: 96px;
+                    btn-h: 32px;
+                    clicked => { root.reset-toolbar-appearance(); }
+                }
+            }
+        }
+    }
+}

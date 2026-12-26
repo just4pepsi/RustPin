@@ -15,7 +15,7 @@ use rustpin_platform::{
 use tracing::{error, info};
 
 use crate::controller_bus::{self, ControllerMsg};
-use crate::theme::{ACCENT, ACCENT_ON_DARK, FLOATING_BG, TEXT_HINT, TEXT_SECONDARY, TOOLBAR_ICON};
+use crate::theme::{FLOATING_BG, TEXT_HINT, TEXT_SECONDARY, TOOLBAR_ICON};
 
 const MAX_HISTORY: usize = 16;
 const THUMBNAIL_MAX_PX: i32 = 84;
@@ -39,6 +39,9 @@ pub(crate) enum PinDoubleClick {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct PinPrefs {
     pub elevated_card: bool,
+    pub border_color: Option<Rgba>,
+    pub border_width: u8,
+    pub corner_radius: u8,
     pub double_click: PinDoubleClick,
     pub default_topmost: bool,
 }
@@ -47,6 +50,9 @@ impl Default for PinPrefs {
     fn default() -> Self {
         Self {
             elevated_card: true,
+            border_color: None,
+            border_width: 1,
+            corner_radius: 0,
             double_click: PinDoubleClick::Close,
             default_topmost: true,
         }
@@ -59,27 +65,38 @@ pub(crate) struct PinChromeMetrics {
     pub shadow_top: i32,
     pub shadow_bottom: i32,
     pub mat_pad: i32,
+    pub inner_radius: f32,
     pub card_radius: f32,
 }
 
 impl PinChromeMetrics {
-    pub(crate) const fn for_style(elevated: bool) -> Self {
-        if elevated {
-            // 紧贴原图的主题色边框和光晕无需额外白边。
+    pub(crate) fn for_prefs(prefs: PinPrefs) -> Self {
+        let mat_pad = i32::from(prefs.border_width.min(6));
+        let inner_radius = f32::from(prefs.corner_radius.min(24));
+        let card_radius = if inner_radius > 0.0 {
+            inner_radius + mat_pad as f32
+        } else if prefs.elevated_card {
+            1.0
+        } else {
+            0.5
+        };
+        if prefs.elevated_card {
             Self {
                 shadow_x: 12,
                 shadow_top: 12,
                 shadow_bottom: 12,
-                mat_pad: 1,
-                card_radius: 1.0,
+                mat_pad,
+                inner_radius,
+                card_radius,
             }
         } else {
             Self {
                 shadow_x: 6,
                 shadow_top: 6,
                 shadow_bottom: 8,
-                mat_pad: 1,
-                card_radius: 0.5,
+                mat_pad,
+                inner_radius,
+                card_radius,
             }
         }
     }
@@ -114,7 +131,7 @@ pub(crate) struct PinState {
     pub opacity: u8,
     pub collapsed: bool,
     pub topmost: bool,
-    pub elevated_card: bool,
+    pub prefs: PinPrefs,
     pub hovered: bool,
     pub ctrl_held: bool,
 }
@@ -127,7 +144,7 @@ impl PinState {
             opacity: MAX_PIN_OPACITY,
             collapsed: false,
             topmost: prefs.default_topmost,
-            elevated_card: prefs.elevated_card,
+            prefs,
             hovered: false,
             ctrl_held: false,
         }
@@ -151,7 +168,7 @@ impl PinState {
     }
 
     pub(crate) fn metrics(&self) -> PinChromeMetrics {
-        PinChromeMetrics::for_style(self.elevated_card)
+        PinChromeMetrics::for_prefs(self.prefs)
     }
 
     pub(crate) fn effective_opacity(&self) -> f32 {
@@ -211,10 +228,25 @@ pub(crate) fn archive_closed_pin(frame: &CapturedFrame, origin: PhysicalPoint) {
     }
 }
 
-/// 同步设置中心的贴图偏好（外观卡片背景、双击行为、默认置顶），并实时刷新所有已打开的贴图外观。
-pub fn apply_pin_preferences(card_style: &str, double_click: &str, default_topmost: bool) {
+/// 同步设置中心的贴图偏好（外观卡片、边框颜色/粗细/圆角、双击行为、默认置顶），并实时刷新所有已打开的贴图外观。
+pub fn apply_pin_preferences(
+    card_style: &str,
+    border_color: &str,
+    border_width: u8,
+    corner_radius: u8,
+    double_click: &str,
+    default_topmost: bool,
+) {
+    let parsed_border = if border_color.trim().is_empty() {
+        None
+    } else {
+        crate::config::parse_theme_color(border_color)
+    };
     let next = PinPrefs {
         elevated_card: card_style != "minimal",
+        border_color: parsed_border,
+        border_width: border_width.min(6),
+        corner_radius: corner_radius.min(24),
         double_click: match double_click {
             "reset" => PinDoubleClick::Reset,
             "none" => PinDoubleClick::None,
@@ -229,8 +261,12 @@ pub fn apply_pin_preferences(card_style: &str, double_click: &str, default_topmo
     } else {
         return;
     };
-    if prev.elevated_card != next.elevated_card {
-        crate::settings_ui::refresh_pin_styles(next.elevated_card);
+    if prev.elevated_card != next.elevated_card
+        || prev.border_color != next.border_color
+        || prev.border_width != next.border_width
+        || prev.corner_radius != next.corner_radius
+    {
+        crate::settings_ui::refresh_pin_styles(next);
     }
 }
 
@@ -480,21 +516,28 @@ pub(crate) fn flip_frame_vertical(frame: &mut CapturedFrame) {
     }
 }
 
-/// 合成贴图边框和光晕的预乘 BGRA 图像。
+/// 合成贴图边框、圆角和光晕的预乘 BGRA 图像。
 pub(crate) fn compose_pin_card_premul(
     frame: &CapturedFrame,
     img_w: i32,
     img_h: i32,
-    elevated_card: bool,
+    prefs: PinPrefs,
     topmost: bool,
     hovered: bool,
 ) -> (i32, i32, Vec<u8>) {
-    let m = PinChromeMetrics::for_style(elevated_card);
+    let m = PinChromeMetrics::for_prefs(prefs);
     let win_w = m.total_w(img_w);
     let win_h = m.total_h(img_h);
     let w_usize = win_w as usize;
     let h_usize = win_h as usize;
     let mut buf = vec![0u8; w_usize * h_usize * 4];
+
+    let inner_r = m.inner_radius.min((img_w.min(img_h) as f32 * 0.5).max(0.0));
+    let card_r = if inner_r > 0.0 {
+        inner_r + m.mat_pad as f32
+    } else {
+        m.card_radius
+    };
 
     let card_x = m.shadow_x;
     let card_y = m.shadow_top;
@@ -502,17 +545,27 @@ pub(crate) fn compose_pin_card_premul(
     let card_h = img_h + m.mat_pad * 2;
     let card_cx = card_x as f32 + card_w as f32 * 0.5;
     let card_cy = card_y as f32 + card_h as f32 * 0.5;
-    let card_hx = card_w as f32 * 0.5 - m.card_radius;
-    let card_hy = card_h as f32 * 0.5 - m.card_radius;
+    let card_hx = (card_w as f32 * 0.5 - card_r).max(0.0);
+    let card_hy = (card_h as f32 * 0.5 - card_r).max(0.0);
 
     let img_x = m.img_offset_x();
     let img_y = m.img_offset_y();
 
-    let use_accent_glow = elevated_card && topmost;
-    let (border, border_alpha) = if hovered {
-        (ACCENT_ON_DARK, 0.98)
-    } else if use_accent_glow {
-        (ACCENT, 0.94)
+    let accent_color = prefs.border_color.unwrap_or_else(crate::theme::accent);
+    let hover_color = Rgba::new(
+        accent_color.r.saturating_add(24),
+        accent_color.g.saturating_add(24),
+        accent_color.b.saturating_add(24),
+        255,
+    );
+    let has_border = m.mat_pad > 0;
+    let use_accent_glow = prefs.elevated_card && topmost;
+    let (border, border_alpha) = if !has_border {
+        (accent_color, 0.0f32)
+    } else if hovered {
+        (hover_color, 0.98)
+    } else if use_accent_glow || prefs.border_color.is_some() {
+        (accent_color, 0.96)
     } else if topmost {
         (TEXT_HINT, 0.80)
     } else {
@@ -521,16 +574,17 @@ pub(crate) fn compose_pin_card_premul(
 
     let (glow, glow_peak, glow_sigma) = if use_accent_glow {
         if hovered {
-            (ACCENT_ON_DARK, 0.60, 5.1)
+            (hover_color, 0.58, 5.1)
         } else {
-            (ACCENT, 0.48, 4.7)
+            (accent_color, 0.45, 4.7)
         }
-    } else if elevated_card {
+    } else if prefs.elevated_card {
         (FLOATING_BG, 0.28, 4.8)
     } else {
         (TOOLBAR_ICON, 0.20, 3.4)
     };
     let dark_ambient_peak = if use_accent_glow { 0.14f32 } else { 0.0f32 };
+    let skip_pad = inner_r.ceil() as i32 + 1;
 
     for py in 0..win_h {
         let fy = py as f32 + 0.5;
@@ -538,14 +592,19 @@ pub(crate) fn compose_pin_card_premul(
         let dy_amb = (fy - (card_cy + 1.5)).abs() - card_hy;
         let row_off = py as usize * w_usize;
         let in_img_y = py >= img_y && py < img_y + img_h;
+        let in_core_y = inner_r <= 0.0 || (py >= img_y + skip_pad && py < img_y + img_h - skip_pad);
 
         for px in 0..win_w {
             if in_img_y && px >= img_x && px < img_x + img_w {
-                continue;
+                let in_core_x =
+                    inner_r <= 0.0 || (px >= img_x + skip_pad && px < img_x + img_w - skip_pad);
+                if in_core_y || in_core_x {
+                    continue;
+                }
             }
             let fx = px as f32 + 0.5;
             let dx_card = (fx - card_cx).abs() - card_hx;
-            let d_card = sd_rounded_box(dx_card, dy_card, m.card_radius);
+            let d_card = sd_rounded_box(dx_card, dy_card, card_r);
             let card_cov = (0.5 - d_card).clamp(0.0, 1.0);
 
             let mut dst_r = 0.0f32;
@@ -556,7 +615,7 @@ pub(crate) fn compose_pin_card_premul(
             if card_cov < 1.0 {
                 let d_out = d_card.max(0.0);
                 if dark_ambient_peak > 0.0 {
-                    let d_amb = sd_rounded_box(dx_card, dy_amb, m.card_radius).max(0.0);
+                    let d_amb = sd_rounded_box(dx_card, dy_amb, card_r).max(0.0);
                     let aa = dark_ambient_peak * (-(d_amb / 4.2).powf(1.6)).exp();
                     if aa > 0.002 {
                         dst_r = f32::from(FLOATING_BG.r) * aa;
@@ -575,7 +634,7 @@ pub(crate) fn compose_pin_card_premul(
                 }
             }
 
-            if card_cov > 0.0 {
+            if card_cov > 0.0 && border_alpha > 0.0 {
                 let ba = border_alpha * card_cov;
                 let inv_b = 1.0 - ba;
                 dst_r = f32::from(border.r) * ba + dst_r * inv_b;
@@ -600,11 +659,18 @@ pub(crate) fn compose_pin_card_premul(
     let is_identity = src_w as i32 == img_w && src_h as i32 == img_h;
     let scale_x = src_w as f32 / img_w.max(1) as f32;
     let scale_y = src_h as f32 / img_h.max(1) as f32;
+    let img_cx = img_w as f32 * 0.5;
+    let img_cy = img_h as f32 * 0.5;
+    let img_hx = (img_cx - inner_r).max(0.0);
+    let img_hy = (img_cy - inner_r).max(0.0);
 
     for iy in 0..img_h {
         let py = img_y + iy;
         let row_dst = py as usize * w_usize;
-        if is_identity {
+        let dy_img = (iy as f32 + 0.5 - img_cy).abs() - img_hy;
+        let row_in_corner = inner_r > 0.0 && dy_img > -1.0;
+
+        if is_identity && !row_in_corner {
             let src_row = &frame.bgra[iy as usize * src_w * 4..(iy as usize + 1) * src_w * 4];
             let dst_start = (row_dst + img_x as usize) * 4;
             let dst_row = &mut buf[dst_start..dst_start + src_w * 4];
@@ -631,13 +697,51 @@ pub(crate) fn compose_pin_card_premul(
             }
         } else {
             for ix in 0..img_w {
-                let (sb, sg, sr) =
-                    sample_bilinear_bgra(&frame.bgra, src_w, src_h, ix, iy, scale_x, scale_y);
+                let cov = if row_in_corner {
+                    let dx_img = (ix as f32 + 0.5 - img_cx).abs() - img_hx;
+                    if dx_img > -1.0 {
+                        (0.5 - sd_rounded_box(dx_img, dy_img, inner_r)).clamp(0.0, 1.0)
+                    } else {
+                        1.0
+                    }
+                } else {
+                    1.0
+                };
+                if cov <= 0.0 {
+                    continue;
+                }
+                let (sb, sg, sr, sa) = if is_identity {
+                    let sidx = (iy as usize * src_w + ix as usize) * 4;
+                    (
+                        frame.bgra[sidx],
+                        frame.bgra[sidx + 1],
+                        frame.bgra[sidx + 2],
+                        frame.bgra[sidx + 3],
+                    )
+                } else {
+                    let (b, g, r) =
+                        sample_bilinear_bgra(&frame.bgra, src_w, src_h, ix, iy, scale_x, scale_y);
+                    (b, g, r, 255)
+                };
                 let idx = (row_dst + (img_x + ix) as usize) * 4;
-                buf[idx] = sb;
-                buf[idx + 1] = sg;
-                buf[idx + 2] = sr;
-                buf[idx + 3] = 255;
+                let eff_a = (f32::from(sa) / 255.0) * cov;
+                if eff_a >= 0.999 {
+                    buf[idx] = sb;
+                    buf[idx + 1] = sg;
+                    buf[idx + 2] = sr;
+                    buf[idx + 3] = 255;
+                } else if eff_a > 0.001 {
+                    let inv = 1.0 - eff_a;
+                    let out_b = f32::from(sb) * eff_a + f32::from(buf[idx]) * inv;
+                    let out_g = f32::from(sg) * eff_a + f32::from(buf[idx + 1]) * inv;
+                    let out_r = f32::from(sr) * eff_a + f32::from(buf[idx + 2]) * inv;
+                    let out_a = eff_a * 255.0 + f32::from(buf[idx + 3]) * inv;
+                    let a_u8 = out_a.round().clamp(0.0, 255.0) as u8;
+                    buf[idx] = out_b.round().clamp(0.0, a_u8 as f32) as u8;
+                    buf[idx + 1] = out_g.round().clamp(0.0, a_u8 as f32) as u8;
+                    buf[idx + 2] = out_r.round().clamp(0.0, a_u8 as f32) as u8;
+                    buf[idx + 3] = a_u8;
+                }
             }
         }
     }

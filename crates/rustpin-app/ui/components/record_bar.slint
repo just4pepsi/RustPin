@@ -1,5 +1,12 @@
 import { Palette, ToolbarSpec } from "../theme.slint";
 
+export struct RecordBarSlot {
+    key: string,
+    action: string,
+    icon-id: int,
+    divider-before: bool,
+}
+
 component BarChipBtn inherits Rectangle {
     in property <string> label;
     in property <bool> active: false;
@@ -95,7 +102,7 @@ component BarIconBtn inherits Rectangle {
 }
 
 // ---------------------------------------------------------------------------
-// 区域录屏浮动控制工具栏（无边框、置顶、深浅色自适应）
+// 区域录屏一体双排浮动控制工具栏（上排录屏主控 + 下排融合标注，无边框置顶、深浅色自适应）
 // ---------------------------------------------------------------------------
 export component RecordBarWindow inherits Window {
     title: "RustPin.RecordBar";
@@ -105,7 +112,7 @@ export component RecordBarWindow inherits Window {
     always-on-top: true;
     background: transparent;
     width: self.card-w + 12px;
-    height: ToolbarSpec.bar-h + 10px;
+    height: self.card-h + 10px;
 
     in-out property <bool> dark-mode: false;
     changed dark-mode => { Palette.dark = self.dark-mode; }
@@ -119,7 +126,12 @@ export component RecordBarWindow inherits Window {
     in-out property <bool> mic-audio-enabled: false;
     in-out property <bool> audio-is-gif: false;
     in-out property <bool> show-input-hud: true;
-    in-out property <bool> annotating: false;
+    in-out property <bool> annotating: true;
+    in-out property <string> active-tool: "pen";
+    in-out property <bool> style-bar-open: false;
+    in-out property <bool> can-undo: false;
+    in-out property <bool> has-annotations: false;
+    in property <[RecordBarSlot]> annot-slots: [];
     in-out property <string> timer-text: "00:00";
     in-out property <int> active-popup: -1; // 0: delay, 1: format, 2: fps
 
@@ -131,7 +143,8 @@ export component RecordBarWindow inherits Window {
     property <bool> dragging: false;
     property <length> press-x: 0px;
     property <length> press-y: 0px;
-    property <length> card-w: content-row.preferred-width;
+    property <length> card-w: content-grid.preferred-width;
+    property <length> card-h: ToolbarSpec.bar-h * 2 + 1px;
 
     FocusScope {
         width: root.width;
@@ -148,26 +161,25 @@ export component RecordBarWindow inherits Window {
             x: 6px;
             y: 5px;
             width: root.card-w;
-            height: ToolbarSpec.bar-h;
+            height: root.card-h;
             border-radius: ToolbarSpec.bar-radius;
-            background: Palette.bg-card;
+            background: Palette.bg-toolbar;
             border-width: 1px;
             border-color: Palette.border;
             drop-shadow-blur: 10px;
             drop-shadow-offset-y: 2px;
             drop-shadow-color: Palette.dark ? #00000066 : #0f172a20;
 
-            content-row := HorizontalLayout {
+            content-grid := HorizontalLayout {
                 padding-left: ToolbarSpec.pad-x;
                 padding-right: ToolbarSpec.pad-x;
                 spacing: ToolbarSpec.gap;
                 alignment: start;
 
-                // 左侧 6 点抓手拖拽区（几何与主工具栏 draw_toolbar_grip 完全一致）
+                // 左侧一体 6 点抓手拖拽区（跨双排垂直居中，拖动整个录屏+标注面板）
                 Rectangle {
                     width: ToolbarSpec.grip-w;
-                    height: ToolbarSpec.btn-size;
-                    y: (parent.height - self.height) / 2;
+                    height: root.card-h;
 
                     for row in 3: Rectangle {
                         for col in 2: Rectangle {
@@ -202,123 +214,185 @@ export component RecordBarWindow inherits Window {
                     }
                 }
 
-                BarChipBtn {
-                    y: (parent.height - self.height) / 2;
-                    label: root.delay-label;
-                    active: root.active-popup == 0;
-                    enabled-btn: root.phase == 0;
-                    clicked(ax) => { root.btn-clicked("delay", ax); }
-                }
+                // 右侧一体双排内容区
+                VerticalLayout {
+                    spacing: 0px;
 
-                BarChipBtn {
-                    y: (parent.height - self.height) / 2;
-                    label: root.format-label;
-                    active: root.active-popup == 1;
-                    enabled-btn: root.phase == 0;
-                    clicked(ax) => { root.btn-clicked("format", ax); }
-                }
+                    // 第一排：录屏参数、音频、键鼠提示、计时与录屏启停控制
+                    Rectangle {
+                        height: ToolbarSpec.bar-h;
 
-                BarChipBtn {
-                    y: (parent.height - self.height) / 2;
-                    label: root.fps-label;
-                    active: root.active-popup == 2;
-                    enabled-btn: root.phase == 0;
-                    clicked(ax) => { root.btn-clicked("fps", ax); }
-                }
+                        HorizontalLayout {
+                            spacing: ToolbarSpec.gap;
+                            alignment: start;
 
-                // 系统声音采集独立开关
-                BarIconBtn {
-                    y: (parent.height - self.height) / 2;
-                    icon-src: (root.system-audio-enabled && !root.audio-is-gif)
-                        ? @image-url("@/assets/icons/volume-2.svg")
-                        : @image-url("@/assets/icons/volume-x.svg");
-                    active: root.system-audio-enabled && !root.audio-is-gif;
-                    enabled-btn: root.phase == 0 && !root.audio-is-gif;
-                    clicked(ax) => { root.btn-clicked("audio_system", ax); }
-                }
+                            BarChipBtn {
+                                y: (parent.height - self.height) / 2;
+                                label: root.delay-label;
+                                active: root.active-popup == 0;
+                                enabled-btn: root.phase == 0;
+                                clicked(ax) => { root.btn-clicked("delay", ax); }
+                            }
 
-                // 麦克风录音独立开关
-                BarIconBtn {
-                    y: (parent.height - self.height) / 2;
-                    icon-src: (root.mic-audio-enabled && !root.audio-is-gif)
-                        ? @image-url("@/assets/icons/mic.svg")
-                        : @image-url("@/assets/icons/mic-off.svg");
-                    active: root.mic-audio-enabled && !root.audio-is-gif;
-                    enabled-btn: root.phase == 0 && !root.audio-is-gif;
-                    clicked(ax) => { root.btn-clicked("audio_mic", ax); }
-                }
+                            BarChipBtn {
+                                y: (parent.height - self.height) / 2;
+                                label: root.format-label;
+                                active: root.active-popup == 1;
+                                enabled-btn: root.phase == 0;
+                                clicked(ax) => { root.btn-clicked("format", ax); }
+                            }
 
-                BarIconBtn {
-                    y: (parent.height - self.height) / 2;
-                    icon-src: @image-url("@/assets/icons/keyboard.svg");
-                    active: root.show-input-hud;
-                    clicked(ax) => { root.btn-clicked("hud", ax); }
-                }
+                            BarChipBtn {
+                                y: (parent.height - self.height) / 2;
+                                label: root.fps-label;
+                                active: root.active-popup == 2;
+                                enabled-btn: root.phase == 0;
+                                clicked(ax) => { root.btn-clicked("fps", ax); }
+                            }
 
-                // 录屏实时标注开关（支持形状/画笔/箭头/折线/文字/水印/序号/马赛克/橡皮擦）
-                BarIconBtn {
-                    y: (parent.height - self.height) / 2;
-                    icon-src: @image-url("@/assets/icons/pencil.svg");
-                    active: root.annotating;
-                    enabled-btn: root.phase != 1;
-                    clicked(ax) => { root.btn-clicked("annotate", ax); }
-                }
+                            // 系统声音采集独立开关
+                            BarIconBtn {
+                                y: (parent.height - self.height) / 2;
+                                icon-src: (root.system-audio-enabled && !root.audio-is-gif)
+                                    ? @image-url("@/assets/icons/volume-2.svg")
+                                    : @image-url("@/assets/icons/volume-x.svg");
+                                active: root.system-audio-enabled && !root.audio-is-gif;
+                                enabled-btn: root.phase == 0 && !root.audio-is-gif;
+                                clicked(ax) => { root.btn-clicked("audio_system", ax); }
+                            }
 
-                Rectangle {
-                    width: 1px;
-                    height: max(8px, ToolbarSpec.bar-h - 18px);
-                    y: (parent.height - self.height) / 2;
-                    background: Palette.border;
-                }
+                            // 麦克风录音独立开关
+                            BarIconBtn {
+                                y: (parent.height - self.height) / 2;
+                                icon-src: (root.mic-audio-enabled && !root.audio-is-gif)
+                                    ? @image-url("@/assets/icons/mic.svg")
+                                    : @image-url("@/assets/icons/mic-off.svg");
+                                active: root.mic-audio-enabled && !root.audio-is-gif;
+                                enabled-btn: root.phase == 0 && !root.audio-is-gif;
+                                clicked(ax) => { root.btn-clicked("audio_mic", ax); }
+                            }
 
-                if root.phase != 0: Rectangle {
-                    y: (parent.height - self.height) / 2;
-                    height: max(18px, ToolbarSpec.chip-h - 4px);
-                    width: max(44px, timer-lbl.preferred-width + 12px);
-                    border-radius: self.height / 2;
-                    background: root.phase == 2
-                        ? Palette.danger.with-alpha(0.14)
-                        : Palette.bg-tag-blue;
+                            BarIconBtn {
+                                y: (parent.height - self.height) / 2;
+                                icon-src: @image-url("@/assets/icons/keyboard.svg");
+                                active: root.show-input-hud;
+                                clicked(ax) => { root.btn-clicked("hud", ax); }
+                            }
 
-                    timer-lbl := Text {
-                        text: root.timer-text;
-                        font-size: 12px;
-                        font-weight: 700;
-                        color: root.phase == 2 ? Palette.danger : Palette.accent;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
+                            Rectangle {
+                                width: 1px;
+                                height: max(8px, ToolbarSpec.bar-h - 18px);
+                                y: (parent.height - self.height) / 2;
+                                background: Palette.border;
+                            }
+
+                            if root.phase != 0: Rectangle {
+                                y: (parent.height - self.height) / 2;
+                                height: max(18px, ToolbarSpec.chip-h - 4px);
+                                width: max(44px, timer-lbl.preferred-width + 12px);
+                                border-radius: self.height / 2;
+                                background: root.phase == 2
+                                    ? Palette.danger.with-alpha(0.14)
+                                    : Palette.bg-tag-blue;
+
+                                timer-lbl := Text {
+                                    text: root.timer-text;
+                                    font-size: 12px;
+                                    font-weight: 700;
+                                    color: root.phase == 2 ? Palette.danger : Palette.accent;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                            }
+
+                            if root.phase == 2 || root.phase == 3: BarIconBtn {
+                                y: (parent.height - self.height) / 2;
+                                icon-src: root.phase == 2
+                                    ? @image-url("@/assets/icons/square-pause.svg")
+                                    : @image-url("@/assets/icons/square-play.svg");
+                                clicked(ax) => { root.btn-clicked("pause", ax); }
+                            }
+
+                            BarIconBtn {
+                                y: (parent.height - self.height) / 2;
+                                icon-src: root.phase == 0
+                                    ? @image-url("@/assets/icons/circle-dot.svg")
+                                    : @image-url("@/assets/icons/circle-stop.svg");
+                                danger: true;
+                                clicked(ax) => { root.btn-clicked("record", ax); }
+                            }
+
+                            // 停止录制并另存为（录制/暂停中可用）
+                            if root.phase == 2 || root.phase == 3: BarIconBtn {
+                                y: (parent.height - self.height) / 2;
+                                icon-src: @image-url("@/assets/icons/download.svg");
+                                clicked(ax) => { root.btn-clicked("stop_save_as", ax); }
+                            }
+
+                            BarIconBtn {
+                                y: (parent.height - self.height) / 2;
+                                icon-src: @image-url("@/assets/icons/x.svg");
+                                icon-color: Palette.text-secondary;
+                                clicked(ax) => { root.btn-clicked("cancel", ax); }
+                            }
+                        }
                     }
-                }
 
-                if root.phase == 2 || root.phase == 3: BarIconBtn {
-                    y: (parent.height - self.height) / 2;
-                    icon-src: root.phase == 2
-                        ? @image-url("@/assets/icons/square-pause.svg")
-                        : @image-url("@/assets/icons/square-play.svg");
-                    clicked(ax) => { root.btn-clicked("pause", ax); }
-                }
+                    // 双排分隔线
+                    Rectangle {
+                        height: 1px;
+                        background: Palette.border;
+                    }
 
-                BarIconBtn {
-                    y: (parent.height - self.height) / 2;
-                    icon-src: root.phase == 0
-                        ? @image-url("@/assets/icons/circle-dot.svg")
-                        : @image-url("@/assets/icons/circle-stop.svg");
-                    danger: true;
-                    clicked(ax) => { root.btn-clicked("record", ax); }
-                }
+                    // 第二排：穿透指针 + 全套持续绘制标注工具 + 样式条开关 + 撤销/清空（支持外观设置自定义排序与显隐）
+                    Rectangle {
+                        height: ToolbarSpec.bar-h;
 
-                // 停止录制并另存为（录制/暂停中可用，结束后弹出系统保存对话框修改保存位置）
-                if root.phase == 2 || root.phase == 3: BarIconBtn {
-                    y: (parent.height - self.height) / 2;
-                    icon-src: @image-url("@/assets/icons/download.svg");
-                    clicked(ax) => { root.btn-clicked("stop_save_as", ax); }
-                }
+                        HorizontalLayout {
+                            spacing: ToolbarSpec.gap;
+                            alignment: start;
 
-                BarIconBtn {
-                    y: (parent.height - self.height) / 2;
-                    icon-src: @image-url("@/assets/icons/x.svg");
-                    icon-color: Palette.text-secondary;
-                    clicked(ax) => { root.btn-clicked("cancel", ax); }
+                            for slot in root.annot-slots: HorizontalLayout {
+                                spacing: ToolbarSpec.gap;
+                                alignment: start;
+
+                                if slot.divider-before: Rectangle {
+                                    width: 1px;
+                                    height: max(8px, ToolbarSpec.bar-h - 18px);
+                                    y: (parent.height - self.height) / 2;
+                                    background: Palette.border;
+                                }
+
+                                BarIconBtn {
+                                    y: (parent.height - self.height) / 2;
+                                    icon-src: slot.icon-id == 16 ? @image-url("@/assets/icons/mouse.svg")
+                                        : slot.icon-id == 1 ? @image-url("@/assets/icons/pencil.svg")
+                                        : slot.icon-id == 0 ? @image-url("@/assets/icons/square.svg")
+                                        : slot.icon-id == 2 ? @image-url("@/assets/icons/arrow-up-right.svg")
+                                        : slot.icon-id == 17 ? @image-url("@/assets/icons/spline.svg")
+                                        : slot.icon-id == 3 ? @image-url("@/assets/icons/type.svg")
+                                        : slot.icon-id == 4 ? @image-url("@/assets/icons/numbers.svg")
+                                        : slot.icon-id == 5 ? @image-url("@/assets/icons/mosaic.svg")
+                                        : slot.icon-id == 6 ? @image-url("@/assets/icons/eraser.svg")
+                                        : slot.icon-id == 18 ? @image-url("@/assets/icons/palette.svg")
+                                        : slot.icon-id == 7 ? @image-url("@/assets/icons/undo-2.svg")
+                                        : @image-url("@/assets/icons/trash-2.svg");
+                                    active: slot.key == "pointer"
+                                        ? !root.annotating
+                                        : slot.key == "style"
+                                        ? (root.annotating && root.style-bar-open)
+                                        : (root.annotating && root.active-tool == slot.key);
+                                    enabled-btn: root.phase != 1
+                                        && (slot.key == "undo"
+                                            ? root.can-undo
+                                            : slot.key == "clear"
+                                            ? root.has-annotations
+                                            : true);
+                                    clicked(ax) => { root.btn-clicked(slot.action, ax); }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

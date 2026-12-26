@@ -75,6 +75,10 @@ pub trait HotKeyHandle: Sized + Send {
 pub trait TrayHandle: Sized {
     fn create(owner: WindowHandle, tooltip: &str) -> Result<Self, PlatformError>;
     fn update_tooltip(&self, tooltip: &str);
+    /// 动态更换托盘图标（`rgba` 为直通 RGBA8 像素；传入 `None` 恢复默认内置图标）。
+    fn set_icon_rgba(&mut self, _width: u32, _height: u32, _rgba: Option<&[u8]>) -> bool {
+        false
+    }
     fn show_notification(&self, title: &str, message: &str) -> bool;
     fn show_context_menu(owner: WindowHandle, state: &TrayMenuState<'_>);
 }

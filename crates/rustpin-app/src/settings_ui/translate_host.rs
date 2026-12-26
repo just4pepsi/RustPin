@@ -202,6 +202,8 @@ pub(super) fn open_translate_on_slint_thread(req: TranslateOpenRequest) {
     win.set_img_src_w(fw.max(1) as f32);
     win.set_img_src_h(fh.max(1) as f32);
     win.set_dark_mode(theme::is_dark());
+    sync_palette(&win.global::<Palette>());
+    apply_window_dark_titlebar(win.window(), theme::is_dark());
     let (init_w, init_h) = (
         (fw as f32 + 390.0).clamp(820.0, 1280.0),
         (fh as f32 + 130.0).clamp(500.0, 820.0),
@@ -424,6 +426,8 @@ pub(super) fn refresh_translate_theme_on_slint_thread() {
             for entry in ctx.translate_wins.values() {
                 if let Some(win) = entry.win.upgrade() {
                     win.set_dark_mode(dark);
+                    sync_palette(&win.global::<Palette>());
+                    apply_window_dark_titlebar(win.window(), dark);
                 }
             }
         }

@@ -8,8 +8,8 @@ use crate::session::{CaptureSession, ResizeHandle, TopBadgeButton};
 use crate::size_editor::{SizeEditorHit, SizeEditorState};
 use crate::text::{measure_text_width, TextAlign, TextRun, TextStyle};
 use crate::theme::{
-    ACCENT, ACCENT_SOFT, CONTRAST_OUTLINE, GLASS_BG, GLASS_BORDER, GLASS_DIVIDER, TEXT_HINT,
-    TEXT_PRIMARY, TEXT_SECONDARY, TOOLBAR_BG, TOOLBAR_BORDER, TOOLBAR_ICON, WHITE,
+    CONTRAST_OUTLINE, GLASS_BG, GLASS_BORDER, GLASS_DIVIDER, TEXT_HINT, TEXT_PRIMARY,
+    TEXT_SECONDARY, TOOLBAR_BG, TOOLBAR_BORDER, TOOLBAR_ICON, WHITE,
 };
 
 use super::surface::Surface;
@@ -504,7 +504,12 @@ pub(super) fn draw_region_frame(
             (lw + border * 2).max(0) as u32,
             (lh + border * 2).max(0) as u32,
         );
-        surface.stroke_rounded_rect(inner, eff_r + border as f32, border as f32, ACCENT);
+        surface.stroke_rounded_rect(
+            inner,
+            eff_r + border as f32,
+            border as f32,
+            crate::theme::accent(),
+        );
     } else {
         surface.stroke_rect(
             lx - border - 1,
@@ -520,7 +525,7 @@ pub(super) fn draw_region_frame(
             lw + border * 2,
             lh + border * 2,
             border,
-            ACCENT,
+            crate::theme::accent(),
         );
     }
 
@@ -532,7 +537,7 @@ pub(super) fn draw_region_frame(
             let hy = (hp.y - mb.y) as f32;
             surface.fill_circle(hx, hy + scale, handle_r + 1.0, Rgba::new(0, 0, 0, 90));
             surface.fill_circle(hx, hy, handle_r, WHITE);
-            surface.stroke_circle(hx, hy, handle_r, 1.5 * scale, ACCENT);
+            surface.stroke_circle(hx, hy, handle_r, 1.5 * scale, crate::theme::accent());
         }
     }
 
@@ -549,7 +554,11 @@ pub(super) fn draw_region_frame(
                 layout.size_rect,
                 radius,
                 if size_hi { 1.5 } else { 1.0 },
-                if size_hi { ACCENT } else { GLASS_BORDER },
+                if size_hi {
+                    crate::theme::accent()
+                } else {
+                    GLASS_BORDER
+                },
             );
             texts.push(TextRun {
                 x: layout.size_rect.x,
@@ -566,15 +575,27 @@ pub(super) fn draw_region_frame(
                 let active = popover_open || corner_radius > 0;
                 let hi = hovered_top_btn == Some(TopBadgeButton::CornerRadius) || active;
                 surface.draw_soft_shadow(cr, radius, sh);
-                surface.fill_rounded_rect(cr, radius, if active { ACCENT_SOFT } else { GLASS_BG });
+                surface.fill_rounded_rect(
+                    cr,
+                    radius,
+                    if active {
+                        crate::theme::accent_soft()
+                    } else {
+                        GLASS_BG
+                    },
+                );
                 surface.stroke_rounded_rect(
                     cr,
                     radius,
                     if hi { 1.5 } else { 1.0 },
-                    if hi { ACCENT } else { GLASS_BORDER },
+                    if hi {
+                        crate::theme::accent()
+                    } else {
+                        GLASS_BORDER
+                    },
                 );
                 let icon_col = if active || hovered_top_btn == Some(TopBadgeButton::CornerRadius) {
-                    ACCENT
+                    crate::theme::accent()
                 } else {
                     TEXT_PRIMARY
                 };
@@ -591,7 +612,7 @@ pub(super) fn draw_region_frame(
                         text: corner_radius.to_string(),
                         style: TextStyle::UiSemibold,
                         align: TextAlign::Center,
-                        color: ACCENT,
+                        color: crate::theme::accent(),
                     });
                 } else {
                     draw_corner_radius_icon(
@@ -645,7 +666,11 @@ pub(super) fn draw_region_frame(
                             fill_w.max(bar_h) as u32,
                             bar_h as u32,
                         );
-                        surface.fill_rounded_rect(fill_rect, bar_h as f32 * 0.5, ACCENT);
+                        surface.fill_rounded_rect(
+                            fill_rect,
+                            bar_h as f32 * 0.5,
+                            crate::theme::accent(),
+                        );
                     }
                     let knob_x = pop.track_rect.x as f32 + pop.track_rect.width as f32 * ratio;
                     let knob_y = pop.track_rect.y as f32 + pop.track_rect.height as f32 * 0.5;
@@ -657,7 +682,13 @@ pub(super) fn draw_region_frame(
                         Rgba::new(0, 0, 0, 60),
                     );
                     surface.fill_circle(knob_x, knob_y, knob_r, WHITE);
-                    surface.stroke_circle(knob_x, knob_y, knob_r, 1.4 * scale, ACCENT);
+                    surface.stroke_circle(
+                        knob_x,
+                        knob_y,
+                        knob_r,
+                        1.4 * scale,
+                        crate::theme::accent(),
+                    );
 
                     texts.push(TextRun {
                         x: pop.value_rect.x,
@@ -675,17 +706,29 @@ pub(super) fn draw_region_frame(
             if let Some(rr) = layout.refresh_rect {
                 let hi = hovered_top_btn == Some(TopBadgeButton::Refresh) || refresh_held;
                 surface.draw_soft_shadow(rr, radius, sh);
-                surface.fill_rounded_rect(rr, radius, if refresh_held { ACCENT } else { GLASS_BG });
+                surface.fill_rounded_rect(
+                    rr,
+                    radius,
+                    if refresh_held {
+                        crate::theme::accent()
+                    } else {
+                        GLASS_BG
+                    },
+                );
                 surface.stroke_rounded_rect(
                     rr,
                     radius,
                     if hi { 1.5 } else { 1.0 },
-                    if hi { ACCENT } else { GLASS_BORDER },
+                    if hi {
+                        crate::theme::accent()
+                    } else {
+                        GLASS_BORDER
+                    },
                 );
                 let icon_col = if refresh_held {
                     WHITE
                 } else if hi {
-                    ACCENT
+                    crate::theme::accent()
                 } else {
                     TEXT_PRIMARY
                 };
@@ -715,13 +758,26 @@ pub(super) fn draw_region_frame(
         let hy = (cp.y - mb.y) as f32;
         if hovering_corner_handle || dragging_corner_handle {
             let right_x = (sel.right() - mb.x) as f32;
-            surface.draw_line_aa(hx, hy, right_x, hy, (1.2 * scale).max(1.0), ACCENT_SOFT);
-            surface.fill_circle(hx, hy, 8.2 * scale, ACCENT_SOFT);
+            surface.draw_line_aa(
+                hx,
+                hy,
+                right_x,
+                hy,
+                (1.2 * scale).max(1.0),
+                crate::theme::accent_soft(),
+            );
+            surface.fill_circle(hx, hy, 8.2 * scale, crate::theme::accent_soft());
         }
         let knob_r = 4.8 * scale;
         surface.fill_circle(hx, hy, knob_r, WHITE);
-        surface.stroke_circle(hx, hy, knob_r, (1.6 * scale).max(1.4), ACCENT);
-        surface.fill_circle(hx, hy, 1.7 * scale, ACCENT);
+        surface.stroke_circle(
+            hx,
+            hy,
+            knob_r,
+            (1.6 * scale).max(1.4),
+            crate::theme::accent(),
+        );
+        surface.fill_circle(hx, hy, 1.7 * scale, crate::theme::accent());
         if dragging_corner_handle {
             let badge = format!("圆角 {}", corner_radius.min(100));
             let bw = (measure_text_width(&badge, TextStyle::UiCaption, scale).ceil() as i32
@@ -1099,21 +1155,33 @@ pub(super) fn draw_magnifier(
     let center_y = loupe_y + HALF_GRID * cell;
     let mid_x = center_x + cell / 2;
     let mid_y = center_y + cell / 2;
-    surface.fill_rect(loupe_x, mid_y, center_x - loupe_x, 1, ACCENT_SOFT);
+    surface.fill_rect(
+        loupe_x,
+        mid_y,
+        center_x - loupe_x,
+        1,
+        crate::theme::accent_soft(),
+    );
     surface.fill_rect(
         center_x + cell,
         mid_y,
         loupe_x + loupe_size - (center_x + cell),
         1,
-        ACCENT_SOFT,
+        crate::theme::accent_soft(),
     );
-    surface.fill_rect(mid_x, loupe_y, 1, center_y - loupe_y, ACCENT_SOFT);
+    surface.fill_rect(
+        mid_x,
+        loupe_y,
+        1,
+        center_y - loupe_y,
+        crate::theme::accent_soft(),
+    );
     surface.fill_rect(
         mid_x,
         center_y + cell,
         1,
         loupe_y + loupe_size - (center_y + cell),
-        ACCENT_SOFT,
+        crate::theme::accent_soft(),
     );
 
     surface.stroke_rect(
@@ -1122,7 +1190,7 @@ pub(super) fn draw_magnifier(
         cell,
         cell,
         (1.5 * scale).round().max(1.0) as i32,
-        ACCENT,
+        crate::theme::accent(),
     );
     surface.stroke_rect(loupe_x, loupe_y, loupe_size, loupe_size, 1, GLASS_BORDER);
     surface.stroke_rounded_rect(panel_rect, radius, 1.0, GLASS_BORDER);
@@ -1199,7 +1267,7 @@ pub(super) fn draw_pixel_ruler(
     let tick_major = Rgba::new(248, 250, 252, 240);
     let guide_line = Rgba {
         a: 175,
-        ..crate::theme::ACCENT_ON_DARK
+        ..crate::theme::accent()
     };
 
     if let Some(sel) = session.selection.and_then(|s| s.intersect(&mb)) {
@@ -1351,8 +1419,8 @@ pub(super) fn draw_pixel_ruler(
             y += 10;
         }
         // 高亮当前光标在标尺上的投影刻度
-        surface.fill_rect(cx - 1, 0, 3, strip, ACCENT);
-        surface.fill_rect(0, cy - 1, strip, 3, ACCENT);
+        surface.fill_rect(cx - 1, 0, 3, strip, crate::theme::accent());
+        surface.fill_rect(0, cy - 1, strip, 3, crate::theme::accent());
     }
 }
 
@@ -1433,11 +1501,11 @@ pub(super) fn draw_size_editor(
                 2.0,
                 Rgba {
                     a: 0x36,
-                    ..crate::theme::ACCENT
+                    ..crate::theme::accent()
                 },
             );
             surface.fill_rounded_rect(box_l, input_r, WHITE);
-            surface.stroke_rounded_rect(box_l, input_r, 1.5, ACCENT);
+            surface.stroke_rounded_rect(box_l, input_r, 1.5, crate::theme::accent());
         } else {
             let bg = if hovered {
                 Rgba::new(0xE8, 0xEE, 0xF5, 0xFF)
@@ -1463,7 +1531,7 @@ pub(super) fn draw_size_editor(
             style: TextStyle::UiCaption,
             align: TextAlign::Center,
             color: if focused {
-                ACCENT
+                crate::theme::accent()
             } else {
                 Rgba::new(0x64, 0x74, 0x8B, 0xFF)
             },
@@ -1491,7 +1559,7 @@ pub(super) fn draw_size_editor(
                     (hl_x1 - hl_x0).max(2) as u32,
                     (box_l.height as i32 - sel_pad_y * 2).max(4) as u32,
                 );
-                surface.fill_rounded_rect(hl_rect, 3.0 * s, ACCENT);
+                surface.fill_rounded_rect(hl_rect, 3.0 * s, crate::theme::accent());
 
                 if sel_start > 0 {
                     texts.push(TextRun {
@@ -1549,7 +1617,7 @@ pub(super) fn draw_size_editor(
                     box_l.y + caret_pad_y,
                     caret_w,
                     (box_l.height as i32 - caret_pad_y * 2).max(6),
-                    ACCENT,
+                    crate::theme::accent(),
                 );
             }
         } else if !raw.is_empty() {
@@ -1570,9 +1638,9 @@ pub(super) fn draw_size_editor(
     let confirm_l = to_local(layout.confirm_rect);
     let confirm_hov = editor.hovered == Some(SizeEditorHit::ConfirmBtn);
     let (confirm_bg, confirm_fg) = if confirm_hov {
-        (ACCENT, WHITE)
+        (crate::theme::accent(), WHITE)
     } else {
-        (ACCENT_SOFT, ACCENT)
+        (crate::theme::accent_soft(), crate::theme::accent())
     };
     surface.fill_rounded_rect(confirm_l, input_r, confirm_bg);
     draw_checkmark_icon(

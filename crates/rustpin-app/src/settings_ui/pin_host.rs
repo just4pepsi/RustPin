@@ -27,12 +27,7 @@ fn render_pin_window(win: &PinWindow, st: &crate::pin::PinState, pos: Option<(i3
     let (img_w, img_h) = st.display_image_size();
     let m = st.metrics();
     let (win_w, win_h, premul) = crate::pin::compose_pin_card_premul(
-        &st.frame,
-        img_w,
-        img_h,
-        st.elevated_card,
-        st.topmost,
-        st.hovered,
+        &st.frame, img_w, img_h, st.prefs, st.topmost, st.hovered,
     );
     let scale = win.window().scale_factor().max(1.0);
     win.set_card_image(premul_bgra_to_slint_image(
@@ -345,6 +340,7 @@ fn show_pin_menu_on_slint_thread(id: u64, lx: f32, ly: f32) {
         }
     });
     menu.set_dark_mode(theme::is_dark());
+    sync_palette(&menu.global::<Palette>());
     menu.set_is_topmost(is_topmost);
     menu.set_is_collapsed(is_collapsed);
     menu.set_opacity_percent(i32::from(opacity_pct));
@@ -372,7 +368,7 @@ pub(super) fn spawn_pin_on_slint_thread(
     let title = format!("RustPin.Pin.{id}");
     win.set_win_title(title.clone().into());
 
-    let m = crate::pin::PinChromeMetrics::for_style(prefs.elevated_card);
+    let m = crate::pin::PinChromeMetrics::for_prefs(prefs);
     let init_x = frame.bounds.x - m.img_offset_x();
     let init_y = frame.bounds.y - m.img_offset_y();
     let state_rc = std::rc::Rc::new(RefCell::new(crate::pin::PinState::new(frame, prefs)));
@@ -556,7 +552,7 @@ pub(super) fn replace_pin_frame_on_slint_thread(id: u64, frame: rustpin_core::Ca
     });
 }
 
-pub(super) fn refresh_pin_styles_on_slint_thread(elevated_card: bool) {
+pub(super) fn refresh_pin_styles_on_slint_thread(prefs: crate::pin::PinPrefs) {
     SLINT_CTX.with(|slot| {
         let borrow = slot.borrow();
         let Some(ctx) = borrow.as_ref() else {
@@ -564,9 +560,9 @@ pub(super) fn refresh_pin_styles_on_slint_thread(elevated_card: bool) {
         };
         for entry in ctx.pin_wins.values() {
             let mut st = entry.state.borrow_mut();
-            let old_m = crate::pin::PinChromeMetrics::for_style(st.elevated_card);
-            let new_m = crate::pin::PinChromeMetrics::for_style(elevated_card);
-            st.elevated_card = elevated_card;
+            let old_m = crate::pin::PinChromeMetrics::for_prefs(st.prefs);
+            let new_m = crate::pin::PinChromeMetrics::for_prefs(prefs);
+            st.prefs = prefs;
             if let Some(win) = entry.win.upgrade() {
                 let pos = win.window().position();
                 let next_pos = (

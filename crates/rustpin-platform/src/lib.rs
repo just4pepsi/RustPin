@@ -179,6 +179,10 @@ impl TrayIcon {
         self.0.update_tooltip(tooltip);
     }
 
+    pub fn set_icon_rgba(&mut self, width: u32, height: u32, rgba: Option<&[u8]>) -> bool {
+        self.0.set_icon_rgba(width, height, rgba)
+    }
+
     pub fn show_notification(&self, title: &str, message: &str) -> bool {
         self.0.show_notification(title, message)
     }

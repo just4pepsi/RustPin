@@ -11,7 +11,8 @@ use crate::theme;
 #[cfg(target_os = "windows")]
 use super::native_hwnd;
 use super::{
-    bgra_to_slint_image, RecordResultWindow, ToastAction, ToastCard, ToastRequest, SLINT_CTX,
+    bgra_to_slint_image, sync_palette, Palette, RecordResultWindow, ToastAction, ToastCard,
+    ToastRequest, SLINT_CTX,
 };
 
 fn ensure_toast_window() -> Option<ToastCard> {
@@ -107,6 +108,7 @@ pub(super) fn show_toast_on_slint_thread(req: ToastRequest) {
     };
     let clickable = !matches!(req.action, ToastAction::None);
     win.set_dark_mode(theme::is_dark());
+    sync_palette(&win.global::<Palette>());
     win.set_card_title(req.title.into());
     win.set_subtitle(req.subtitle.into());
     win.set_clickable(clickable);
@@ -378,8 +380,11 @@ pub(super) fn show_record_result_on_slint_thread(result: crate::record_result::R
             win.set_has_thumbnail(false);
         }
     }
-    win.set_dark_mode(theme::is_dark());
+    let dark = theme::is_dark();
+    win.set_dark_mode(dark);
+    sync_palette(&win.global::<Palette>());
     win.set_meta_text(meta.into());
     win.set_meta_is_error(false);
     let _ = win.show();
+    super::apply_window_dark_titlebar(win.window(), dark);
 }

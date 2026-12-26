@@ -319,7 +319,7 @@ pub(super) fn bind_history_callbacks(win: &SettingsWindow) {
         let weak = win.as_weak();
         let handles = h.clone();
         win.on_tab_changed(move |tab| {
-            let is_hist = tab == 5;
+            let is_hist = tab == super::super::TAB_HISTORY;
             HISTORY_OPEN.store(is_hist, Ordering::SeqCst);
             if let Some(w) = weak.upgrade() {
                 w.set_history_clear_confirm_open(false);
@@ -520,7 +520,7 @@ pub(super) fn refresh_history_on_slint_thread() {
             .and_then(|ctx| ctx.win.as_ref()?.upgrade())
     });
     if let Some(w) = win {
-        if w.get_active_tab() == 5 {
+        if w.get_active_tab() == super::super::TAB_HISTORY {
             sync_history_page_for_win(&w, true);
         }
     }

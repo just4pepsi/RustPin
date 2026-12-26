@@ -226,100 +226,6 @@ pub enum ToolbarAction {
     Cancel,
 }
 
-impl ToolbarAction {
-    pub const ALL: [Self; 16] = [
-        Self::Tool(ToolKind::Shape),
-        Self::Tool(ToolKind::Pen),
-        Self::Tool(ToolKind::Arrow),
-        Self::Tool(ToolKind::Text),
-        Self::Tool(ToolKind::Step),
-        Self::Tool(ToolKind::Mosaic),
-        Self::Tool(ToolKind::Eraser),
-        Self::Undo,
-        Self::LongScreenshot,
-        Self::RecordScreen,
-        Self::CopyText,
-        Self::Translate,
-        Self::Pin,
-        Self::Save,
-        Self::Cancel,
-        Self::Copy,
-    ];
-
-    /// 演示画板顶部操作栏（精简演示高频工具：标注 + 白板切换/清空/撤销 + 贴图/保存/退出/复制）。
-    pub const DEMO: [Self; 14] = [
-        Self::Tool(ToolKind::Shape),
-        Self::Tool(ToolKind::Pen),
-        Self::Tool(ToolKind::Arrow),
-        Self::Tool(ToolKind::Text),
-        Self::Tool(ToolKind::Step),
-        Self::Tool(ToolKind::Mosaic),
-        Self::Tool(ToolKind::Eraser),
-        Self::ToggleWhiteboard,
-        Self::ClearCanvas,
-        Self::Undo,
-        Self::Pin,
-        Self::Save,
-        Self::Cancel,
-        Self::Copy,
-    ];
-
-    /// 录屏实时标注操作栏（全套标注工具 + 清空/撤销 + 退出标注恢复穿透）。
-    pub const RECORD_ANNOT: [Self; 10] = [
-        Self::Tool(ToolKind::Shape),
-        Self::Tool(ToolKind::Pen),
-        Self::Tool(ToolKind::Arrow),
-        Self::Tool(ToolKind::Text),
-        Self::Tool(ToolKind::Step),
-        Self::Tool(ToolKind::Mosaic),
-        Self::Tool(ToolKind::Eraser),
-        Self::ClearCanvas,
-        Self::Undo,
-        Self::Cancel,
-    ];
-
-    /// 动态读取当前用户自定义的系统快捷键，返回 `(按钮文案, 键帽切片)` 供工具栏悬浮提示使用。
-    pub fn dynamic_tooltip_parts(&self) -> (&'static str, Vec<String>) {
-        let sc = crate::config::current_system_shortcuts();
-        let keycaps = |spec: &str| -> Vec<String> {
-            rustpin_platform::format_hotkey_display(spec)
-                .split('+')
-                .filter(|s| !s.is_empty())
-                .map(ToString::to_string)
-                .collect()
-        };
-        let static_caps =
-            |arr: &[&str]| -> Vec<String> { arr.iter().map(|s| (*s).to_string()).collect() };
-        match self {
-            Self::Tool(ToolKind::Shape) => ("形状", Vec::new()),
-            Self::Tool(ToolKind::Pen) => ("画笔", Vec::new()),
-            Self::Tool(ToolKind::Arrow) => ("箭头", static_caps(&["Shift", "3"])),
-            Self::Tool(ToolKind::Polyline) => ("折线", static_caps(&["Shift", "2"])),
-            Self::Tool(ToolKind::Text) => ("文本", static_caps(&["Shift", "8"])),
-            Self::Tool(ToolKind::Watermark) => ("水印", static_caps(&["Shift", "-"])),
-            Self::Tool(ToolKind::Step) => ("序列号", Vec::new()),
-            Self::Tool(ToolKind::Mosaic) => ("马赛克", Vec::new()),
-            Self::Tool(ToolKind::Eraser) => ("橡皮擦", Vec::new()),
-            Self::ToggleArrowMenu => ("切换箭头 / 折线", Vec::new()),
-            Self::ToggleTextMenu => ("切换文本 / 水印", Vec::new()),
-            Self::SelectArrowGroupTool(_) | Self::SelectTextGroupTool(_) => ("", Vec::new()),
-            Self::Undo => ("撤销", keycaps(&sc.undo)),
-            Self::ToggleWhiteboard => ("切换白板 / 桌面画布", keycaps(&sc.toggle_whiteboard)),
-            Self::ClearCanvas => ("清空画布", Vec::new()),
-            Self::LongScreenshot => ("长截图", keycaps(&sc.long_screenshot)),
-            Self::RecordScreen => ("录屏", keycaps(&sc.record_selection)),
-            Self::CopyText => ("复制识别文字", keycaps(&sc.copy)),
-            Self::Translate => ("翻译 / 贴字", keycaps(&sc.translate)),
-            Self::QrCode => ("识别到二维码", Vec::new()),
-            Self::QrCopy | Self::QrOpenUrl | Self::QrPrev | Self::QrNext => ("", Vec::new()),
-            Self::Pin => ("贴图", keycaps(&sc.pin)),
-            Self::Save => ("保存", keycaps(&sc.save)),
-            Self::Cancel => ("取消", static_caps(&["Esc"])),
-            Self::Copy => ("复制", static_caps(&["Enter"])),
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ToolbarButton {
     pub action: ToolbarAction,
@@ -328,11 +234,11 @@ pub struct ToolbarButton {
 
 pub struct ToolbarLayout {
     pub bar_rect: PhysicalRect,
-    pub buttons: [ToolbarButton; 16],
+    pub buttons: Vec<ToolbarButton>,
     pub qr_button: Option<PhysicalRect>,
-    pub arrow_chevron_rect: PhysicalRect,
-    pub text_chevron_rect: PhysicalRect,
-    pub dividers: [i32; 2],
+    pub arrow_chevron_rect: Option<PhysicalRect>,
+    pub text_chevron_rect: Option<PhysicalRect>,
+    pub dividers: Vec<i32>,
 }
 
 pub struct ToolbarMenuLayout {

@@ -10,6 +10,7 @@ mod keys;
 mod migrate;
 mod shortcuts;
 mod toml_io;
+mod toolbar;
 
 #[allow(unused_imports)]
 pub use keys::{normalize_theme_color, parse_theme_color};
@@ -18,6 +19,14 @@ pub use shortcuts::{
     current_system_shortcuts, find_shortcut_conflict, matches_system_key, matches_system_mouse,
     reset_global_shortcuts, reset_system_shortcuts, set_shortcut_value, shortcut_meta,
     sync_runtime_system_shortcuts, SystemShortcuts,
+};
+pub use toolbar::{
+    current_demo_toolbar_visible_actions, current_record_toolbar_visible_slots,
+    current_toolbar_visible_actions, default_demo_toolbar_order, default_record_toolbar_order,
+    default_toolbar_order, move_visible_toolbar_item_for, normalize_toolbar_hidden,
+    normalize_toolbar_hidden_for, normalize_toolbar_order, normalize_toolbar_order_for,
+    set_toolbar_item_visible_for, sync_runtime_toolbar_layouts, toolbar_action_group,
+    toolbar_slot_meta_for, ToolbarKind,
 };
 
 use std::fs;
@@ -122,6 +131,12 @@ pub struct AppConfig {
     pub file_prefix: String,
     pub save_name_format: String,
     pub pin_card_style: String,
+    /// 贴图边框颜色（空串表示跟随主题色，否则为 `#RRGGBB`）。
+    pub pin_border_color: String,
+    /// 贴图边框粗细（物理像素 `0..=6`，`0` 表示无边框，默认 `1`）。
+    pub pin_border_width: u8,
+    /// 贴图四角圆角半径（物理像素 `0..=24`，`0` 表示直角，默认 `0`）。
+    pub pin_corner_radius: u8,
     pub pin_double_click: String,
     pub pin_default_topmost: bool,
     pub ocr_engine: String,
@@ -189,7 +204,31 @@ pub struct AppConfig {
     pub notify_on_startup: bool,
     /// 界面主题模式：`light` / `dark` / `system`。
     pub theme_mode: String,
-    /// 设置中心主按钮色，支持 #RRGGBB 或 #RRGGBBAA。
+    /// 系统主强调色（`#RRGGBB`），驱动按钮、开关、选区高亮与工具栏激活态。
+    pub theme_accent: String,
+    /// 应用图标样式：`default` / `light` / `violet` / `emerald` / `coral` / `custom`。
+    pub app_icon: String,
+    /// 界面表面中性色调预设：`neutral`（默认清灰）/ `cool`（冷调蓝灰）/ `warm`（暖调纸感）/ `oled`（极黑高对比）。
+    pub theme_surface: String,
+    /// 全局工具栏缩放倍率（百分比 `80..=135`，默认 `100`）。
+    pub toolbar_scale: u16,
+    /// 工具栏圆角风格：`sharp`（硬朗）/ `standard`（标准）/ `round`（圆润）。
+    pub toolbar_radius_style: String,
+    /// 工具栏背景不透明度（百分比 `80..=100`，默认 `98`）。
+    pub toolbar_opacity: u8,
+    /// 截图主工具栏自定义按钮顺序（16 个槽位键名）。
+    pub toolbar_order: Vec<String>,
+    /// 截图主工具栏被隐藏的按钮键名集合。
+    pub toolbar_hidden: Vec<String>,
+    /// 录屏工具栏标注排自定义按钮顺序（12 个槽位键名）。
+    pub record_toolbar_order: Vec<String>,
+    /// 录屏工具栏标注排被隐藏的按钮键名集合。
+    pub record_toolbar_hidden: Vec<String>,
+    /// 演示工具栏自定义按钮顺序（14 个槽位键名）。
+    pub demo_toolbar_order: Vec<String>,
+    /// 演示工具栏被隐藏的按钮键名集合。
+    pub demo_toolbar_hidden: Vec<String>,
+    /// 设置中心主按钮色（旧版兼容字段），支持 #RRGGBB 或 #RRGGBBAA。
     pub theme_button_color: String,
     /// 主按钮悬停色。
     pub theme_button_hover_color: String,
@@ -267,6 +306,9 @@ impl Default for AppConfig {
             file_prefix: "RustPin".into(),
             save_name_format: "datetime".into(),
             pin_card_style: "elevated".into(),
+            pin_border_color: String::new(),
+            pin_border_width: 1,
+            pin_corner_radius: 0,
             pin_double_click: "close".into(),
             pin_default_topmost: true,
             record_delay_secs: 0,
@@ -320,6 +362,18 @@ impl Default for AppConfig {
             auto_start_exe: String::new(),
             notify_on_startup: true,
             theme_mode: "system".into(),
+            theme_accent: crate::theme::DEFAULT_ACCENT_HEX.into(),
+            app_icon: "default".into(),
+            theme_surface: "neutral".into(),
+            toolbar_scale: crate::theme::DEFAULT_TOOLBAR_SCALE,
+            toolbar_radius_style: "standard".into(),
+            toolbar_opacity: crate::theme::DEFAULT_TOOLBAR_OPACITY,
+            toolbar_order: default_toolbar_order(),
+            toolbar_hidden: Vec::new(),
+            record_toolbar_order: default_record_toolbar_order(),
+            record_toolbar_hidden: Vec::new(),
+            demo_toolbar_order: default_demo_toolbar_order(),
+            demo_toolbar_hidden: Vec::new(),
             theme_button_color: "#2589FF".into(),
             theme_button_hover_color: "#1976EB".into(),
             theme_border_color: "#E2E6ED".into(),

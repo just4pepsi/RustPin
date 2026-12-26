@@ -62,8 +62,8 @@ use banner_host::{
 };
 use bars_host::{
     hide_record_bar_on_slint_thread, hide_stitch_bar_on_slint_thread,
-    show_record_bar_on_slint_thread, show_stitch_bar_on_slint_thread,
-    show_stitch_preview_on_slint_thread,
+    raise_record_bar_topmost_on_slint_thread, show_record_bar_on_slint_thread,
+    show_stitch_bar_on_slint_thread, show_stitch_preview_on_slint_thread,
 };
 use clipboard_popup_host::{
     refresh_clipboard_popup_if_open_on_slint_thread, refresh_clipboard_popup_theme_on_slint_thread,
@@ -113,6 +113,132 @@ const REPO_URL: &str = "https://github.com/just4pepsi/RustPin";
 const ISSUES_URL: &str = "https://github.com/just4pepsi/RustPin/issues";
 const RELEASES_URL: &str = "https://github.com/just4pepsi/RustPin/releases";
 const FEEDBACK_URL: &str = "https://docs.qq.com/doc/DSmdNaGpNaGxtaHJR";
+
+#[inline]
+fn rgba_to_slint(c: rustpin_core::Rgba) -> Color {
+    Color::from_argb_u8(c.a, c.r, c.g, c.b)
+}
+
+/// 同步更新单个原生窗口的标题栏/任务栏图标。
+pub(super) fn apply_window_app_icon(win: &slint::Window, icon_spec: &str) {
+    #[cfg(target_os = "windows")]
+    if let Some(raw) = native_hwnd(win) {
+        crate::app_icon::apply_window_icon_by_hwnd(raw, icon_spec);
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (win, icon_spec);
+    }
+}
+
+/// 同步更新所有已创建的带标题栏窗口（设置中心、翻译、快捷翻译、剪贴板弹窗、录屏结果）的图标。
+pub(super) fn refresh_all_window_icons_on_slint_thread(icon_spec: &str) {
+    SLINT_CTX.with(|slot| {
+        let borrow = slot.borrow();
+        let Some(ctx) = borrow.as_ref() else {
+            return;
+        };
+        if let Some(w) = ctx.win.as_ref().and_then(|wk| wk.upgrade()) {
+            apply_window_app_icon(w.window(), icon_spec);
+        }
+        if let Some(w) = ctx.quick_translate_win.as_ref().and_then(|wk| wk.upgrade()) {
+            apply_window_app_icon(w.window(), icon_spec);
+        }
+        if let Some(w) = ctx.clipboard_popup_win.as_ref().and_then(|wk| wk.upgrade()) {
+            apply_window_app_icon(w.window(), icon_spec);
+        }
+        if let Some(w) = ctx.record_result_win.as_ref().and_then(|wk| wk.upgrade()) {
+            apply_window_app_icon(w.window(), icon_spec);
+        }
+        for entry in ctx.translate_wins.values() {
+            if let Some(w) = entry.win.upgrade() {
+                apply_window_app_icon(w.window(), icon_spec);
+            }
+        }
+    });
+}
+
+/// 同步 Windows 原生标题栏深浅色（DWM `DWMWA_USE_IMMERSIVE_DARK_MODE`），消除深色模式下白标题栏割裂感。
+pub(super) fn apply_window_dark_titlebar(win: &slint::Window, dark: bool) {
+    #[cfg(target_os = "windows")]
+    {
+        use std::ffi::c_void;
+        use std::mem::size_of;
+        use windows::Win32::Foundation::BOOL;
+        use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWINDOWATTRIBUTE};
+
+        let Some(raw) = native_hwnd(win) else {
+            return;
+        };
+        let hwnd = HWND(raw as *mut c_void);
+        let value = BOOL::from(dark);
+        unsafe {
+            // Windows 10 2004+ 与 Windows 11 使用属性 20，旧版 Windows 10 1903/1909 回退至 19
+            if DwmSetWindowAttribute(
+                hwnd,
+                DWMWINDOWATTRIBUTE(20),
+                (&value as *const BOOL).cast::<c_void>(),
+                size_of::<BOOL>() as u32,
+            )
+            .is_err()
+            {
+                let _ = DwmSetWindowAttribute(
+                    hwnd,
+                    DWMWINDOWATTRIBUTE(19),
+                    (&value as *const BOOL).cast::<c_void>(),
+                    size_of::<BOOL>() as u32,
+                );
+            }
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (win, dark);
+    }
+}
+
+/// 将 Rust 全局 `theme::slint_palette()` 同步至任意 Slint 窗口的 `Palette` 全局对象。
+pub(super) fn sync_palette(pal: &Palette<'_>) {
+    let t = theme::slint_palette();
+    pal.set_dark(t.is_dark);
+    pal.set_bg_window(rgba_to_slint(t.bg_window));
+    pal.set_bg_sidebar(rgba_to_slint(t.bg_sidebar));
+    pal.set_bg_card(rgba_to_slint(t.bg_card));
+    pal.set_bg_toolbar(rgba_to_slint(t.bg_toolbar));
+    pal.set_bg_row_subtle(rgba_to_slint(t.bg_row_subtle));
+    pal.set_bg_tag(rgba_to_slint(t.bg_tag));
+    pal.set_bg_tag_blue(rgba_to_slint(t.bg_tag_blue));
+    pal.set_bg_nav_active(rgba_to_slint(t.bg_nav_active));
+    pal.set_bg_nav_hover(rgba_to_slint(t.bg_nav_hover));
+    pal.set_bg_btn(rgba_to_slint(t.bg_btn));
+    pal.set_bg_btn_hover(rgba_to_slint(t.bg_btn_hover));
+    pal.set_bg_plain_hover(rgba_to_slint(t.bg_plain_hover));
+    pal.set_bg_tooltip(rgba_to_slint(t.bg_tooltip));
+    pal.set_bg_input(rgba_to_slint(t.bg_input));
+    pal.set_border(rgba_to_slint(t.border));
+    pal.set_border_control(rgba_to_slint(t.border_control));
+    pal.set_text_primary(rgba_to_slint(t.text_primary));
+    pal.set_text_secondary(rgba_to_slint(t.text_secondary));
+    pal.set_text_muted(rgba_to_slint(t.text_muted));
+    pal.set_text_accent(rgba_to_slint(t.text_accent));
+    pal.set_accent(rgba_to_slint(t.accent));
+    pal.set_accent_hover(rgba_to_slint(t.accent_hover));
+}
+
+/// 将 Rust `theme::ToolbarTheme::for_logical_ui()` 同步至任意 Slint 窗口的 `ToolbarSpec`。
+pub(super) fn sync_toolbar_spec(spec: &ToolbarSpec<'_>) {
+    let t = theme::ToolbarTheme::for_logical_ui();
+    spec.set_icon_size(t.icon_size);
+    spec.set_btn_size(t.btn_size as f32);
+    spec.set_pad_x(t.pad_x as f32);
+    spec.set_pad_y(t.pad_y as f32);
+    spec.set_gap(t.gap as f32);
+    spec.set_grip_w(t.grip_w as f32);
+    spec.set_bar_h(t.bar_h as f32);
+    spec.set_bar_radius(t.bar_radius);
+    spec.set_btn_radius(t.btn_radius);
+    spec.set_chip_h(t.chip_h as f32);
+}
 
 type SaveCallback = Box<dyn Fn(AppConfig) -> (ActiveHotkeys, Option<String>) + 'static>;
 
@@ -255,10 +381,11 @@ enum UiCmd {
         frame: rustpin_core::CapturedFrame,
     },
     RefreshPinStyles {
-        elevated_card: bool,
+        prefs: crate::pin::PinPrefs,
     },
     SetAllPinsHidden(bool),
     ShowRecordBar(Box<crate::record_ui::RecordBarSnapshot>),
+    RaiseRecordBarTopmost,
     HideRecordBar,
     ShowStitchBar(Box<crate::stitch_ui::StitchBarSnapshot>),
     ShowStitchPreview(Box<crate::stitch_ui::StitchPreviewSnapshot>),
@@ -651,9 +778,9 @@ pub(crate) fn replace_pin_frame(id: u64, frame: rustpin_core::CapturedFrame) {
     }
 }
 
-pub(crate) fn refresh_pin_styles(elevated_card: bool) {
+pub(crate) fn refresh_pin_styles(prefs: crate::pin::PinPrefs) {
     if SLINT_STARTED.load(Ordering::SeqCst) {
-        enqueue_ui_cmd(UiCmd::RefreshPinStyles { elevated_card });
+        enqueue_ui_cmd(UiCmd::RefreshPinStyles { prefs });
     }
 }
 
@@ -692,6 +819,17 @@ pub(crate) fn hide_record_bar() {
             hide_record_bar_on_slint_thread();
         } else {
             enqueue_ui_cmd(UiCmd::HideRecordBar);
+        }
+    }
+}
+
+pub(crate) fn raise_record_bar_topmost() {
+    if SLINT_STARTED.load(Ordering::SeqCst) {
+        let on_slint_thread = SLINT_CTX.with(|slot| slot.borrow().is_some());
+        if on_slint_thread {
+            raise_record_bar_topmost_on_slint_thread();
+        } else {
+            enqueue_ui_cmd(UiCmd::RaiseRecordBarTopmost);
         }
     }
 }
@@ -1160,8 +1298,8 @@ fn drain_ui_cmds() {
                 replace_pin_frame_on_slint_thread(id, frame);
                 continue;
             }
-            UiCmd::RefreshPinStyles { elevated_card } => {
-                refresh_pin_styles_on_slint_thread(elevated_card);
+            UiCmd::RefreshPinStyles { prefs } => {
+                refresh_pin_styles_on_slint_thread(prefs);
                 continue;
             }
             UiCmd::SetAllPinsHidden(hidden) => {
@@ -1170,6 +1308,10 @@ fn drain_ui_cmds() {
             }
             UiCmd::ShowRecordBar(snap) => {
                 show_record_bar_on_slint_thread(*snap);
+                continue;
+            }
+            UiCmd::RaiseRecordBarTopmost => {
+                raise_record_bar_topmost_on_slint_thread();
                 continue;
             }
             UiCmd::HideRecordBar => {
@@ -1269,7 +1411,7 @@ fn drain_ui_cmds() {
                     let was_visible = ctx.settings_visible;
                     *ctx.state.borrow_mut() = (*cfg).clone();
                     w.set_active_tab(tab);
-                    if tab == 3 {
+                    if tab == super::TAB_TRANSLATE {
                         w.set_trans_sub_tab_index(0);
                     }
                     w.set_notice_text("".into());
@@ -1286,7 +1428,7 @@ fn drain_ui_cmds() {
                         ctx.settings_unchanged_pos =
                             applied.and_then(|(pos, fallback)| fallback.then_some(pos));
                     }
-                    let is_hist = tab == 5;
+                    let is_hist = tab == super::TAB_HISTORY;
                     HISTORY_OPEN.store(is_hist, Ordering::SeqCst);
                     if is_hist {
                         if let Some(cat) = history_category {
@@ -1295,10 +1437,12 @@ fn drain_ui_cmds() {
                         }
                     }
                     let _ = w.show();
+                    apply_window_dark_titlebar(w.window(), config_prefers_dark(&cfg));
+                    apply_window_app_icon(w.window(), &cfg.app_icon);
                     ctx.settings_visible = true;
                     IS_OPEN.store(true, Ordering::SeqCst);
                 });
-                if tab == 5 {
+                if tab == super::TAB_HISTORY {
                     let win = SLINT_CTX.with(|slot| {
                         slot.borrow()
                             .as_ref()
@@ -1339,25 +1483,39 @@ fn dispatch_settings_cmd(cmd: UiCmd) {
             let dark = theme::is_dark();
             if let Some(b) = ctx.banner.as_ref().and_then(|wk| wk.upgrade()) {
                 b.set_dark_mode(dark);
+                sync_palette(&b.global::<Palette>());
             }
             if let Some(rr) = ctx.record_result_win.as_ref().and_then(|wk| wk.upgrade()) {
                 rr.set_dark_mode(dark);
+                sync_palette(&rr.global::<Palette>());
+                apply_window_dark_titlebar(rr.window(), dark);
             }
             if let Some(pm) = ctx.pin_menu_win.as_ref().and_then(|wk| wk.upgrade()) {
                 pm.set_dark_mode(dark);
+                sync_palette(&pm.global::<Palette>());
             }
             if let Some(rb) = ctx.record_bar_win.as_ref().and_then(|wk| wk.upgrade()) {
                 rb.set_dark_mode(dark);
+                sync_palette(&rb.global::<Palette>());
+                sync_toolbar_spec(&rb.global::<ToolbarSpec>());
             }
             if let Some(rp) = ctx.record_popup_win.as_ref().and_then(|wk| wk.upgrade()) {
                 rp.set_dark_mode(dark);
+                sync_palette(&rp.global::<Palette>());
             }
             if let Some(sb) = ctx.stitch_bar_win.as_ref().and_then(|wk| wk.upgrade()) {
                 sb.set_dark_mode(dark);
+                sync_palette(&sb.global::<Palette>());
+                sync_toolbar_spec(&sb.global::<ToolbarSpec>());
+            }
+            if let Some(t) = ctx.toast.as_ref().and_then(|wk| wk.upgrade()) {
+                t.set_dark_mode(dark);
+                sync_palette(&t.global::<Palette>());
             }
             drop(borrow);
             refresh_clipboard_popup_theme_on_slint_thread();
             refresh_quick_translate_theme_on_slint_thread();
+            refresh_translate_theme_on_slint_thread();
         } else {
             drop(borrow);
         }
@@ -1394,6 +1552,7 @@ fn dispatch_settings_cmd(cmd: UiCmd) {
             | UiCmd::RefreshPinStyles { .. }
             | UiCmd::SetAllPinsHidden(_)
             | UiCmd::ShowRecordBar(_)
+            | UiCmd::RaiseRecordBarTopmost
             | UiCmd::HideRecordBar
             | UiCmd::ShowStitchBar(_)
             | UiCmd::ShowStitchPreview(_)
@@ -1411,6 +1570,9 @@ fn dispatch_settings_cmd(cmd: UiCmd) {
             UiCmd::RefreshTheme => {
                 let dark = config_prefers_dark(&st_timer.borrow());
                 w.set_dark_mode(dark);
+                sync_palette(&w.global::<Palette>());
+                sync_toolbar_spec(&w.global::<ToolbarSpec>());
+                apply_window_dark_titlebar(w.window(), dark);
             }
             UiCmd::RefreshUpdateBadge => {
                 let show =

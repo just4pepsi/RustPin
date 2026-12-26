@@ -12,7 +12,7 @@ use rustpin_core::{PhysicalRect, Rgba};
 use crate::color_picker::{hsv_to_rgba, ColorPickerState, PickerFocus, PickerHit};
 use crate::icons::{draw_app_icon, draw_chevron_icon};
 use crate::text::{TextAlign, TextRun, TextStyle};
-use crate::theme::{ACCENT, ACCENT_HOVER, WHITE};
+use crate::theme::WHITE;
 
 use super::surface::Surface;
 use super::{push_clamped, shadow_bounds};
@@ -160,7 +160,7 @@ pub(super) fn draw_color_picker(
         btn_r,
         1.0,
         if eye_hovered {
-            ACCENT
+            crate::theme::accent()
         } else {
             crate::theme::palette().control_border
         },
@@ -171,7 +171,7 @@ pub(super) fn draw_color_picker(
         eye_r.y as f32 + eye_r.height as f32 * 0.5,
         s,
         if eye_hovered {
-            ACCENT
+            crate::theme::accent()
         } else {
             crate::theme::palette().text
         },
@@ -200,7 +200,7 @@ pub(super) fn draw_color_picker(
         btn_r,
         if picker.format_menu_open { 1.3 } else { 1.0 },
         if picker.format_menu_open || fmt_hovered {
-            ACCENT
+            crate::theme::accent()
         } else {
             crate::theme::palette().control_border
         },
@@ -250,7 +250,7 @@ pub(super) fn draw_color_picker(
         btn_r,
         if input_focused { 1.35 } else { 1.0 },
         if input_focused {
-            ACCENT
+            crate::theme::accent()
         } else {
             crate::theme::palette().control_border
         },
@@ -306,9 +306,9 @@ pub(super) fn draw_color_picker(
     );
 
     let confirm_bg = if picker.hovered == Some(PickerHit::ConfirmBtn) {
-        ACCENT_HOVER
+        crate::theme::accent_hover()
     } else {
-        ACCENT
+        crate::theme::accent()
     };
     surface.fill_rounded_rect(confirm_r, btn_r, confirm_bg);
     texts.push(TextRun {
@@ -369,7 +369,7 @@ pub(super) fn draw_color_picker(
                 style: TextStyle::UiRegular,
                 align: TextAlign::Left,
                 color: if active {
-                    ACCENT
+                    crate::theme::accent()
                 } else {
                     crate::theme::palette().text
                 },

@@ -18,9 +18,8 @@ use crate::render::Surface;
 use crate::session::ToolbarAction;
 use crate::text::{measure_text_width, TextAlign, TextRun, TextStyle};
 use crate::theme::{
-    ToolbarTheme, ACCENT, ACCENT_HOVER, CONTROL_BORDER, DANGER_BTN_HOVER, TEXT_HINT, TEXT_MUTED,
-    TOOLBAR_ACTIVE, TOOLBAR_BG, TOOLBAR_BORDER, TOOLBAR_HOVER, TOOLBAR_ICON, TOOLBAR_ICON_DISABLED,
-    WHITE,
+    ToolbarTheme, CONTROL_BORDER, DANGER_BTN_HOVER, TEXT_HINT, TEXT_MUTED, TOOLBAR_ACTIVE,
+    TOOLBAR_BG, TOOLBAR_BORDER, TOOLBAR_HOVER, TOOLBAR_ICON, TOOLBAR_ICON_DISABLED, WHITE,
 };
 
 use super::state::{EditorTool, ImageEditorDoc, StripAxisMode, StripOrientation};
@@ -783,7 +782,7 @@ pub fn render_empty_editor_to_backbuffer(
             icon_bg.x as f32 + icon_bg.width as f32 * 0.5,
             icon_bg.y as f32 + icon_bg.height as f32 * 0.5,
             24.0 * s,
-            ACCENT,
+            crate::theme::accent(),
         );
 
         let title_y = icon_bg.bottom() + (16.0 * s).round() as i32;
@@ -818,7 +817,15 @@ pub fn render_empty_editor_to_backbuffer(
         {
             let hov = hovered == Some(EditorControl::ImportImage);
             let br = 8.0 * s;
-            surface.fill_rounded_rect(btn_hit.rect, br, if hov { ACCENT_HOVER } else { ACCENT });
+            surface.fill_rounded_rect(
+                btn_hit.rect,
+                br,
+                if hov {
+                    crate::theme::accent_hover()
+                } else {
+                    crate::theme::accent()
+                },
+            );
             texts.push(TextRun {
                 x: btn_hit.rect.x,
                 y: btn_hit.rect.y,
@@ -871,7 +878,11 @@ pub fn render_empty_editor_to_backbuffer(
             match hit.id {
                 EditorControl::ToggleTopmost => {
                     draw_small_btn_bg(&mut surface, hit.rect, topmost, hov, btn_r);
-                    let fg = if topmost { ACCENT } else { TOOLBAR_ICON };
+                    let fg = if topmost {
+                        crate::theme::accent()
+                    } else {
+                        TOOLBAR_ICON
+                    };
                     draw_toolbar_icon_sized(
                         &mut surface,
                         ToolbarAction::Pin,
@@ -1182,7 +1193,16 @@ fn rasterize_editor_pixels(
             let dash = (5.0 * s).round().max(4.0) as i32;
             let gap = (4.0 * s).round().max(3.0) as i32;
             let thick = (1.5 * s).round().max(1.0) as i32;
-            draw_dashed_hline(surface, vis.x, vis.right(), vis.y, thick, dash, gap, ACCENT);
+            draw_dashed_hline(
+                surface,
+                vis.x,
+                vis.right(),
+                vis.y,
+                thick,
+                dash,
+                gap,
+                crate::theme::accent(),
+            );
             draw_dashed_hline(
                 surface,
                 vis.x,
@@ -1191,7 +1211,7 @@ fn rasterize_editor_pixels(
                 thick,
                 dash,
                 gap,
-                ACCENT,
+                crate::theme::accent(),
             );
             draw_dashed_vline(
                 surface,
@@ -1201,7 +1221,7 @@ fn rasterize_editor_pixels(
                 thick,
                 dash,
                 gap,
-                ACCENT,
+                crate::theme::accent(),
             );
             draw_dashed_vline(
                 surface,
@@ -1211,7 +1231,7 @@ fn rasterize_editor_pixels(
                 thick,
                 dash,
                 gap,
-                ACCENT,
+                crate::theme::accent(),
             );
         }
     }
@@ -1238,7 +1258,11 @@ fn rasterize_editor_pixels(
             cut_hit.rect,
             pill_r,
             1.0,
-            if is_hov { ACCENT } else { TOOLBAR_BORDER },
+            if is_hov {
+                crate::theme::accent()
+            } else {
+                TOOLBAR_BORDER
+            },
         );
         texts.push(TextRun {
             x: cut_hit.rect.x,
@@ -1248,7 +1272,11 @@ fn rasterize_editor_pixels(
             text: "裁剪".into(),
             style: TextStyle::UiBodySemibold,
             align: TextAlign::Center,
-            color: if is_hov { ACCENT } else { TOOLBAR_ICON },
+            color: if is_hov {
+                crate::theme::accent()
+            } else {
+                TOOLBAR_ICON
+            },
         });
     }
 
@@ -1317,7 +1345,11 @@ fn rasterize_editor_pixels(
             text: format!("缩放: {}%", doc.viewport.zoom_percent()),
             style: TextStyle::UiRegular,
             align: TextAlign::Center,
-            color: if z_hov { ACCENT } else { TEXT_MUTED },
+            color: if z_hov {
+                crate::theme::accent()
+            } else {
+                TEXT_MUTED
+            },
         });
         let dim_x = zh.rect.right() + (12.0 * s).round() as i32;
         texts.push(TextRun {
@@ -2014,10 +2046,22 @@ fn draw_rect_crop_overlay(
 
     // 选区主题色边框 + 8 个拖拽控点
     let thick = (1.6 * scale).round().max(1.0) as i32;
-    surface.fill_rect(cx0, cy0, cx1 - cx0, thick, ACCENT);
-    surface.fill_rect(cx0, (cy1 - thick).max(cy0), cx1 - cx0, thick, ACCENT);
-    surface.fill_rect(cx0, cy0, thick, cy1 - cy0, ACCENT);
-    surface.fill_rect((cx1 - thick).max(cx0), cy0, thick, cy1 - cy0, ACCENT);
+    surface.fill_rect(cx0, cy0, cx1 - cx0, thick, crate::theme::accent());
+    surface.fill_rect(
+        cx0,
+        (cy1 - thick).max(cy0),
+        cx1 - cx0,
+        thick,
+        crate::theme::accent(),
+    );
+    surface.fill_rect(cx0, cy0, thick, cy1 - cy0, crate::theme::accent());
+    surface.fill_rect(
+        (cx1 - thick).max(cx0),
+        cy0,
+        thick,
+        cy1 - cy0,
+        crate::theme::accent(),
+    );
 
     let hr = (4.0 * scale).round() as i32;
     let mx = (cx0 + cx1) / 2;
@@ -2034,7 +2078,7 @@ fn draw_rect_crop_overlay(
     ] {
         let box_rc = PhysicalRect::new(hx - hr, hy - hr, (hr * 2) as u32, (hr * 2) as u32);
         surface.fill_rounded_rect(box_rc, 2.0 * scale, WHITE);
-        surface.stroke_rounded_rect(box_rc, 2.0 * scale, 1.2, ACCENT);
+        surface.stroke_rounded_rect(box_rc, 2.0 * scale, 1.2, crate::theme::accent());
     }
 
     // 选区左上角实时尺寸胶囊
@@ -2207,7 +2251,7 @@ fn draw_annotation_style_bar(
                 let selected = doc.canvas.active_display_color() == c;
                 let rad = hit.rect.width as f32 * 0.44;
                 if selected {
-                    surface.stroke_circle(cx, cy, rad + 2.0 * s, 1.6 * s, ACCENT);
+                    surface.stroke_circle(cx, cy, rad + 2.0 * s, 1.6 * s, crate::theme::accent());
                 } else if hov {
                     surface.stroke_circle(cx, cy, rad + 1.5 * s, 1.2 * s, TEXT_HINT);
                 }
@@ -2379,9 +2423,9 @@ fn draw_chrome_and_toolbar_buttons(
                 draw_small_btn_bg(surface, hit.rect, false, hov, btn_r);
                 let fg = if topmost {
                     if hov {
-                        ACCENT_HOVER
+                        crate::theme::accent_hover()
                     } else {
-                        ACCENT
+                        crate::theme::accent()
                     }
                 } else if hov {
                     TOOLBAR_ICON
@@ -2451,7 +2495,11 @@ fn draw_chrome_and_toolbar_buttons(
                     cx,
                     cy,
                     icon_box,
-                    if hov { ACCENT } else { TOOLBAR_ICON },
+                    if hov {
+                        crate::theme::accent()
+                    } else {
+                        TOOLBAR_ICON
+                    },
                 );
             }
             EditorControl::Pin => {
@@ -2484,7 +2532,11 @@ fn draw_chrome_and_toolbar_buttons(
                     cx,
                     cy,
                     icon_box,
-                    if hov { ACCENT } else { TOOLBAR_ICON },
+                    if hov {
+                        crate::theme::accent()
+                    } else {
+                        TOOLBAR_ICON
+                    },
                 );
             }
             _ => {}

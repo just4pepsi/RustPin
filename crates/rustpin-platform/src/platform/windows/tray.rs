@@ -95,6 +95,39 @@ impl TrayHandle for TrayIcon {
         }
     }
 
+    fn set_icon_rgba(&mut self, width: u32, height: u32, rgba: Option<&[u8]>) -> bool {
+        let next_icon = match rgba {
+            Some(pixels) => match create_hicon_from_rgba(width, height, pixels) {
+                Some(h) => h,
+                None => return false,
+            },
+            None => match create_app_icon() {
+                Ok(h) => h,
+                Err(_) => return false,
+            },
+        };
+        let nid = NOTIFYICONDATAW {
+            cbSize: size_of::<NOTIFYICONDATAW>() as u32,
+            hWnd: self.hwnd,
+            uID: self.id,
+            uFlags: NIF_ICON,
+            hIcon: next_icon,
+            ..Default::default()
+        };
+        let ok = unsafe { Shell_NotifyIconW(NIM_MODIFY, &nid).as_bool() };
+        if ok {
+            let old = std::mem::replace(&mut self.icon, next_icon);
+            unsafe {
+                let _ = DestroyIcon(old);
+            }
+        } else {
+            unsafe {
+                let _ = DestroyIcon(next_icon);
+            }
+        }
+        ok
+    }
+
     fn show_notification(&self, title: &str, message: &str) -> bool {
         let mut nid = NOTIFYICONDATAW {
             cbSize: size_of::<NOTIFYICONDATAW>() as u32,
@@ -342,6 +375,57 @@ fn load_embedded_tray_icon() -> Option<HICON> {
             return None;
         }
         Some(HICON(handle.0))
+    }
+}
+
+/// 从直通 RGBA8 像素构造 Windows `HICON`（用于运行时动态更换系统托盘图标）。
+fn create_hicon_from_rgba(width: u32, height: u32, rgba: &[u8]) -> Option<HICON> {
+    let expected = (width as usize)
+        .checked_mul(height as usize)?
+        .checked_mul(4)?;
+    if width == 0 || height == 0 || rgba.len() < expected {
+        return None;
+    }
+    let bmi = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: width as i32,
+            biHeight: -(height as i32),
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    unsafe {
+        let mut bits = null_mut();
+        let color_bmp =
+            CreateDIBSection(HDC::default(), &bmi, DIB_RGB_COLORS, &mut bits, None, 0).ok()?;
+        let dst = std::slice::from_raw_parts_mut(bits as *mut u8, expected);
+        for (src_px, dst_px) in rgba[..expected]
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(dst.as_chunks_mut::<4>().0.iter_mut())
+        {
+            dst_px[0] = src_px[2];
+            dst_px[1] = src_px[1];
+            dst_px[2] = src_px[0];
+            dst_px[3] = src_px[3];
+        }
+        let mask_bmp = CreateBitmap(width as i32, height as i32, 1, 1, None);
+        let icon_info = ICONINFO {
+            fIcon: true.into(),
+            xHotspot: 0,
+            yHotspot: 0,
+            hbmMask: mask_bmp,
+            hbmColor: color_bmp,
+        };
+        let icon = CreateIconIndirect(&icon_info).ok();
+        let _ = DeleteObject(color_bmp);
+        let _ = DeleteObject(mask_bmp);
+        icon
     }
 }
 

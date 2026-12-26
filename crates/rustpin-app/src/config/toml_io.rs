@@ -32,6 +32,14 @@ impl AppConfig {
             "pin_card_style = \"{}\"\n",
             escape_toml(&self.pin_card_style)
         ));
+        if !self.pin_border_color.is_empty() {
+            out.push_str(&format!(
+                "pin_border_color = \"{}\"\n",
+                escape_toml(&self.pin_border_color)
+            ));
+        }
+        out.push_str(&format!("pin_border_width = {}\n", self.pin_border_width));
+        out.push_str(&format!("pin_corner_radius = {}\n", self.pin_corner_radius));
         out.push_str(&format!(
             "pin_double_click = \"{}\"\n",
             escape_toml(&self.pin_double_click)
@@ -101,6 +109,69 @@ impl AppConfig {
             "theme_mode = \"{}\"\n",
             escape_toml(&self.theme_mode)
         ));
+        out.push_str(&format!(
+            "theme_accent = \"{}\"\n",
+            escape_toml(&self.theme_accent)
+        ));
+        out.push_str(&format!("app_icon = \"{}\"\n", escape_toml(&self.app_icon)));
+        out.push_str(&format!(
+            "theme_surface = \"{}\"\n",
+            escape_toml(&self.theme_surface)
+        ));
+        out.push_str(&format!("toolbar_scale = {}\n", self.toolbar_scale));
+        out.push_str(&format!(
+            "toolbar_radius_style = \"{}\"\n",
+            escape_toml(&self.toolbar_radius_style)
+        ));
+        out.push_str(&format!("toolbar_opacity = {}\n", self.toolbar_opacity));
+        let norm_order = super::normalize_toolbar_order(&self.toolbar_order);
+        let norm_hidden = super::normalize_toolbar_hidden(&self.toolbar_hidden, &norm_order);
+        out.push_str(&format!(
+            "toolbar_order = \"{}\"\n",
+            escape_toml(&norm_order.join(","))
+        ));
+        if !norm_hidden.is_empty() {
+            out.push_str(&format!(
+                "toolbar_hidden = \"{}\"\n",
+                escape_toml(&norm_hidden.join(","))
+            ));
+        }
+        let rec_order = super::normalize_toolbar_order_for(
+            super::ToolbarKind::Record,
+            &self.record_toolbar_order,
+        );
+        let rec_hidden = super::normalize_toolbar_hidden_for(
+            super::ToolbarKind::Record,
+            &self.record_toolbar_hidden,
+            &rec_order,
+        );
+        out.push_str(&format!(
+            "record_toolbar_order = \"{}\"\n",
+            escape_toml(&rec_order.join(","))
+        ));
+        if !rec_hidden.is_empty() {
+            out.push_str(&format!(
+                "record_toolbar_hidden = \"{}\"\n",
+                escape_toml(&rec_hidden.join(","))
+            ));
+        }
+        let demo_order =
+            super::normalize_toolbar_order_for(super::ToolbarKind::Demo, &self.demo_toolbar_order);
+        let demo_hidden = super::normalize_toolbar_hidden_for(
+            super::ToolbarKind::Demo,
+            &self.demo_toolbar_hidden,
+            &demo_order,
+        );
+        out.push_str(&format!(
+            "demo_toolbar_order = \"{}\"\n",
+            escape_toml(&demo_order.join(","))
+        ));
+        if !demo_hidden.is_empty() {
+            out.push_str(&format!(
+                "demo_toolbar_hidden = \"{}\"\n",
+                escape_toml(&demo_hidden.join(","))
+            ));
+        }
         out.push_str(&format!(
             "theme_button_color = \"{}\"\n",
             escape_toml(&self.theme_button_color)
@@ -502,6 +573,24 @@ impl AppConfig {
                         cfg.pin_card_style = s;
                     }
                 }
+                "pin_border_color" => {
+                    let raw = unescape_toml(val);
+                    if raw.trim().is_empty() {
+                        cfg.pin_border_color.clear();
+                    } else if parse_theme_color(&raw).is_some() {
+                        cfg.pin_border_color = normalize_theme_color(val, "");
+                    }
+                }
+                "pin_border_width" => {
+                    if let Ok(v) = val.parse::<u8>() {
+                        cfg.pin_border_width = v.min(6);
+                    }
+                }
+                "pin_corner_radius" => {
+                    if let Ok(v) = val.parse::<u8>() {
+                        cfg.pin_corner_radius = v.min(24);
+                    }
+                }
                 "pin_double_click" => {
                     let s = unescape_toml(val);
                     if matches!(s.as_str(), "close" | "reset" | "none") {
@@ -549,6 +638,96 @@ impl AppConfig {
                     if matches!(s.as_str(), "light" | "dark" | "system") {
                         cfg.theme_mode = s;
                     }
+                }
+                "theme_accent" => {
+                    cfg.theme_accent = normalize_theme_color(val, crate::theme::DEFAULT_ACCENT_HEX);
+                }
+                "app_icon" => {
+                    let s = unescape_toml(val);
+                    if matches!(
+                        s.as_str(),
+                        "default" | "light" | "violet" | "emerald" | "coral" | "custom"
+                    ) {
+                        cfg.app_icon = s;
+                    }
+                }
+                "theme_surface" => {
+                    let s = unescape_toml(val);
+                    if matches!(s.as_str(), "neutral" | "cool" | "warm" | "oled") {
+                        cfg.theme_surface = s;
+                    }
+                }
+                "toolbar_scale" => {
+                    if let Ok(v) = val.parse::<u16>() {
+                        cfg.toolbar_scale = v.clamp(
+                            crate::theme::MIN_TOOLBAR_SCALE,
+                            crate::theme::MAX_TOOLBAR_SCALE,
+                        );
+                    }
+                }
+                "toolbar_radius_style" => {
+                    let s = unescape_toml(val);
+                    if matches!(s.as_str(), "sharp" | "standard" | "round") {
+                        cfg.toolbar_radius_style = s;
+                    }
+                }
+                "toolbar_opacity" => {
+                    if let Ok(v) = val.parse::<u8>() {
+                        cfg.toolbar_opacity = v.clamp(
+                            crate::theme::MIN_TOOLBAR_OPACITY,
+                            crate::theme::MAX_TOOLBAR_OPACITY,
+                        );
+                    }
+                }
+                "toolbar_order" => {
+                    let list: Vec<String> = unescape_toml(val)
+                        .split(',')
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .collect();
+                    cfg.toolbar_order = super::normalize_toolbar_order(&list);
+                }
+                "toolbar_hidden" => {
+                    let list: Vec<String> = unescape_toml(val)
+                        .split(',')
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .collect();
+                    cfg.toolbar_hidden = list;
+                }
+                "record_toolbar_order" => {
+                    let list: Vec<String> = unescape_toml(val)
+                        .split(',')
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .collect();
+                    cfg.record_toolbar_order =
+                        super::normalize_toolbar_order_for(super::ToolbarKind::Record, &list);
+                }
+                "record_toolbar_hidden" => {
+                    let list: Vec<String> = unescape_toml(val)
+                        .split(',')
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .collect();
+                    cfg.record_toolbar_hidden = list;
+                }
+                "demo_toolbar_order" => {
+                    let list: Vec<String> = unescape_toml(val)
+                        .split(',')
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .collect();
+                    cfg.demo_toolbar_order =
+                        super::normalize_toolbar_order_for(super::ToolbarKind::Demo, &list);
+                }
+                "demo_toolbar_hidden" => {
+                    let list: Vec<String> = unescape_toml(val)
+                        .split(',')
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .collect();
+                    cfg.demo_toolbar_hidden = list;
                 }
                 "theme_button_color" => {
                     cfg.theme_button_color = normalize_theme_color(val, "#2589FF")
@@ -855,6 +1034,25 @@ impl AppConfig {
                 cfg.hotkey_toggle_pins = DEFAULT_TOGGLE_PINS_HOTKEY.into();
             }
         }
+        cfg.toolbar_order = super::normalize_toolbar_order(&cfg.toolbar_order);
+        cfg.toolbar_hidden =
+            super::normalize_toolbar_hidden(&cfg.toolbar_hidden, &cfg.toolbar_order);
+        cfg.record_toolbar_order = super::normalize_toolbar_order_for(
+            super::ToolbarKind::Record,
+            &cfg.record_toolbar_order,
+        );
+        cfg.record_toolbar_hidden = super::normalize_toolbar_hidden_for(
+            super::ToolbarKind::Record,
+            &cfg.record_toolbar_hidden,
+            &cfg.record_toolbar_order,
+        );
+        cfg.demo_toolbar_order =
+            super::normalize_toolbar_order_for(super::ToolbarKind::Demo, &cfg.demo_toolbar_order);
+        cfg.demo_toolbar_hidden = super::normalize_toolbar_hidden_for(
+            super::ToolbarKind::Demo,
+            &cfg.demo_toolbar_hidden,
+            &cfg.demo_toolbar_order,
+        );
         cfg.migrate_legacy_translation_fields();
         cfg
     }
@@ -957,5 +1155,68 @@ mod tests {
         assert!(parsed.auto_start);
         assert!(parsed.run_as_admin);
         assert_eq!(parsed.auto_start_exe, cfg.auto_start_exe);
+    }
+
+    #[test]
+    fn round_trips_appearance_fields_and_clamps_bounds() {
+        let cfg = AppConfig {
+            theme_mode: "dark".into(),
+            theme_accent: "#10B981".into(),
+            theme_surface: "warm".into(),
+            toolbar_scale: 120,
+            toolbar_radius_style: "round".into(),
+            toolbar_opacity: 88,
+            ..AppConfig::default()
+        };
+        let toml = cfg.to_toml_string();
+        let parsed = AppConfig::from_toml_str(&toml);
+        assert_eq!(parsed.theme_mode, "dark");
+        assert_eq!(parsed.theme_accent, "#10B981");
+        assert_eq!(parsed.theme_surface, "warm");
+        assert_eq!(parsed.toolbar_scale, 120);
+        assert_eq!(parsed.toolbar_radius_style, "round");
+        assert_eq!(parsed.toolbar_opacity, 88);
+
+        let clamped = AppConfig::from_toml_str(
+            "toolbar_scale = 300\ntoolbar_opacity = 20\ntheme_accent = \"invalid\"\n",
+        );
+        assert_eq!(clamped.toolbar_scale, crate::theme::MAX_TOOLBAR_SCALE);
+        assert_eq!(clamped.toolbar_opacity, crate::theme::MIN_TOOLBAR_OPACITY);
+        assert_eq!(clamped.theme_accent, crate::theme::DEFAULT_ACCENT_HEX);
+
+        let custom_tb = AppConfig {
+            app_icon: "emerald".into(),
+            pin_border_color: "#F43F5E".into(),
+            pin_border_width: 3,
+            pin_corner_radius: 12,
+            toolbar_order: vec!["pin".into(), "copy".into(), "shape".into()],
+            toolbar_hidden: vec!["record_screen".into(), "long_screenshot".into()],
+            record_toolbar_order: vec!["pen".into(), "pointer".into()],
+            record_toolbar_hidden: vec!["polyline".into()],
+            demo_toolbar_order: vec!["whiteboard".into(), "pen".into()],
+            demo_toolbar_hidden: vec!["step".into()],
+            ..AppConfig::default()
+        };
+        let parsed_tb = AppConfig::from_toml_str(&custom_tb.to_toml_string());
+        assert_eq!(parsed_tb.app_icon, "emerald");
+        assert_eq!(parsed_tb.pin_border_color, "#F43F5E");
+        assert_eq!(parsed_tb.pin_border_width, 3);
+        assert_eq!(parsed_tb.pin_corner_radius, 12);
+        assert_eq!(parsed_tb.toolbar_order[0], "pin");
+        assert_eq!(parsed_tb.toolbar_order[1], "copy");
+        assert_eq!(parsed_tb.toolbar_order.len(), 16);
+        assert_eq!(
+            parsed_tb.toolbar_hidden,
+            vec!["record_screen".to_string(), "long_screenshot".to_string()]
+        );
+        assert_eq!(parsed_tb.record_toolbar_order[0], "pen");
+        assert_eq!(parsed_tb.record_toolbar_order.len(), 12);
+        assert_eq!(
+            parsed_tb.record_toolbar_hidden,
+            vec!["polyline".to_string()]
+        );
+        assert_eq!(parsed_tb.demo_toolbar_order[0], "whiteboard");
+        assert_eq!(parsed_tb.demo_toolbar_order.len(), 14);
+        assert_eq!(parsed_tb.demo_toolbar_hidden, vec!["step".to_string()]);
     }
 }

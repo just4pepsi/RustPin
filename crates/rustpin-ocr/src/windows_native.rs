@@ -103,10 +103,6 @@ impl OcrEngine for WindowsOcrEngine {
 
             let mut lines = Vec::new();
             for line in win_lines {
-                let line_text = line
-                    .Text()
-                    .map_err(|e| OcrError::Failed(format!("读取行文本失败: {e}")))?
-                    .to_string();
                 let win_words = line
                     .Words()
                     .map_err(|e| OcrError::Failed(format!("读取词列表失败: {e}")))?;
@@ -151,6 +147,14 @@ impl OcrEngine for WindowsOcrEngine {
                     )
                 };
 
+                let line_text = if words.is_empty() {
+                    line.Text()
+                        .map_err(|e| OcrError::Failed(format!("读取行文本失败: {e}")))?
+                        .to_string()
+                } else {
+                    join_ocr_words(&words)
+                };
+
                 lines.push(OcrLine {
                     text: line_text,
                     bounds: line_bounds,
@@ -167,5 +171,92 @@ impl OcrEngine for WindowsOcrEngine {
                 "Windows 原生 OCR 仅在 Windows 平台可用".into(),
             ))
         }
+    }
+}
+
+/// 判断字符是否属于无需词间空格分隔的中日韩表意文字或全角标点。
+#[cfg(any(target_os = "windows", test))]
+fn is_cjk_or_fullwidth(ch: char) -> bool {
+    matches!(
+        ch as u32,
+        0x3000..=0x303F // CJK 符号和标点
+        | 0x3040..=0x30FF // 平假名 / 片假名
+        | 0x3400..=0x4DBF // CJK 扩展 A
+        | 0x4E00..=0x9FFF // CJK 统一表意文字
+        | 0xF900..=0xFAFF // CJK 兼容表意文字
+        | 0xFF00..=0xFFEF // 全角标点与半角片假名
+        | 0x20000..=0x2A6DF // CJK 扩展 B
+    ) || matches!(ch, '—' | '…' | '·' | '“' | '”' | '‘' | '’')
+}
+
+/// 按字形边界拼接 Windows OCR 拆分的词条，消除 `OcrLine::Text()` 在每个中文单字间插入多余空格的固有缺陷。
+#[cfg(any(target_os = "windows", test))]
+fn join_ocr_words(words: &[crate::OcrWord]) -> String {
+    let mut out = String::new();
+    let mut prev_bounds: Option<rustpin_core::PhysicalRect> = None;
+    for word in words {
+        let part = word.text.trim();
+        if part.is_empty() {
+            continue;
+        }
+        if let Some(prev_ch) = out.chars().last() {
+            let next_ch = part.chars().next().unwrap_or(' ');
+            let gap = prev_bounds.map_or(0, |pb| word.bounds.x - pb.right());
+            let avg_h = prev_bounds.map_or(word.bounds.height as i32, |pb| {
+                ((pb.height + word.bounds.height) / 2) as i32
+            });
+            // 若相邻两词存在明显的列间隔（大于约 0.85 个字高），保留一个空格以维持表格/分栏结构；
+            // 否则仅在双方均为非 CJK 字符（如英文单词或数字）时补空格。
+            let wide_gap = avg_h > 0 && gap > (avg_h * 85) / 100;
+            let both_non_cjk = !is_cjk_or_fullwidth(prev_ch) && !is_cjk_or_fullwidth(next_ch);
+            if wide_gap || both_non_cjk {
+                out.push(' ');
+            }
+        }
+        out.push_str(part);
+        prev_bounds = Some(word.bounds);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::OcrWord;
+    use rustpin_core::PhysicalRect;
+
+    #[test]
+    fn joins_cjk_without_spaces_and_preserves_latin_spaces() {
+        let words = vec![
+            OcrWord {
+                text: "你".into(),
+                bounds: PhysicalRect::new(0, 0, 16, 16),
+            },
+            OcrWord {
+                text: "好".into(),
+                bounds: PhysicalRect::new(16, 0, 16, 16),
+            },
+            OcrWord {
+                text: "，".into(),
+                bounds: PhysicalRect::new(32, 0, 16, 16),
+            },
+            OcrWord {
+                text: "Hello".into(),
+                bounds: PhysicalRect::new(48, 0, 40, 16),
+            },
+            OcrWord {
+                text: "World".into(),
+                bounds: PhysicalRect::new(94, 0, 40, 16),
+            },
+            OcrWord {
+                text: "测".into(),
+                bounds: PhysicalRect::new(136, 0, 16, 16),
+            },
+            OcrWord {
+                text: "试".into(),
+                bounds: PhysicalRect::new(152, 0, 16, 16),
+            },
+        ];
+        assert_eq!(join_ocr_words(&words), "你好，Hello World测试");
     }
 }

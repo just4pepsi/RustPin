@@ -13,7 +13,9 @@ use crate::theme;
 
 #[cfg(target_os = "windows")]
 use super::{hollow_frame_host, native_hwnd};
-use super::{BannerRequest, CountdownOverlay, TopBanner, BANNER_VISIBLE, SLINT_CTX};
+use super::{
+    sync_palette, BannerRequest, CountdownOverlay, Palette, TopBanner, BANNER_VISIBLE, SLINT_CTX,
+};
 
 fn measure_banner_width_logical(text: &str, has_icon: bool) -> f32 {
     let text_w: f32 = text
@@ -218,6 +220,7 @@ pub(super) fn apply_banner_request(req: BannerRequest) {
     };
     let dark = theme::is_dark();
     banner.set_dark_mode(dark);
+    sync_palette(&banner.global::<Palette>());
 
     let (logical_w, logical_h, auto_dismiss_ms, delay_state) = match req {
         BannerRequest::Text {
@@ -487,6 +490,7 @@ pub(super) fn show_countdown_on_slint_thread(remaining: u32, center: rustpin_cor
         return;
     };
     win.set_dark_mode(theme::is_dark());
+    sync_palette(&win.global::<Palette>());
     win.set_label(remaining.to_string().into());
     #[cfg(not(target_os = "windows"))]
     {

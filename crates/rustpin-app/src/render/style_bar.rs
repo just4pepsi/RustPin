@@ -11,7 +11,7 @@ use crate::icons::{
 };
 use crate::session::{CaptureSession, PopupLayout, SliderTarget, StylePopover, StyleWidget};
 use crate::text::{TextAlign, TextRun, TextStyle};
-use crate::theme::{ToolbarTheme, ACCENT, DANGER, WHITE};
+use crate::theme::{ToolbarTheme, DANGER, WHITE};
 
 use super::color_picker::draw_swatch_checkerboard;
 use super::primitives::{
@@ -184,7 +184,7 @@ pub(super) fn draw_style_bar(
                 let active = session.canvas.shape_kind == ShapeKind::Rect;
                 let c = if active {
                     surface.fill_rounded_rect(local, 6.0 * scale, crate::theme::palette().active);
-                    ACCENT
+                    crate::theme::accent()
                 } else {
                     if is_hovered {
                         surface.fill_rounded_rect(
@@ -201,7 +201,7 @@ pub(super) fn draw_style_bar(
                 let active = session.canvas.shape_kind == ShapeKind::Ellipse;
                 let c = if active {
                     surface.fill_rounded_rect(local, 6.0 * scale, crate::theme::palette().active);
-                    ACCENT
+                    crate::theme::accent()
                 } else {
                     if is_hovered {
                         surface.fill_rounded_rect(
@@ -221,7 +221,7 @@ pub(super) fn draw_style_bar(
                 let by = local.y + (local.height as i32 - box_sz as i32) / 2;
                 let box_rc = PhysicalRect::new(bx, by, box_sz, box_sz);
                 if filled {
-                    surface.fill_rounded_rect(box_rc, 4.0 * scale, ACCENT);
+                    surface.fill_rounded_rect(box_rc, 4.0 * scale, crate::theme::accent());
                     let mcx = bx as f32 + box_sz as f32 * 0.5;
                     let mcy = by as f32 + box_sz as f32 * 0.5;
                     draw_checkmark_icon(surface, mcx, mcy, box_sz as f32 * 0.85, WHITE);
@@ -243,7 +243,7 @@ pub(super) fn draw_style_bar(
                     style: TextStyle::UiCaption,
                     align: TextAlign::Left,
                     color: if filled {
-                        ACCENT
+                        crate::theme::accent()
                     } else {
                         crate::theme::palette().text
                     },
@@ -298,7 +298,7 @@ pub(super) fn draw_style_bar(
             StyleWidget::ThicknessBtn => {
                 let active = session.style_popover == StylePopover::Slider(SliderTarget::MainSize);
                 let icon_color = if active || is_hovered {
-                    ACCENT
+                    crate::theme::accent()
                 } else {
                     crate::theme::palette().text
                 };
@@ -330,7 +330,7 @@ pub(super) fn draw_style_bar(
                     style: TextStyle::UiValue,
                     align: TextAlign::Center,
                     color: if active {
-                        ACCENT
+                        crate::theme::accent()
                     } else {
                         crate::theme::palette().text
                     },
@@ -340,7 +340,7 @@ pub(super) fn draw_style_bar(
                 let active =
                     session.style_popover == StylePopover::Slider(SliderTarget::CornerRadius);
                 let icon_color = if active || is_hovered {
-                    ACCENT
+                    crate::theme::accent()
                 } else {
                     crate::theme::palette().text
                 };
@@ -372,7 +372,7 @@ pub(super) fn draw_style_bar(
                     style: TextStyle::UiValue,
                     align: TextAlign::Center,
                     color: if active {
-                        ACCENT
+                        crate::theme::accent()
                     } else {
                         crate::theme::palette().text
                     },
@@ -382,7 +382,7 @@ pub(super) fn draw_style_bar(
                 let active = session.canvas.text_bold;
                 let c = if active {
                     surface.fill_rounded_rect(local, 6.0 * scale, crate::theme::palette().active);
-                    ACCENT
+                    crate::theme::accent()
                 } else {
                     if is_hovered {
                         surface.fill_rounded_rect(
@@ -399,7 +399,7 @@ pub(super) fn draw_style_bar(
                 let active = session.canvas.text_italic;
                 let c = if active {
                     surface.fill_rounded_rect(local, 6.0 * scale, crate::theme::palette().active);
-                    ACCENT
+                    crate::theme::accent()
                 } else {
                     if is_hovered {
                         surface.fill_rounded_rect(
@@ -416,7 +416,7 @@ pub(super) fn draw_style_bar(
                 let active = session.canvas.text_outline;
                 let c = if active {
                     surface.fill_rounded_rect(local, 6.0 * scale, crate::theme::palette().active);
-                    ACCENT
+                    crate::theme::accent()
                 } else {
                     if is_hovered {
                         surface.fill_rounded_rect(
@@ -449,7 +449,7 @@ pub(super) fn draw_style_bar(
                     style: TextStyle::UiValue,
                     align: TextAlign::Center,
                     color: if active {
-                        ACCENT
+                        crate::theme::accent()
                     } else {
                         crate::theme::palette().text
                     },
@@ -480,7 +480,7 @@ pub(super) fn draw_style_bar(
                     6.0 * scale,
                     if editing { 1.4 } else { 1.0 },
                     if editing {
-                        ACCENT
+                        crate::theme::accent()
                     } else {
                         crate::theme::palette().border
                     },
@@ -511,7 +511,7 @@ pub(super) fn draw_style_bar(
                 let active =
                     session.style_popover == StylePopover::Slider(SliderTarget::WatermarkOpacity);
                 let icon_color = if active || is_hovered {
-                    ACCENT
+                    crate::theme::accent()
                 } else {
                     crate::theme::palette().text
                 };
@@ -543,7 +543,7 @@ pub(super) fn draw_style_bar(
                     style: TextStyle::UiCaption,
                     align: TextAlign::Center,
                     color: if active {
-                        ACCENT
+                        crate::theme::accent()
                     } else {
                         crate::theme::palette().text
                     },
@@ -568,7 +568,7 @@ pub(super) fn draw_style_bar(
                     style: TextStyle::UiCaption,
                     align: TextAlign::Center,
                     color: if is_hovered {
-                        ACCENT
+                        crate::theme::accent()
                     } else {
                         crate::theme::palette().text
                     },
@@ -578,7 +578,7 @@ pub(super) fn draw_style_bar(
                 let active =
                     session.style_popover == StylePopover::Slider(SliderTarget::WatermarkSpacing);
                 let icon_color = if active || is_hovered {
-                    ACCENT
+                    crate::theme::accent()
                 } else {
                     crate::theme::palette().text
                 };
@@ -610,7 +610,7 @@ pub(super) fn draw_style_bar(
                     style: TextStyle::UiCaption,
                     align: TextAlign::Center,
                     color: if active {
-                        ACCENT
+                        crate::theme::accent()
                     } else {
                         crate::theme::palette().text
                     },
@@ -663,7 +663,7 @@ pub(super) fn draw_style_bar(
                     text: session.canvas.step_format.preview_label().into(),
                     style: TextStyle::UiValue,
                     align: TextAlign::Center,
-                    color: ACCENT,
+                    color: crate::theme::accent(),
                 });
                 draw_chevron(
                     surface,
@@ -676,7 +676,7 @@ pub(super) fn draw_style_bar(
             StyleWidget::StepSizeBtn => {
                 let active = session.style_popover == StylePopover::Slider(SliderTarget::MainSize);
                 let icon_color = if active || is_hovered {
-                    ACCENT
+                    crate::theme::accent()
                 } else {
                     crate::theme::palette().text
                 };
@@ -708,7 +708,7 @@ pub(super) fn draw_style_bar(
                     style: TextStyle::UiValue,
                     align: TextAlign::Center,
                     color: if active {
-                        ACCENT
+                        crate::theme::accent()
                     } else {
                         crate::theme::palette().text
                     },
@@ -722,7 +722,7 @@ pub(super) fn draw_style_bar(
                 };
                 let c = if active {
                     surface.fill_rounded_rect(local, 6.0 * scale, crate::theme::palette().active);
-                    ACCENT
+                    crate::theme::accent()
                 } else {
                     if is_hovered {
                         surface.fill_rounded_rect(
@@ -743,7 +743,7 @@ pub(super) fn draw_style_bar(
                 };
                 let c = if active {
                     surface.fill_rounded_rect(local, 6.0 * scale, crate::theme::palette().active);
-                    ACCENT
+                    crate::theme::accent()
                 } else {
                     if is_hovered {
                         surface.fill_rounded_rect(
@@ -843,7 +843,12 @@ pub(super) fn draw_style_bar(
                     );
                 }
                 if session.canvas.active_display_color() == color {
-                    surface.stroke_rounded_rect(local, swatch_r, (1.8 * scale).max(1.5), ACCENT);
+                    surface.stroke_rounded_rect(
+                        local,
+                        swatch_r,
+                        (1.8 * scale).max(1.5),
+                        crate::theme::accent(),
+                    );
                 }
             }
         }
@@ -891,7 +896,7 @@ fn draw_style_popup(
                 let lr = PhysicalRect::new(gr.x - mb.x, gr.y - mb.y, gr.width, gr.height);
                 let sel = session.canvas.line_style == style;
                 let lc = if sel {
-                    surface.fill_rounded_rect(lr, 6.0 * scale, ACCENT);
+                    surface.fill_rounded_rect(lr, 6.0 * scale, crate::theme::accent());
                     WHITE
                 } else {
                     crate::theme::palette().text
@@ -917,7 +922,7 @@ fn draw_style_popup(
                 let lr = PhysicalRect::new(gr.x - mb.x, gr.y - mb.y, gr.width, gr.height);
                 let sel = session.canvas.arrow_style == style;
                 let lc = if sel {
-                    surface.fill_rounded_rect(lr, 6.0 * scale, ACCENT);
+                    surface.fill_rounded_rect(lr, 6.0 * scale, crate::theme::accent());
                     WHITE
                 } else {
                     crate::theme::palette().text
@@ -943,7 +948,7 @@ fn draw_style_popup(
                 let lr = PhysicalRect::new(gr.x - mb.x, gr.y - mb.y, gr.width, gr.height);
                 let sel = session.canvas.step_format == fmt;
                 let tc = if sel {
-                    surface.fill_rounded_rect(lr, 6.0 * scale, ACCENT);
+                    surface.fill_rounded_rect(lr, 6.0 * scale, crate::theme::accent());
                     WHITE
                 } else {
                     crate::theme::palette().text
@@ -970,7 +975,7 @@ fn draw_style_popup(
                 let lr = PhysicalRect::new(gr.x - mb.x, gr.y - mb.y, gr.width, gr.height);
                 let sel = session.canvas.mosaic_effect == ef;
                 let tc = if sel {
-                    surface.fill_rounded_rect(lr, 6.0 * scale, ACCENT);
+                    surface.fill_rounded_rect(lr, 6.0 * scale, crate::theme::accent());
                     WHITE
                 } else {
                     crate::theme::palette().text
@@ -1059,7 +1064,7 @@ fn draw_style_popup(
                     };
                     let is_hov = gr.contains(session.cursor);
                     let bg = if is_active {
-                        ACCENT
+                        crate::theme::accent()
                     } else if is_hov {
                         crate::theme::palette().active
                     } else {
@@ -1068,7 +1073,7 @@ fn draw_style_popup(
                     let tc = if is_active {
                         WHITE
                     } else if is_hov {
-                        ACCENT
+                        crate::theme::accent()
                     } else {
                         crate::theme::palette().text
                     };

@@ -37,7 +37,7 @@ use crate::floating_ui::{
 use crate::image_editor;
 use crate::pin;
 use crate::render::Surface;
-use crate::theme::{ACCENT, SUCCESS_GREEN};
+use crate::theme::SUCCESS_GREEN;
 
 const DIRECTION_OPTIONS: [StitchDirection; 2] =
     [StitchDirection::Vertical, StitchDirection::Horizontal];
@@ -630,7 +630,7 @@ pub fn spawn_stitch_session(owner: WindowHandle, rect: PhysicalRect) -> Result<(
     let wait_for_bar = !crate::settings_ui::is_stitch_bar_warm();
     let init_snap = state.bar_snapshot(Some((bar_x, bar_y)));
     let preview_snap = build_preview_snapshot(&mut state);
-    state._frame = HollowFrameWindow::new_synced(rect, ACCENT, wait_for_bar);
+    state._frame = HollowFrameWindow::new_synced(rect, crate::theme::accent(), wait_for_bar);
     crate::settings_ui::show_stitch_preview(preview_snap);
     crate::settings_ui::show_stitch_bar(init_snap);
     ACTIVE_STITCH.with(|slot| *slot.borrow_mut() = Some(state));
@@ -867,10 +867,11 @@ fn build_preview_snapshot(state: &mut StitchSessionState) -> StitchPreviewSnapsh
 
     {
         let mut surface = Surface::new(w as usize, h as usize, slice);
-        surface.fill_rect(0, 0, w, border, ACCENT);
-        surface.fill_rect(0, h - border, w, border, ACCENT);
-        surface.fill_rect(0, 0, border, h, ACCENT);
-        surface.fill_rect(w - border, 0, border, h, ACCENT);
+        let accent = crate::theme::accent();
+        surface.fill_rect(0, 0, w, border, accent);
+        surface.fill_rect(0, h - border, w, border, accent);
+        surface.fill_rect(0, 0, border, h, accent);
+        surface.fill_rect(w - border, 0, border, h, accent);
 
         match state.direction {
             StitchDirection::Vertical => {

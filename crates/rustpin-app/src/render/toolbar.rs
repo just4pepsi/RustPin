@@ -5,46 +5,16 @@
 
 use rustpin_core::{PhysicalRect, Rgba};
 
-use crate::floating_ui::{draw_tooltip_card, measure_tooltip};
 use crate::icons::{
     draw_checkmark_icon, draw_chevron_icon, draw_external_link_icon, draw_toolbar_icon,
 };
 use crate::session::{CaptureSession, ToolbarAction, ToolbarMenu};
 use crate::text::{measure_text_width, TextAlign, TextRun, TextStyle};
-use crate::theme::{ToolbarTheme, ACCENT, ACCENT_SOFT, SUCCESS_GREEN, SUCCESS_SOFT};
+use crate::theme::{ToolbarTheme, SUCCESS_GREEN, SUCCESS_SOFT};
 
 use super::primitives::draw_toolbar_grip;
 use super::surface::Surface;
 use super::{push_clamped, shadow_bounds};
-/// 计算主工具栏悬停提示气泡在显示器局部坐标系中的位置：
-/// 优先置于工具栏上方；若上方空间不足需下翻，则自动避让紧贴下方的二级样式条，防止遮挡重影。
-fn compute_toolbar_tooltip_rect(
-    session: &CaptureSession,
-    layout: &crate::session::ToolbarLayout,
-    bar_local: PhysicalRect,
-    btn_local: PhysicalRect,
-    mb: PhysicalRect,
-    scale: f32,
-    tip_size: (i32, i32),
-) -> PhysicalRect {
-    let (tip_w, tip_h) = tip_size;
-    let theme = ToolbarTheme::for_scale(scale);
-    let tip_x = (btn_local.x + btn_local.width as i32 / 2 - tip_w / 2)
-        .clamp(8, (mb.width as i32 - tip_w - 8).max(8));
-    let tip_gap = theme.tooltip_gap;
-    let tip_y = if bar_local.y - tip_gap - tip_h >= 4 {
-        bar_local.y - tip_gap - tip_h
-    } else {
-        let below_y = match session.style_bar_layout() {
-            Some(sb) if sb.bar_rect.y >= layout.bar_rect.bottom() => {
-                (sb.bar_rect.bottom() - mb.y) + tip_gap
-            }
-            _ => bar_local.bottom() + tip_gap,
-        };
-        below_y.min((mb.height as i32 - tip_h - 4).max(4))
-    };
-    PhysicalRect::new(tip_x, tip_y, tip_w as u32, tip_h as u32)
-}
 
 pub(super) fn collect_toolbar_bounds(
     session: &CaptureSession,
@@ -93,63 +63,6 @@ pub(super) fn collect_toolbar_bounds(
             shadow_bounds(menu_local, (3.5 * scale).round() as i32),
             mon_local,
         );
-        return;
-    }
-
-    if let Some(hovered_action) = session.hovered_action {
-        let anchor_local = if hovered_action == ToolbarAction::ToggleArrowMenu {
-            Some(PhysicalRect::new(
-                layout.arrow_chevron_rect.x - mb.x,
-                layout.arrow_chevron_rect.y - mb.y,
-                layout.arrow_chevron_rect.width,
-                layout.arrow_chevron_rect.height,
-            ))
-        } else if hovered_action == ToolbarAction::ToggleTextMenu {
-            Some(PhysicalRect::new(
-                layout.text_chevron_rect.x - mb.x,
-                layout.text_chevron_rect.y - mb.y,
-                layout.text_chevron_rect.width,
-                layout.text_chevron_rect.height,
-            ))
-        } else if hovered_action == ToolbarAction::QrCode {
-            layout
-                .qr_button
-                .map(|r| PhysicalRect::new(r.x - mb.x, r.y - mb.y, r.width, r.height))
-        } else {
-            layout
-                .buttons
-                .iter()
-                .find(|b| b.action == hovered_action)
-                .map(|btn| {
-                    PhysicalRect::new(
-                        btn.rect.x - mb.x,
-                        btn.rect.y - mb.y,
-                        btn.rect.width,
-                        btn.rect.height,
-                    )
-                })
-        };
-        if let Some(btn_local) = anchor_local {
-            let (label, keys) = hovered_action.dynamic_tooltip_parts();
-            if !label.is_empty() {
-                let key_refs: Vec<&str> = keys.iter().map(String::as_str).collect();
-                let (tip_w, tip_h, _, _) = measure_tooltip(label, &key_refs, scale);
-                let tip_rect = compute_toolbar_tooltip_rect(
-                    session,
-                    layout,
-                    bar_local,
-                    btn_local,
-                    mb,
-                    scale,
-                    (tip_w, tip_h),
-                );
-                push_clamped(
-                    out,
-                    shadow_bounds(tip_rect, (2.5 * scale).round() as i32),
-                    mon_local,
-                );
-            }
-        }
     }
 }
 
@@ -195,7 +108,7 @@ pub(super) fn draw_toolbar(
     // 工具分组竖向分隔线。
     let div_y = bar_local.y + (9.0 * scale).round() as i32;
     let div_h = (bar_local.height as i32 - (18.0 * scale).round() as i32).max(4);
-    for div_gx in layout.dividers {
+    for &div_gx in &layout.dividers {
         surface.fill_rect(
             div_gx - mb.x,
             div_y,
@@ -205,12 +118,7 @@ pub(super) fn draw_toolbar(
         );
     }
 
-    let mut hovered_btn = None;
-    for btn in layout
-        .buttons
-        .into_iter()
-        .filter(|btn| !btn.rect.is_empty())
-    {
+    for &btn in layout.buttons.iter().filter(|btn| !btn.rect.is_empty()) {
         let local = PhysicalRect::new(
             btn.rect.x - mb.x,
             btn.rect.y - mb.y,
@@ -232,12 +140,9 @@ pub(super) fn draw_toolbar(
         } else if hovered && !disabled {
             surface.fill_rounded_rect(local, btn_radius, crate::theme::palette().hover);
         }
-        if hovered {
-            hovered_btn = Some((btn.action, local));
-        }
 
         let icon_color = if active {
-            ACCENT
+            crate::theme::palette().accent_text
         } else if disabled {
             crate::theme::palette().text_disabled
         } else {
@@ -261,29 +166,26 @@ pub(super) fn draw_toolbar(
         let bg = if is_open {
             crate::theme::palette().active
         } else if hovered {
-            ACCENT_SOFT
+            crate::theme::accent_soft()
         } else {
             Rgba {
                 a: 0x1A,
-                ..crate::theme::ACCENT
+                ..crate::theme::accent()
             }
         };
         surface.fill_rounded_rect(local, btn_radius, bg);
-        if hovered {
-            hovered_btn = Some((ToolbarAction::QrCode, local));
-        }
         draw_toolbar_icon(
             surface,
             ToolbarAction::QrCode,
             local.x as f32 + local.width as f32 * 0.5,
             local.y as f32 + local.height as f32 * 0.5,
             theme.icon_scale,
-            ACCENT,
+            crate::theme::palette().accent_text,
         );
     }
 
-    // 箭头/折线 与 文本/水印 组合下拉触发小三角按钮（紧贴槽位右侧）。
-    for (chev_rect, menu_kind, toggle_action) in [
+    // 箭头/折线 与 文本/水印 组合下拉触发小三角按钮（紧贴对应槽位右侧，隐藏时自动跳过）。
+    for (chev_opt, menu_kind, toggle_action) in [
         (
             layout.arrow_chevron_rect,
             ToolbarMenu::ArrowGroup,
@@ -295,6 +197,9 @@ pub(super) fn draw_toolbar(
             ToolbarAction::ToggleTextMenu,
         ),
     ] {
+        let Some(chev_rect) = chev_opt else {
+            continue;
+        };
         let chev_local = PhysicalRect::new(
             chev_rect.x - mb.x,
             chev_rect.y - mb.y,
@@ -307,7 +212,6 @@ pub(super) fn draw_toolbar(
             surface.fill_rounded_rect(chev_local, btn_radius, crate::theme::palette().active);
         } else if chev_hovered {
             surface.fill_rounded_rect(chev_local, btn_radius, crate::theme::palette().hover);
-            hovered_btn = Some((toggle_action, chev_local));
         }
         draw_chevron_icon(
             surface,
@@ -316,7 +220,7 @@ pub(super) fn draw_toolbar(
             scale * 0.92,
             is_open,
             if is_open {
-                ACCENT
+                crate::theme::palette().accent_text
             } else {
                 crate::theme::palette().text_hint
             },
@@ -361,7 +265,7 @@ pub(super) fn draw_toolbar(
             }
 
             let icon_color = if is_active {
-                ACCENT
+                crate::theme::palette().accent_text
             } else {
                 crate::theme::palette().text
             };
@@ -567,7 +471,7 @@ pub(super) fn draw_toolbar(
                     open_l.x as f32 + icon_off_x,
                     open_l.y as f32 + open_l.height as f32 * 0.5,
                     16.0 * scale,
-                    ACCENT,
+                    crate::theme::palette().accent_text,
                 );
                 texts.push(TextRun {
                     x: open_l.x + label_off_x,
@@ -578,28 +482,9 @@ pub(super) fn draw_toolbar(
                     text: "打开链接".into(),
                     style: TextStyle::UiRegular,
                     align: TextAlign::Left,
-                    color: ACCENT,
+                    color: crate::theme::palette().accent_text,
                 });
             }
-        }
-        return;
-    }
-
-    if let Some((action, btn_local)) = hovered_btn {
-        let (label, keys) = action.dynamic_tooltip_parts();
-        if !label.is_empty() {
-            let key_refs: Vec<&str> = keys.iter().map(String::as_str).collect();
-            let (tip_w, tip_h, _, _) = measure_tooltip(label, &key_refs, scale);
-            let tip_rect = compute_toolbar_tooltip_rect(
-                session,
-                &layout,
-                bar_local,
-                btn_local,
-                mb,
-                scale,
-                (tip_w, tip_h),
-            );
-            draw_tooltip_card(surface, tip_rect, label, &key_refs, scale, true, texts);
         }
     }
 }

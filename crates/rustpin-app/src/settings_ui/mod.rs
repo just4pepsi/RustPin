@@ -9,6 +9,20 @@ use rustpin_platform::PlatformError;
 
 use crate::config::AppConfig;
 
+/// 设置中心侧边栏分页索引常量（与 `ui/settings.slint` 保持一致）。
+pub(super) const TAB_SYSTEM: i32 = 0;
+#[allow(dead_code)]
+pub(super) const TAB_APPEARANCE: i32 = 1;
+#[allow(dead_code)]
+pub(super) const TAB_SAVE: i32 = 2;
+#[allow(dead_code)]
+pub(super) const TAB_OCR: i32 = 3;
+pub(super) const TAB_TRANSLATE: i32 = 4;
+#[allow(dead_code)]
+pub(super) const TAB_SHORTCUTS: i32 = 5;
+pub(super) const TAB_HISTORY: i32 = 6;
+pub(super) const TAB_ABOUT: i32 = 7;
+
 /// 当前实际成功注册的全局热键标签快照。
 #[allow(dead_code)]
 #[derive(Debug, Clone, Default)]
@@ -215,8 +229,8 @@ pub(crate) fn replace_pin_frame(id: u64, frame: rustpin_core::CapturedFrame) {
     slint_bridge::replace_pin_frame(id, frame);
 }
 
-pub(crate) fn refresh_pin_styles(elevated_card: bool) {
-    slint_bridge::refresh_pin_styles(elevated_card);
+pub(crate) fn refresh_pin_styles(prefs: crate::pin::PinPrefs) {
+    slint_bridge::refresh_pin_styles(prefs);
 }
 
 pub(crate) fn set_all_pins_hidden(hidden: bool) {
@@ -225,6 +239,10 @@ pub(crate) fn set_all_pins_hidden(hidden: bool) {
 
 pub(crate) fn show_record_bar(snap: crate::record_ui::RecordBarSnapshot) {
     slint_bridge::show_record_bar(snap);
+}
+
+pub(crate) fn raise_record_bar_topmost() {
+    slint_bridge::raise_record_bar_topmost();
 }
 
 pub(crate) fn hide_record_bar() {
@@ -313,7 +331,7 @@ pub fn open_settings_window(
     active_hotkeys: ActiveHotkeys,
     on_saved: impl Fn(AppConfig) -> (ActiveHotkeys, Option<String>) + 'static,
 ) -> Result<(), PlatformError> {
-    slint_bridge::open_window(current, active_hotkeys, 0, on_saved)
+    slint_bridge::open_window(current, active_hotkeys, TAB_SYSTEM, on_saved)
 }
 
 /// 打开 Slint 设置中心并直接定位至“翻译”页。
@@ -322,7 +340,7 @@ pub fn open_settings_translate(
     active_hotkeys: ActiveHotkeys,
     on_saved: impl Fn(AppConfig) -> (ActiveHotkeys, Option<String>) + 'static,
 ) -> Result<(), PlatformError> {
-    slint_bridge::open_window(current, active_hotkeys, 3, on_saved)
+    slint_bridge::open_window(current, active_hotkeys, TAB_TRANSLATE, on_saved)
 }
 
 /// 打开 Slint 设置中心并直接定位至“历史记录”页。
@@ -331,7 +349,7 @@ pub fn open_settings_history(
     active_hotkeys: ActiveHotkeys,
     on_saved: impl Fn(AppConfig) -> (ActiveHotkeys, Option<String>) + 'static,
 ) -> Result<(), PlatformError> {
-    slint_bridge::open_window(current, active_hotkeys, 5, on_saved)
+    slint_bridge::open_window(current, active_hotkeys, TAB_HISTORY, on_saved)
 }
 
 /// 打开 Slint 设置中心并直接定位至“历史记录 → 剪切板”页。
@@ -343,7 +361,7 @@ pub fn open_settings_clipboard_history(
     slint_bridge::open_window_with_history_category(
         current,
         active_hotkeys,
-        5,
+        TAB_HISTORY,
         Some(crate::history::HistoryCategory::Clipboard),
         on_saved,
     )
@@ -356,5 +374,5 @@ pub fn open_settings_about(
     _auto_start_update: bool,
     on_saved: impl Fn(AppConfig) -> (ActiveHotkeys, Option<String>) + 'static,
 ) -> Result<(), PlatformError> {
-    slint_bridge::open_window(current, active_hotkeys, 6, on_saved)
+    slint_bridge::open_window(current, active_hotkeys, TAB_ABOUT, on_saved)
 }
