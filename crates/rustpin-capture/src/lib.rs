@@ -15,6 +15,7 @@ mod gdi_region;
 
 use rustpin_core::{virtual_bounds, CapturedFrame, MonitorInfo, PhysicalRect};
 use tracing::{debug, warn};
+#[cfg(not(target_os = "windows"))]
 use xcap::Monitor;
 
 pub use error::CaptureError;
@@ -25,6 +26,7 @@ enum WinRecorderBackend {
     Gdi(gdi_region::GdiRegionCapturer),
 }
 
+#[cfg(not(target_os = "windows"))]
 struct CachedMonitor {
     monitor: Monitor,
     bounds: PhysicalRect,
@@ -174,36 +176,50 @@ impl RecordingCapturer {
     }
 }
 
-/// 抓取覆盖所有显示器的完整虚拟桌面画面（RGBA 自动转为项目统一的 BGRA 格式）。
+/// 抓取覆盖所有显示器的完整虚拟桌面画面（Windows 走原生 GDI，非 Windows 经 `xcap` 转为 BGRA）。
 pub fn capture_desktop(monitors: &[MonitorInfo]) -> Result<CapturedFrame, CaptureError> {
     let bounds = virtual_bounds(monitors).ok_or(CaptureError::NoMonitors)?;
     let frame = capture_region(bounds)?;
     debug!(
         width = frame.width(),
         height = frame.height(),
-        "captured desktop via xcap"
+        "captured desktop"
     );
     Ok(frame)
 }
 
-/// 按物理像素矩形抓取屏幕区域（单屏直采，跨屏自动裁剪拼接）。
+/// 按物理像素矩形抓取屏幕区域（Windows 直接复刻虚拟桌面 DIB，非 Windows 按显示器裁剪拼接）。
 pub fn capture_region(bounds: PhysicalRect) -> Result<CapturedFrame, CaptureError> {
     if bounds.width == 0 || bounds.height == 0 {
         return Err(CaptureError::InvalidRegion);
     }
-    let monitors = collect_intersecting_monitors(bounds)?;
-    if monitors.is_empty() {
-        return Err(CaptureError::NoMonitors);
+    #[cfg(target_os = "windows")]
+    {
+        let mut capturer = gdi_region::GdiRegionCapturer::new(bounds)?;
+        let mut frame = CapturedFrame {
+            bounds,
+            bgra: Vec::new(),
+        };
+        capturer.capture_into(&mut frame, false)?;
+        Ok(frame)
     }
-    let needed = (bounds.width as usize)
-        .checked_mul(bounds.height as usize)
-        .and_then(|n| n.checked_mul(4))
-        .ok_or(CaptureError::InvalidRegion)?;
-    let mut bgra = vec![0u8; needed];
-    capture_monitors_into(&monitors, bounds, &mut bgra)?;
-    Ok(CapturedFrame { bounds, bgra })
+    #[cfg(not(target_os = "windows"))]
+    {
+        let monitors = collect_intersecting_monitors(bounds)?;
+        if monitors.is_empty() {
+            return Err(CaptureError::NoMonitors);
+        }
+        let needed = (bounds.width as usize)
+            .checked_mul(bounds.height as usize)
+            .and_then(|n| n.checked_mul(4))
+            .ok_or(CaptureError::InvalidRegion)?;
+        let mut bgra = vec![0u8; needed];
+        capture_monitors_into(&monitors, bounds, &mut bgra)?;
+        Ok(CapturedFrame { bounds, bgra })
+    }
 }
 
+#[cfg(not(target_os = "windows"))]
 fn collect_intersecting_monitors(target: PhysicalRect) -> Result<Vec<CachedMonitor>, CaptureError> {
     let all = Monitor::all()?;
     let mut out = Vec::new();
@@ -223,6 +239,7 @@ fn collect_intersecting_monitors(target: PhysicalRect) -> Result<Vec<CachedMonit
     Ok(out)
 }
 
+#[cfg(not(target_os = "windows"))]
 fn capture_monitors_into(
     monitors: &[CachedMonitor],
     target: PhysicalRect,
@@ -288,6 +305,7 @@ fn capture_monitors_into(
 }
 
 /// 计算两个物理矩形的交集；无交集返回 `None`。
+#[cfg(not(target_os = "windows"))]
 fn intersect_rect(a: PhysicalRect, b: PhysicalRect) -> Option<PhysicalRect> {
     let x0 = a.x.max(b.x);
     let y0 = a.y.max(b.y);
@@ -305,6 +323,7 @@ fn intersect_rect(a: PhysicalRect, b: PhysicalRect) -> Option<PhysicalRect> {
 }
 
 /// 批量将 RGBA 字节流转换为 BGRA 并写入目标缓冲区（要求等长）。
+#[cfg(not(target_os = "windows"))]
 fn copy_rgba_to_bgra(src: &[u8], dst: &mut [u8]) {
     for (s, d) in src
         .as_chunks::<4>()
@@ -320,6 +339,7 @@ fn copy_rgba_to_bgra(src: &[u8], dst: &mut [u8]) {
 }
 
 /// 将源 RGBA 子图按 `(dst_x, dst_y)` 偏移裁剪并转换为 BGRA 写入目标帧。
+#[cfg(not(target_os = "windows"))]
 #[allow(clippy::too_many_arguments)]
 fn blit_rgba_to_bgra(
     src: &[u8],

@@ -8,6 +8,8 @@ license.workspace = true
 rustpin-core.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
+
+[target.'cfg(not(windows))'.dependencies]
 xcap = "0.9"
 
 [target.'cfg(windows)'.dependencies]
