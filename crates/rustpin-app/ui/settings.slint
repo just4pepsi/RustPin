@@ -1,38 +1,70 @@
-import { Palette, TooltipHost } from "theme.slint";
+import { Palette, ToolbarSpec, TooltipHost } from "theme.slint";
 import { ActionButton, NavItem, Tag } from "components/common.slint";
+import { SelectOption } from "components/inputs.slint";
 import { SystemPage } from "pages/system_page.slint";
+import { AppearancePage, ToolbarSlotItem } from "pages/appearance/appearance_page.slint";
 import { SavePage } from "pages/save_page.slint";
 import { OcrPage } from "pages/ocr_page.slint";
 import { TranslatePage } from "pages/translate_page.slint";
-import { ShortcutsPage } from "pages/shortcuts_page.slint";
+import { ShortcutsPage, ShortcutRowData } from "pages/shortcuts_page.slint";
+import { HistoryPage, HistoryItem } from "pages/history/history_page.slint";
 import { AboutPage } from "pages/about_page.slint";
-import { TopBanner } from "components/top_banner.slint";
-import { CountdownOverlay } from "components/countdown.slint";
-import { ToastCard } from "components/toast_card.slint";
-import { HistoryWindow, HistoryItem } from "history_window.slint";
-import { TranslateWindow, TranslateWordBox, TranslateOverlayBox } from "translate_window.slint";
-import { RecordResultWindow } from "record_result_window.slint";
-import { PinWindow } from "pin_window.slint";
-import { PinMenuWindow } from "pin_menu.slint";
-import { RecordBarWindow, RecordPopupWindow } from "components/record_bar.slint";
-import { StitchBarWindow, StitchPreviewWindow } from "components/stitch_bar.slint";
-import { ImageEditorWindow } from "image_editor_window.slint";
-import { OverlayWindow } from "overlay_window.slint";
-import { HollowEdgeWindow } from "components/hollow_edge.slint";
-import { HudOverlayWindow } from "components/hud_overlay.slint";
-
-export {
-    TopBanner,
-    CountdownOverlay,
-    ToastCard,
-    HistoryWindow,
-    HistoryItem,
+import { TopBanner } from "floating/top_banner.slint";
+import { CountdownOverlay } from "floating/countdown.slint";
+import { ToastCard } from "floating/toast_card.slint";
+import {
     TranslateWindow,
     TranslateWordBox,
     TranslateOverlayBox,
+} from "windows/translate_window.slint";
+import {
+    ClipboardPopupWindow,
+    ClipboardPopupItem,
+} from "windows/clipboard_popup_window.slint";
+import { QuickTranslateWindow } from "windows/quick_translate_window.slint";
+import {
+    TranslateChatItem,
+    TranslateSessionItem,
+} from "components/quick_translate/quick_translate_chat.slint";
+import { RecordResultWindow } from "windows/record_result_window.slint";
+import { PinWindow } from "windows/pin_window.slint";
+import { PinMenuWindow } from "floating/pin_menu.slint";
+import {
+    RecordBarSlot,
+    RecordBarWindow,
+    RecordPopupWindow,
+} from "floating/record_bar.slint";
+import {
+    StitchBarWindow,
+    StitchPreviewWindow,
+} from "floating/stitch_bar.slint";
+import { ImageEditorWindow } from "windows/image_editor_window.slint";
+import { OverlayWindow } from "windows/overlay_window.slint";
+import { HollowEdgeWindow } from "floating/hollow_edge.slint";
+import { HudOverlayWindow } from "floating/hud_overlay.slint";
+
+export {
+    Palette,
+    ToolbarSpec,
+    ToolbarSlotItem,
+    TopBanner,
+    CountdownOverlay,
+    ToastCard,
+    SelectOption,
+    HistoryItem,
+    ShortcutRowData,
+    TranslateWindow,
+    TranslateWordBox,
+    TranslateOverlayBox,
+    ClipboardPopupWindow,
+    ClipboardPopupItem,
+    QuickTranslateWindow,
+    TranslateChatItem,
+    TranslateSessionItem,
     RecordResultWindow,
     PinWindow,
     PinMenuWindow,
+    RecordBarSlot,
     RecordBarWindow,
     RecordPopupWindow,
     StitchBarWindow,
@@ -48,11 +80,11 @@ export {
 // ---------------------------------------------------------------------------
 export component SettingsWindow inherits Window {
     title: "RustPin 配置";
-    icon: @image-url("../../../assets/icon.png");
+    icon: @image-url("@/assets/icon.png");
     default-font-family: "Microsoft YaHei UI";
     default-font-size: 13px;
-    preferred-width: 880px;
-    preferred-height: 600px;
+    preferred-width: 940px;
+    preferred-height: 620px;
     min-width: 760px;
     min-height: 520px;
     background: Palette.bg-window;
@@ -61,18 +93,60 @@ export component SettingsWindow inherits Window {
     in-out property <bool> dark-mode: false;
     changed dark-mode => { Palette.dark = self.dark-mode; }
 
-    in-out property <int> active-tab: 0; // 0系统 1保存 2OCR 3翻译 4快捷键 5关于
-    changed active-tab => { TooltipHost.visible = false; }
-    in-out property <string> app-version: "v0.4.1";
+    in-out property <int> active-tab: 0; // 0系统 1外观 2保存 3OCR 4翻译 5快捷键 6历史记录 7关于
+    changed active-tab => {
+        TooltipHost.visible = false;
+        if self.active-tab != 5 && self.recording-target != "" {
+            self.cancel-hotkey-record();
+        }
+    }
+    in-out property <string> app-version: "v1.0.0";
     in-out property <string> env-badge-text: "";
     in-out property <bool> has-update-badge: false;
     in-out property <string> notice-text: "";
     in-out property <bool> notice-is-error: false;
     in-out property <bool> reset-confirming: false;
 
-    // 系统
+    // 系统与外观
     in-out property <int> theme-mode-index: 0;
+    in-out property <string> theme-accent: "#2589FF";
+    in-out property <string> theme-accent-input: "#2589FF";
+    in-out property <float> accent-hue: 212.0;
+    in-out property <float> accent-sat: 0.85;
+    in-out property <float> accent-val: 1.0;
+    in-out property <color> accent-hue-color: #0077ff;
+    in-out property <string> app-icon-key: "default";
+    in property <image> icon-custom-preview;
+    in property <bool> has-custom-icon: false;
+    property <image> current-app-icon: root.app-icon-key == "custom" && root.has-custom-icon
+        ? root.icon-custom-preview
+        : (root.app-icon-key == "stack"
+            ? @image-url("@/assets/app_icons/stack.svg")
+            : (root.app-icon-key == "r_blue"
+                ? @image-url("@/assets/app_icons/r_rustpin.svg")
+                : (Palette.dark
+                    ? @image-url("@/assets/app_icons/default_dark.svg")
+                    : @image-url("@/assets/icon.svg"))));
+    in-out property <string> pin-border-color: "";
+    in-out property <string> pin-border-color-input: "#2589FF";
+    in-out property <float> pin-border-hue: 212.0;
+    in-out property <float> pin-border-sat: 0.85;
+    in-out property <float> pin-border-val: 1.0;
+    in-out property <color> pin-border-hue-color: #0077ff;
+    in-out property <color> pin-border-preview-color: #2589ff;
+    in-out property <int> pin-border-width-index: 1;
+    in-out property <int> pin-corner-radius-index: 0;
+    in-out property <int> toolbar-kind-index: 0;
+    in-out property <int> toolbar-scale: 100;
+    in-out property <int> toolbar-radius-index: 1;
+    in property <[ToolbarSlotItem]> visible-toolbar-items: [];
+    in property <[ToolbarSlotItem]> hidden-toolbar-items: [];
     in-out property <bool> auto-start: false;
+    in-out property <string> auto-start-desc: "";
+    in-out property <bool> run-as-admin: false;
+    in-out property <bool> run-as-admin-locked: false;
+    in-out property <bool> run-as-admin-elevated: false;
+    in-out property <string> run-as-admin-desc: "";
     in-out property <bool> notify-on-startup: true;
     in-out property <bool> show-shortcut-guide: true;
     in-out property <string> data-dir-display: "";
@@ -80,8 +154,7 @@ export component SettingsWindow inherits Window {
     // 保存
     in-out property <bool> auto-save: false;
     in-out property <string> save-dir: "";
-    in-out property <string> file-prefix: "RustPin";
-    in-out property <int> save-name-format-index: 0;
+    in-out property <string> save-name-template: "RustPin_{{YYYY-MM-DD_HH-mm-ss}}";
 
     // OCR
     in-out property <bool> is-windows: true;
@@ -104,8 +177,12 @@ export component SettingsWindow inherits Window {
     in-out property <bool> ai-test-busy: false;
 
     // 翻译
+    in-out property <int> trans-sub-tab-index: 0;
     in-out property <int> trans-provider-index: 0;
-    in-out property <int> trans-target-lang-index: 0;
+    in-out property <string> trans-provider-label: "AI 翻译";
+    in-out property <string> trans-target-lang-code: "auto";
+    in-out property <string> trans-target-lang-label: "自动（中英互译）";
+    in-out property <[SelectOption]> trans-target-lang-options: [];
     in-out property <string> trans-endpoint: "";
     in-out property <string> trans-model: "";
     in-out property <string> trans-api-key: "";
@@ -116,14 +193,45 @@ export component SettingsWindow inherits Window {
     in-out property <bool> trans-test-ok: false;
     in-out property <bool> trans-test-busy: false;
 
+    // 设置内快捷翻译工作台
+    in-out property <string> qt-source-lang-code: "auto";
+    in-out property <string> qt-source-lang-label: "自动检测";
+    in-out property <[SelectOption]> qt-source-lang-options: [];
+    in-out property <string> qt-target-lang-code: "auto";
+    in-out property <string> qt-target-lang-label: "自动（中英互译）";
+    in-out property <[SelectOption]> qt-target-lang-options: [];
+    in-out property <[TranslateSessionItem]> qt-sessions: [];
+    in-out property <[TranslateChatItem]> qt-messages: [];
+    in-out property <int> qt-total-session-count: 0;
+    in-out property <bool> qt-history-panel-open: false;
+    in-out property <string> qt-history-search-text: "";
+    in-out property <bool> qt-clear-confirming: false;
+    in-out property <string> qt-draft-text: "";
+    in-out property <bool> qt-busy: false;
+    in-out property <bool> qt-is-error: false;
+    in-out property <string> qt-status: "";
+    in-out property <int> qt-scroll-trigger: 0;
+
     // 快捷键
-    in-out property <string> hotkey-capture: "F1";
-    in-out property <string> hotkey-quick-copy: "";
-    in-out property <string> hotkey-delayed: "";
-    in-out property <string> hotkey-pin: "F3";
-    in-out property <string> hotkey-toggle-pins: "";
+    in-out property <int> shortcuts-tab-index: 0;
     in-out property <string> recording-target: "";
-    in-out property <string> hotkey-status-hint: "点击「录制」后直接按下组合键（Esc 取消），修改后即时生效。";
+    in-out property <int> delayed-capture-secs-index: 2;
+    in-out property <[ShortcutRowData]> global-shortcuts: [];
+    in-out property <[ShortcutRowData]> sys-common-shortcuts: [];
+    in-out property <[ShortcutRowData]> sys-capture-shortcuts: [];
+    in-out property <[ShortcutRowData]> sys-record-shortcuts: [];
+
+    // 历史记录
+    in-out property <[HistoryItem]> history-items: [];
+    in-out property <int> history-category-index: 0;
+    in-out property <int> history-time-range-index: 0;
+    in-out property <string> history-search-text: "";
+    in-out property <int> history-selected-index: -1;
+    in-out property <int> history-total-count: 0;
+    in-out property <int> history-clear-count: 0;
+    in-out property <string> history-count-text: "共 0 条";
+    in-out property <bool> history-filter-popover-open: false;
+    in-out property <bool> history-clear-confirm-open: false;
 
     // 关于 / 更新
     in-out property <string> update-status-text: "尚未检查更新";
@@ -142,6 +250,19 @@ export component SettingsWindow inherits Window {
     callback config-bool-changed(string, bool);
     callback config-index-changed(string, int);
     callback config-string-changed(string, string);
+    callback accent-selected(string);
+    callback accent-hsv-changed(float, float, float);
+    callback app-icon-selected(string);
+    callback browse-custom-icon();
+    callback pin-border-color-selected(string);
+    callback pin-border-hsv-changed(float, float, float);
+    callback toolbar-kind-changed(int);
+    callback toolbar-scale-changed(int);
+    callback toolbar-item-moved(int, int);
+    callback toolbar-item-hide(string);
+    callback toolbar-item-show(string);
+    callback reset-system-appearance();
+    callback reset-toolbar-appearance();
     callback browse-data-dir();
     callback export-config();
     callback import-config();
@@ -156,6 +277,27 @@ export component SettingsWindow inherits Window {
     callback open-pp-ocr-models-dir();
     callback test-ai-ocr();
     callback test-translation();
+    callback trans-target-lang-search-changed(string);
+    callback trans-target-lang-selected(string);
+    callback open-quick-translate-popup();
+    callback qt-source-lang-search-changed(string);
+    callback qt-source-lang-selected(string);
+    callback qt-target-lang-search-changed(string);
+    callback qt-target-lang-selected(string);
+    callback qt-swap-langs();
+    callback qt-history-search-changed(string);
+    callback qt-new-session();
+    callback qt-select-session(string);
+    callback qt-delete-session(string);
+    callback qt-clear-history-confirmed();
+    callback qt-send-message();
+    callback qt-paste-into-draft();
+    callback qt-copy-message-source(string);
+    callback qt-copy-message-result(string);
+    callback qt-reuse-message-source(string);
+    callback qt-retry-message(string);
+    callback qt-delete-message(string);
+    callback qt-sub-tab-changed(int);
     callback reset-defaults-clicked();
     callback check-update-clicked();
     callback open-external-link(string);
@@ -163,7 +305,19 @@ export component SettingsWindow inherits Window {
     callback cancel-hotkey-record();
     callback clear-hotkey(string);
     callback hotkey-key-captured(string, bool, bool, bool);
-    callback hotkey-preset-clicked(string);
+    callback reset-shortcuts-tab(int);
+    callback history-category-changed(int);
+    callback history-time-range-changed(int);
+    callback history-search-changed(string);
+    callback history-activate-item(int);
+    callback history-pin-item(int);
+    callback history-copy-item(int);
+    callback history-save-item(int);
+    callback history-play-item(int);
+    callback history-reveal-item(int);
+    callback history-delete-item(int);
+    callback history-refresh-clicked();
+    callback history-confirm-clear-all();
 
     // ===================================================================
     // 左侧边栏（固定 196px，扁平无突出 Logo + 居中菜单 Tag + 底部居中版本 Tag）
@@ -194,7 +348,7 @@ export component SettingsWindow inherits Window {
                 Image {
                     width: 30px;
                     height: 30px;
-                    source: @image-url("../../../assets/icon.png");
+                    source: root.current-app-icon;
                     image-fit: contain;
                 }
 
@@ -220,45 +374,59 @@ export component SettingsWindow inherits Window {
             // 导航菜单 Tag（居中显示，统一使用 assets/icons/ 下 Lucide 官方 SVG 图标）
             NavItem {
                 label: "系统";
-                icon-src: @image-url("../../../assets/icons/sliders-horizontal.svg");
+                icon-src: @image-url("@/assets/icons/sliders-horizontal.svg");
                 active: active-tab == 0;
                 clicked => { active-tab = 0; tab-changed(0); }
             }
 
             NavItem {
-                label: "保存";
-                icon-src: @image-url("../../../assets/icons/download.svg");
+                label: "外观";
+                icon-src: @image-url("@/assets/icons/contrast.svg");
                 active: active-tab == 1;
                 clicked => { active-tab = 1; tab-changed(1); }
             }
 
             NavItem {
-                label: "文字识别";
-                icon-src: @image-url("../../../assets/icons/scan-text.svg");
+                label: "保存";
+                icon-src: @image-url("@/assets/icons/download.svg");
                 active: active-tab == 2;
                 clicked => { active-tab = 2; tab-changed(2); }
             }
 
             NavItem {
-                label: "翻译";
-                icon-src: @image-url("../../../assets/icons/languages.svg");
+                label: "文字识别";
+                icon-src: @image-url("@/assets/icons/scan-text.svg");
                 active: active-tab == 3;
                 clicked => { active-tab = 3; tab-changed(3); }
             }
 
             NavItem {
-                label: "快捷键";
-                icon-src: @image-url("../../../assets/icons/keyboard.svg");
+                label: "翻译";
+                icon-src: @image-url("@/assets/icons/languages.svg");
                 active: active-tab == 4;
                 clicked => { active-tab = 4; tab-changed(4); }
             }
 
             NavItem {
-                label: "关于";
-                icon-src: @image-url("../../../assets/icons/info.svg");
+                label: "快捷键";
+                icon-src: @image-url("@/assets/icons/keyboard.svg");
                 active: active-tab == 5;
-                show-badge: has-update-badge;
                 clicked => { active-tab = 5; tab-changed(5); }
+            }
+
+            NavItem {
+                label: "历史记录";
+                icon-src: @image-url("@/assets/icons/history.svg");
+                active: active-tab == 6;
+                clicked => { active-tab = 6; tab-changed(6); }
+            }
+
+            NavItem {
+                label: "关于";
+                icon-src: @image-url("@/assets/icons/info.svg");
+                active: active-tab == 7;
+                show-badge: has-update-badge;
+                clicked => { active-tab = 7; tab-changed(7); }
             }
 
             Rectangle {
@@ -269,7 +437,7 @@ export component SettingsWindow inherits Window {
             ActionButton {
                 text: reset-confirming ? "再次点击确认重置" : "恢复所有默认设置";
                 has-icon: !reset-confirming;
-                icon-src: @image-url("../../../assets/icons/rotate-ccw.svg");
+                icon-src: @image-url("@/assets/icons/rotate-ccw.svg");
                 danger: reset-confirming;
                 min-w: 168px;
                 btn-h: 32px;
@@ -319,16 +487,16 @@ export component SettingsWindow inherits Window {
 
         // 关于页右上角装饰底纹：无圆角 clip、无 cache-rendering-hint、无渐变遮罩，
         // 四边羽化已预烘焙至图片中，确保 femtovg 仅绘制单个纹理矩形（缩放零离屏 FBO 开销）。
-        if active-tab == 5 && !Palette.dark: Image {
+        if active-tab == 7 && !Palette.dark: Image {
             x: parent.width - self.width - 10px;
             y: 10px;
             width: 320px;
             height: 262px;
-            source: @image-url("../../../assets/about-hero-bg.jpg");
+            source: @image-url("@/assets/about-hero-bg.jpg");
             image-fit: fill;
         }
         // 深色模式使用无裁剪轻量半透明光晕（避免亮色 JPG 底框与离屏 FBO）
-        if active-tab == 5 && Palette.dark: Rectangle {
+        if active-tab == 7 && Palette.dark: Rectangle {
             x: parent.width - 220px;
             y: 18px;
             width: 190px;
@@ -337,7 +505,7 @@ export component SettingsWindow inherits Window {
             background: Palette.accent.with-alpha(0.08);
         }
 
-        // 顶部页面标题 + 蓝色短指示条
+        // 顶部页面标题 + 强调色短指示条
         Rectangle {
             x: 24px;
             y: 20px;
@@ -348,10 +516,12 @@ export component SettingsWindow inherits Window {
                 x: 0px;
                 y: 0px;
                 text: active-tab == 0 ? "系统"
-                    : active-tab == 1 ? "保存"
-                    : active-tab == 2 ? "文字识别"
-                    : active-tab == 3 ? "翻译"
-                    : active-tab == 4 ? "快捷键"
+                    : active-tab == 1 ? "外观"
+                    : active-tab == 2 ? "保存"
+                    : active-tab == 3 ? "文字识别"
+                    : active-tab == 4 ? "翻译"
+                    : active-tab == 5 ? "快捷键"
+                    : active-tab == 6 ? "历史记录"
                     : "关于";
                 font-size: 20px;
                 font-weight: 700;
@@ -387,29 +557,74 @@ export component SettingsWindow inherits Window {
             if active-tab == 0: SystemPage {
                 width: parent.width;
                 height: parent.height;
-                theme-mode-index <=> root.theme-mode-index;
+                is-windows: root.is-windows;
                 auto-start <=> root.auto-start;
+                auto-start-desc <=> root.auto-start-desc;
+                run-as-admin <=> root.run-as-admin;
+                run-as-admin-locked <=> root.run-as-admin-locked;
+                run-as-admin-elevated <=> root.run-as-admin-elevated;
+                run-as-admin-desc <=> root.run-as-admin-desc;
                 notify-on-startup <=> root.notify-on-startup;
                 show-shortcut-guide <=> root.show-shortcut-guide;
                 config-bool-changed(k, v) => { root.config-bool-changed(k, v); }
-                config-index-changed(k, idx) => { root.config-index-changed(k, idx); }
             }
 
-            if active-tab == 1: SavePage {
+            if active-tab == 1: AppearancePage {
+                width: parent.width;
+                height: parent.height;
+                theme-mode-index <=> root.theme-mode-index;
+                theme-accent <=> root.theme-accent;
+                theme-accent-input <=> root.theme-accent-input;
+                accent-hue <=> root.accent-hue;
+                accent-sat <=> root.accent-sat;
+                accent-val <=> root.accent-val;
+                accent-hue-color <=> root.accent-hue-color;
+                app-icon-key <=> root.app-icon-key;
+                icon-custom-preview: root.icon-custom-preview;
+                has-custom-icon: root.has-custom-icon;
+                pin-border-color <=> root.pin-border-color;
+                pin-border-color-input <=> root.pin-border-color-input;
+                pin-border-hue <=> root.pin-border-hue;
+                pin-border-sat <=> root.pin-border-sat;
+                pin-border-val <=> root.pin-border-val;
+                pin-border-hue-color <=> root.pin-border-hue-color;
+                pin-border-preview-color <=> root.pin-border-preview-color;
+                pin-border-width-index <=> root.pin-border-width-index;
+                pin-corner-radius-index <=> root.pin-corner-radius-index;
+                toolbar-kind-index <=> root.toolbar-kind-index;
+                toolbar-scale <=> root.toolbar-scale;
+                toolbar-radius-index <=> root.toolbar-radius-index;
+                visible-toolbar-items: root.visible-toolbar-items;
+                hidden-toolbar-items: root.hidden-toolbar-items;
+                config-index-changed(k, idx) => { root.config-index-changed(k, idx); }
+                accent-selected(hex) => { root.accent-selected(hex); }
+                accent-hsv-changed(h, s, v) => { root.accent-hsv-changed(h, s, v); }
+                app-icon-selected(k) => { root.app-icon-selected(k); }
+                browse-custom-icon => { root.browse-custom-icon(); }
+                pin-border-color-selected(hex) => { root.pin-border-color-selected(hex); }
+                pin-border-hsv-changed(h, s, v) => { root.pin-border-hsv-changed(h, s, v); }
+                toolbar-kind-changed(idx) => { root.toolbar-kind-changed(idx); }
+                toolbar-scale-changed(v) => { root.toolbar-scale-changed(v); }
+                toolbar-item-moved(from, to) => { root.toolbar-item-moved(from, to); }
+                toolbar-item-hide(k) => { root.toolbar-item-hide(k); }
+                toolbar-item-show(k) => { root.toolbar-item-show(k); }
+                reset-system-appearance => { root.reset-system-appearance(); }
+                reset-toolbar-appearance => { root.reset-toolbar-appearance(); }
+            }
+
+            if active-tab == 2: SavePage {
                 width: parent.width;
                 height: parent.height;
                 auto-save <=> root.auto-save;
                 save-dir <=> root.save-dir;
-                file-prefix <=> root.file-prefix;
-                save-name-format-index <=> root.save-name-format-index;
+                save-name-template <=> root.save-name-template;
                 config-bool-changed(k, v) => { root.config-bool-changed(k, v); }
-                config-index-changed(k, idx) => { root.config-index-changed(k, idx); }
                 config-string-changed(k, s) => { root.config-string-changed(k, s); }
                 browse-save-dir => { root.browse-save-dir(); }
                 open-save-dir => { root.open-save-dir(); }
             }
 
-            if active-tab == 2: OcrPage {
+            if active-tab == 3: OcrPage {
                 width: parent.width;
                 height: parent.height;
                 is-windows: root.is-windows;
@@ -441,11 +656,15 @@ export component SettingsWindow inherits Window {
                 test-ai-ocr => { root.test-ai-ocr(); }
             }
 
-            if active-tab == 3: TranslatePage {
+            if active-tab == 4: TranslatePage {
                 width: parent.width;
                 height: parent.height;
+                sub-tab-index <=> root.trans-sub-tab-index;
                 trans-provider-index <=> root.trans-provider-index;
-                trans-target-lang-index <=> root.trans-target-lang-index;
+                trans-provider-label: root.trans-provider-label;
+                trans-target-lang-code: root.trans-target-lang-code;
+                trans-target-lang-label: root.trans-target-lang-label;
+                trans-target-lang-options: root.trans-target-lang-options;
                 trans-endpoint <=> root.trans-endpoint;
                 trans-model <=> root.trans-model;
                 trans-api-key <=> root.trans-api-key;
@@ -455,31 +674,98 @@ export component SettingsWindow inherits Window {
                 trans-test-status <=> root.trans-test-status;
                 trans-test-ok <=> root.trans-test-ok;
                 trans-test-busy <=> root.trans-test-busy;
+                qt-source-lang-code <=> root.qt-source-lang-code;
+                qt-source-lang-label <=> root.qt-source-lang-label;
+                qt-source-lang-options <=> root.qt-source-lang-options;
+                qt-target-lang-code <=> root.qt-target-lang-code;
+                qt-target-lang-label <=> root.qt-target-lang-label;
+                qt-target-lang-options <=> root.qt-target-lang-options;
+                qt-sessions <=> root.qt-sessions;
+                qt-messages <=> root.qt-messages;
+                qt-total-session-count <=> root.qt-total-session-count;
+                qt-history-panel-open <=> root.qt-history-panel-open;
+                qt-history-search-text <=> root.qt-history-search-text;
+                qt-clear-confirming <=> root.qt-clear-confirming;
+                qt-draft-text <=> root.qt-draft-text;
+                qt-busy <=> root.qt-busy;
+                qt-is-error <=> root.qt-is-error;
+                qt-status <=> root.qt-status;
+                qt-scroll-trigger <=> root.qt-scroll-trigger;
                 config-index-changed(k, idx) => { root.config-index-changed(k, idx); }
                 config-string-changed(k, s) => { root.config-string-changed(k, s); }
+                target-lang-search-changed(q) => { root.trans-target-lang-search-changed(q); }
+                target-lang-selected(code) => { root.trans-target-lang-selected(code); }
                 test-translation => { root.test-translation(); }
+                open-quick-translate-popup => { root.open-quick-translate-popup(); }
+                qt-source-lang-search-changed(q) => { root.qt-source-lang-search-changed(q); }
+                qt-source-lang-selected(code) => { root.qt-source-lang-selected(code); }
+                qt-target-lang-search-changed(q) => { root.qt-target-lang-search-changed(q); }
+                qt-target-lang-selected(code) => { root.qt-target-lang-selected(code); }
+                qt-swap-langs => { root.qt-swap-langs(); }
+                qt-history-search-changed(q) => { root.qt-history-search-changed(q); }
+                qt-new-session => { root.qt-new-session(); }
+                qt-select-session(id) => { root.qt-select-session(id); }
+                qt-delete-session(id) => { root.qt-delete-session(id); }
+                qt-clear-history-confirmed => { root.qt-clear-history-confirmed(); }
+                qt-send-message => { root.qt-send-message(); }
+                qt-paste-into-draft => { root.qt-paste-into-draft(); }
+                qt-copy-message-source(id) => { root.qt-copy-message-source(id); }
+                qt-copy-message-result(id) => { root.qt-copy-message-result(id); }
+                qt-reuse-message-source(id) => { root.qt-reuse-message-source(id); }
+                qt-retry-message(id) => { root.qt-retry-message(id); }
+                qt-delete-message(id) => { root.qt-delete-message(id); }
+                qt-sub-tab-changed(idx) => { root.qt-sub-tab-changed(idx); }
             }
 
-            if active-tab == 4: ShortcutsPage {
+            if active-tab == 5: ShortcutsPage {
                 width: parent.width;
                 height: parent.height;
-                hotkey-capture <=> root.hotkey-capture;
-                hotkey-quick-copy <=> root.hotkey-quick-copy;
-                hotkey-delayed <=> root.hotkey-delayed;
-                hotkey-pin <=> root.hotkey-pin;
-                hotkey-toggle-pins <=> root.hotkey-toggle-pins;
+                tab-index <=> root.shortcuts-tab-index;
                 recording-target <=> root.recording-target;
-                hotkey-status-hint <=> root.hotkey-status-hint;
+                delayed-capture-secs-index <=> root.delayed-capture-secs-index;
+                global-shortcuts: root.global-shortcuts;
+                sys-common-shortcuts: root.sys-common-shortcuts;
+                sys-capture-shortcuts: root.sys-capture-shortcuts;
+                sys-record-shortcuts: root.sys-record-shortcuts;
                 start-hotkey-record(t) => { root.start-hotkey-record(t); }
                 cancel-hotkey-record => { root.cancel-hotkey-record(); }
                 clear-hotkey(t) => { root.clear-hotkey(t); }
                 hotkey-key-captured(k, c, a, s) => { root.hotkey-key-captured(k, c, a, s); }
-                hotkey-preset-clicked(p) => { root.hotkey-preset-clicked(p); }
+                reset-shortcuts-tab(idx) => { root.reset-shortcuts-tab(idx); }
+                config-index-changed(k, idx) => { root.config-index-changed(k, idx); }
             }
 
-            if active-tab == 5: AboutPage {
+            if active-tab == 6: HistoryPage {
                 width: parent.width;
                 height: parent.height;
+                items <=> root.history-items;
+                category-index <=> root.history-category-index;
+                time-range-index <=> root.history-time-range-index;
+                search-text <=> root.history-search-text;
+                selected-index <=> root.history-selected-index;
+                total-count <=> root.history-total-count;
+                clear-count <=> root.history-clear-count;
+                count-text <=> root.history-count-text;
+                filter-popover-open <=> root.history-filter-popover-open;
+                clear-confirm-open <=> root.history-clear-confirm-open;
+                category-changed(idx) => { root.history-category-changed(idx); }
+                time-range-changed(idx) => { root.history-time-range-changed(idx); }
+                search-changed(s) => { root.history-search-changed(s); }
+                activate-item(idx) => { root.history-activate-item(idx); }
+                pin-item(idx) => { root.history-pin-item(idx); }
+                copy-item(idx) => { root.history-copy-item(idx); }
+                save-item(idx) => { root.history-save-item(idx); }
+                play-item(idx) => { root.history-play-item(idx); }
+                reveal-item(idx) => { root.history-reveal-item(idx); }
+                delete-item(idx) => { root.history-delete-item(idx); }
+                refresh-clicked => { root.history-refresh-clicked(); }
+                confirm-clear-all => { root.history-confirm-clear-all(); }
+            }
+
+            if active-tab == 7: AboutPage {
+                width: parent.width;
+                height: parent.height;
+                app-icon: root.current-app-icon;
                 app-version <=> root.app-version;
                 env-badge-text <=> root.env-badge-text;
                 data-dir-display <=> root.data-dir-display;

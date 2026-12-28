@@ -1,0 +1,136 @@
+import { Palette } from "../../theme.slint";
+
+export struct TranslateChatItem {
+    id: string,
+    time-text: string,
+    lang-pair-text: string,
+    provider-text: string,
+    source-text: string,
+    result-text: string,
+    loading: bool,
+    is-error: bool,
+    not-configured: bool,
+}
+
+export struct TranslateSessionItem {
+    id: string,
+    title: string,
+    meta-text: string,
+    lang-pair-text: string,
+    active: bool,
+}
+
+export component ChatIconBtn inherits Rectangle {
+    in property <image> icon-src;
+    in property <bool> danger: false;
+    in property <bool> active: false;
+    callback clicked();
+
+    width: 24px;
+    height: 24px;
+    border-radius: 6px;
+    background: root.active
+        ? Palette.bg-nav-active
+        : (ta.has-hover
+            ? (root.danger ? Palette.danger.with-alpha(0.14) : Palette.bg-plain-hover)
+            : transparent);
+
+    Image {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: 13px;
+        height: 13px;
+        source: root.icon-src;
+        colorize: root.active
+            ? Palette.text-accent
+            : (ta.has-hover
+                ? (root.danger ? Palette.danger : Palette.text-accent)
+                : Palette.text-muted);
+        image-fit: contain;
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component CompactToolbarBtn inherits Rectangle {
+    in property <string> label: "";
+    in property <image> icon-src;
+    in property <bool> has-icon: false;
+    in property <bool> draw-plus: false;
+    in property <bool> active: false;
+    callback clicked();
+
+    height: 28px;
+    width: max(
+        root.label == "" ? 28px : 52px,
+        round((row.preferred-width + (root.label == "" ? 12px : 16px)) / 1px) * 1px
+    );
+    border-radius: 7px;
+    border-width: 1px;
+    border-color: root.active
+        ? Palette.accent.with-alpha(0.65)
+        : (ta.has-hover ? Palette.accent.with-alpha(0.55) : Palette.border-control);
+    background: root.active
+        ? Palette.bg-nav-active
+        : (ta.has-hover ? Palette.bg-btn-hover : Palette.bg-btn);
+
+    row := HorizontalLayout {
+        alignment: center;
+        spacing: 4px;
+
+        if root.draw-plus: VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 0;
+            Rectangle {
+                width: 12px;
+                height: 12px;
+
+                Rectangle {
+                    x: 5px;
+                    y: 1px;
+                    width: 2px;
+                    height: 10px;
+                    border-radius: 1px;
+                    background: root.active || ta.has-hover ? Palette.text-accent : Palette.text-secondary;
+                }
+
+                Rectangle {
+                    x: 1px;
+                    y: 5px;
+                    width: 10px;
+                    height: 2px;
+                    border-radius: 1px;
+                    background: root.active || ta.has-hover ? Palette.text-accent : Palette.text-secondary;
+                }
+            }
+        }
+
+        if root.has-icon: VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 0;
+            Image {
+                width: 13px;
+                height: 13px;
+                source: root.icon-src;
+                colorize: root.active || ta.has-hover ? Palette.text-accent : Palette.text-secondary;
+                image-fit: contain;
+            }
+        }
+
+        if root.label != "": Text {
+            text: root.label;
+            font-size: 12px;
+            font-weight: root.active ? 600 : 400;
+            color: root.active || ta.has-hover ? Palette.text-accent : Palette.text-primary;
+            vertical-alignment: center;
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}

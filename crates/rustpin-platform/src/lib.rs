@@ -19,30 +19,42 @@ use tracing::warn;
 pub use error::PlatformError;
 pub use filter::parse_file_filter;
 pub use hotkey_parse::{
-    format_hotkey, format_hotkey_with_meta, is_capture_hotkey_id, parse_hotkey, HotKeyModifiers,
-    ParsedHotKey, DEFAULT_CAPTURE_HOTKEY, DEFAULT_PIN_HOTKEY, DEFAULT_QUICK_COPY_HOTKEY,
-    DEFAULT_TOGGLE_PINS_HOTKEY, HOTKEY_CAPTURE_EXTRA_BASE_ID, HOTKEY_CAPTURE_ID,
-    HOTKEY_DELAYED_CAPTURE_ID, HOTKEY_PIN_ID, HOTKEY_QUICK_COPY_ID, HOTKEY_TOGGLE_PINS_ID,
-    MAX_EXTRA_CAPTURE_HOTKEYS,
+    format_hotkey, format_hotkey_display, format_hotkey_with_meta, format_mouse_hotkey,
+    format_system_hotkey, parse_hotkey, parse_system_hotkey, HotKeyModifiers, HotKeyTrigger,
+    MouseButtonKey, ParsedHotKey, DEFAULT_CAPTURE_HOTKEY, DEFAULT_CLIPBOARD_POPUP_HOTKEY,
+    DEFAULT_PIN_HOTKEY, DEFAULT_QUICK_COPY_HOTKEY, DEFAULT_QUICK_TRANSLATE_HOTKEY,
+    DEFAULT_TOGGLE_PINS_HOTKEY, HOTKEY_CAPTURE_ID, HOTKEY_CLIPBOARD_POPUP_ID,
+    HOTKEY_DELAYED_CAPTURE_ID, HOTKEY_DEMO_CANVAS_ID, HOTKEY_FULLSCREEN_ID, HOTKEY_IMAGE_EDITOR_ID,
+    HOTKEY_OPEN_HISTORY_ID, HOTKEY_PIN_ID, HOTKEY_QUICK_COPY_ID, HOTKEY_QUICK_TRANSLATE_ID,
+    HOTKEY_RECORD_ID, HOTKEY_REC_ANNOTATE_ID, HOTKEY_REC_HUD_ID, HOTKEY_REC_MIC_AUDIO_ID,
+    HOTKEY_REC_PAUSE_ID, HOTKEY_REC_SYS_AUDIO_ID, HOTKEY_REC_TOGGLE_ID, HOTKEY_RESTORE_PIN_ID,
+    HOTKEY_TOGGLE_PINS_ID,
 };
 pub use platform::NativePlatform;
+#[cfg(target_os = "windows")]
+pub use platform::{HotkeyCaptureEvent, HotkeyCaptureGuard};
 pub use traits::{
-    ClipboardContent, ClipboardService, DialogService, DisplayService, HotKeyHandle, InstanceLock,
-    Platform, SnapWindow, SystemService, TrayHandle, TrayMenuState, WindowHandle, WindowService,
+    AutoStartMode, ClipboardContent, ClipboardService, DialogService, DisplayService, HotKeyHandle,
+    InstanceLock, Platform, SnapWindow, SystemService, TrayHandle, TrayMenuState, WindowHandle,
+    WindowService,
 };
 
 #[cfg(target_os = "windows")]
 pub use platform::{
-    CAPTURE_DELAY_SECONDS, CMD_CAPTURE, CMD_DELAYED_CAPTURE_BASE, CMD_DISABLE_UPDATE_NOTIFY,
-    CMD_EXIT, CMD_HISTORY, CMD_IGNORE_UPDATE, CMD_PIN_CLIPBOARD, CMD_RECENT_COLOR_BASE,
-    CMD_RESTORE_PIN, CMD_SETTINGS, CMD_TOGGLE_PINS, CMD_UNTHRU_PINS, CMD_UPDATE, WM_TRAY_ICON,
+    CAPTURE_DELAY_SECONDS, CMD_CAPTURE, CMD_DELAYED_CAPTURE_BASE, CMD_DEMO_CANVAS,
+    CMD_DISABLE_UPDATE_NOTIFY, CMD_EXIT, CMD_FULLSCREEN_CAPTURE, CMD_HISTORY, CMD_IGNORE_UPDATE,
+    CMD_IMAGE_EDITOR, CMD_OPEN_SAVE_DIR, CMD_PIN_CLIPBOARD, CMD_QUICK_COPY_CAPTURE,
+    CMD_RECENT_COLOR_BASE, CMD_RECORD_SCREEN, CMD_RESTORE_PIN, CMD_SETTINGS, CMD_TOGGLE_PINS,
+    CMD_UPDATE, WM_TRAY_ICON,
 };
 
 #[cfg(target_os = "macos")]
 pub use platform::{
-    CAPTURE_DELAY_SECONDS, CMD_CAPTURE, CMD_DELAYED_CAPTURE_BASE, CMD_DISABLE_UPDATE_NOTIFY,
-    CMD_EXIT, CMD_HISTORY, CMD_IGNORE_UPDATE, CMD_PIN_CLIPBOARD, CMD_RECENT_COLOR_BASE,
-    CMD_RESTORE_PIN, CMD_SETTINGS, CMD_TOGGLE_PINS, CMD_UNTHRU_PINS, CMD_UPDATE, WM_TRAY_ICON,
+    CAPTURE_DELAY_SECONDS, CMD_CAPTURE, CMD_DELAYED_CAPTURE_BASE, CMD_DEMO_CANVAS,
+    CMD_DISABLE_UPDATE_NOTIFY, CMD_EXIT, CMD_FULLSCREEN_CAPTURE, CMD_HISTORY, CMD_IGNORE_UPDATE,
+    CMD_IMAGE_EDITOR, CMD_OPEN_SAVE_DIR, CMD_PIN_CLIPBOARD, CMD_QUICK_COPY_CAPTURE,
+    CMD_RECENT_COLOR_BASE, CMD_RECORD_SCREEN, CMD_RESTORE_PIN, CMD_SETTINGS, CMD_TOGGLE_PINS,
+    CMD_UPDATE, WM_TRAY_ICON,
 };
 
 /// 获取当前目标平台的零成本单例实现（实现了 [`Platform`] 及全部子 Trait）。
@@ -64,77 +76,26 @@ impl SingleInstance {
 pub struct HotKeyRegistration(<NativePlatform as Platform>::HotKey);
 
 impl HotKeyRegistration {
-    pub fn register_capture(owner: WindowHandle, preferred: &str) -> Result<Self, PlatformError> {
-        Self::register_single(owner, HOTKEY_CAPTURE_ID, preferred, DEFAULT_CAPTURE_HOTKEY)
-    }
-
-    pub fn register_capture_extra(
-        owner: WindowHandle,
-        index: usize,
-        spec: &str,
-    ) -> Result<Self, PlatformError> {
-        if index >= MAX_EXTRA_CAPTURE_HOTKEYS || spec.trim().is_empty() {
-            return Err(PlatformError::HotkeyRegistrationFailed);
-        }
-        Self::register_spec(owner, HOTKEY_CAPTURE_EXTRA_BASE_ID + index as i32, spec)
-    }
-
-    pub fn register_quick_copy(
-        owner: WindowHandle,
-        preferred: &str,
-    ) -> Result<Self, PlatformError> {
-        Self::register_single(
-            owner,
-            HOTKEY_QUICK_COPY_ID,
-            preferred,
-            DEFAULT_QUICK_COPY_HOTKEY,
-        )
-    }
-
-    pub fn register_delayed_capture(
-        owner: WindowHandle,
-        spec: &str,
-    ) -> Result<Self, PlatformError> {
-        Self::register_spec(owner, HOTKEY_DELAYED_CAPTURE_ID, spec)
-    }
-
-    pub fn register_pin(owner: WindowHandle, preferred: &str) -> Result<Self, PlatformError> {
-        Self::register_single(owner, HOTKEY_PIN_ID, preferred, DEFAULT_PIN_HOTKEY)
-    }
-
-    pub fn register_toggle_pins(
-        owner: WindowHandle,
-        preferred: &str,
-    ) -> Result<Self, PlatformError> {
-        Self::register_single(
-            owner,
-            HOTKEY_TOGGLE_PINS_ID,
-            preferred,
-            DEFAULT_TOGGLE_PINS_HOTKEY,
-        )
-    }
-
-    fn register_single(
-        owner: WindowHandle,
-        id: i32,
-        preferred: &str,
-        default_spec: &str,
-    ) -> Result<Self, PlatformError> {
-        let target = preferred.trim();
-        let spec = if target.is_empty() {
-            default_spec
-        } else {
-            target
-        };
-        Self::register_spec(owner, id, spec)
-    }
-
-    fn register_spec(owner: WindowHandle, id: i32, spec: &str) -> Result<Self, PlatformError> {
+    /// 按指定 ID 与快捷键文本注册全局热键（文本为空直接返回 `Err`，不静默回退默认值）。
+    pub fn register_by_id(owner: WindowHandle, id: i32, spec: &str) -> Result<Self, PlatformError> {
         let Some(parsed) = parse_hotkey(spec) else {
             warn!("invalid hotkey '{spec}'");
             return Err(PlatformError::HotkeyRegistrationFailed);
         };
         <NativePlatform as Platform>::HotKey::register(owner, id, &parsed).map(Self)
+    }
+
+    /// 若 `spec` 非空则注册，留空返回 `Ok(None)` 表示用户已显式清空解绑。
+    pub fn register_optional(
+        owner: WindowHandle,
+        id: i32,
+        spec: &str,
+    ) -> Result<Option<Self>, PlatformError> {
+        let trimmed = spec.trim();
+        if trimmed.is_empty() {
+            return Ok(None);
+        }
+        Self::register_by_id(owner, id, trimmed).map(Some)
     }
 
     pub fn id(&self) -> i32 {
@@ -143,6 +104,68 @@ impl HotKeyRegistration {
 
     pub fn label(&self) -> &str {
         self.0.label()
+    }
+
+    /// 返回面向 UI / 托盘菜单展示的可读快捷键名称（如 `鼠标中键`、`Ctrl+鼠标侧键1`）。
+    pub fn display_label(&self) -> String {
+        format_hotkey_display(self.0.label())
+    }
+}
+
+/// 非 Windows 平台的快捷键实时捕获占位类型（保持跨平台编译兼容）。
+#[cfg(not(target_os = "windows"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HotkeyCaptureEvent {
+    Key {
+        vk: u16,
+        ctrl: bool,
+        alt: bool,
+        shift: bool,
+    },
+    Mouse {
+        button: MouseButtonKey,
+        ctrl: bool,
+        alt: bool,
+        shift: bool,
+    },
+    Clear,
+    Cancel,
+}
+
+#[cfg(not(target_os = "windows"))]
+pub struct HotkeyCaptureGuard;
+
+#[cfg(not(target_os = "windows"))]
+impl HotkeyCaptureGuard {
+    pub fn start(_callback: impl Fn(HotkeyCaptureEvent) + Send + Sync + 'static) -> Self {
+        Self
+    }
+}
+
+/// 启动底层实时按键/鼠标捕获（用于设置中心快捷键录制，Drop 返回值即停止）。
+pub fn start_hotkey_capture(
+    callback: impl Fn(HotkeyCaptureEvent) + Send + Sync + 'static,
+) -> HotkeyCaptureGuard {
+    HotkeyCaptureGuard::start(callback)
+}
+
+/// 跨平台系统剪贴板变更监听守卫（Drop 时自动注销）。
+pub struct ClipboardListener {
+    owner: WindowHandle,
+}
+
+impl ClipboardListener {
+    /// 启动系统剪贴板变更监听。Windows 下会向 `owner` 窗口投递 `WM_CLIPBOARDUPDATE`；
+    /// macOS / Linux 等尚未接入后端的平台返回 [`PlatformError::Unsupported`]。
+    pub fn start(owner: WindowHandle) -> Result<Self, PlatformError> {
+        native().start_clipboard_listener(owner)?;
+        Ok(Self { owner })
+    }
+}
+
+impl Drop for ClipboardListener {
+    fn drop(&mut self) {
+        native().stop_clipboard_listener(self.owner);
     }
 }
 
@@ -156,6 +179,10 @@ impl TrayIcon {
 
     pub fn update_tooltip(&self, tooltip: &str) {
         self.0.update_tooltip(tooltip);
+    }
+
+    pub fn set_icon_rgba(&mut self, width: u32, height: u32, rgba: Option<&[u8]>) -> bool {
+        self.0.set_icon_rgba(width, height, rgba)
     }
 
     pub fn show_notification(&self, title: &str, message: &str) -> bool {
@@ -182,6 +209,12 @@ pub fn write_text_to_clipboard(text: &str) -> Result<(), PlatformError> {
 #[inline]
 pub fn read_clipboard_content() -> Result<Option<ClipboardContent>, PlatformError> {
     native().read_content()
+}
+
+/// 尝试抓取当前前台窗口中鼠标划选的文本（优先无侵入 UIA，必要时静默模拟 Ctrl+C 并还原剪贴板）。
+#[inline]
+pub fn capture_selected_text() -> Option<String> {
+    native().capture_selected_text()
 }
 
 #[inline]
@@ -247,6 +280,11 @@ pub fn save_file_dialog(
 }
 
 #[inline]
+pub fn decode_image_file(path: &Path) -> Result<CapturedFrame, PlatformError> {
+    native().decode_image_file(path)
+}
+
+#[inline]
 pub fn trim_working_set() {
     native().trim_working_set();
 }
@@ -254,6 +292,11 @@ pub fn trim_working_set() {
 #[inline]
 pub fn local_datetime_stamp() -> String {
     native().local_datetime_stamp()
+}
+
+#[inline]
+pub fn local_time_offset_secs() -> i64 {
+    native().local_time_offset_secs()
 }
 
 #[inline]
@@ -272,8 +315,28 @@ pub fn system_prefers_dark() -> bool {
 }
 
 #[inline]
-pub fn set_auto_start(enabled: bool) -> std::io::Result<()> {
-    native().set_auto_start(enabled)
+pub fn set_auto_start(mode: AutoStartMode) -> std::io::Result<()> {
+    native().set_auto_start(mode)
+}
+
+#[inline]
+pub fn auto_start_needs_sync(expected_mode: AutoStartMode, recorded_exe: &str) -> bool {
+    native().auto_start_needs_sync(expected_mode, recorded_exe)
+}
+
+#[inline]
+pub fn is_process_elevated() -> bool {
+    native().is_process_elevated()
+}
+
+#[inline]
+pub fn is_builtin_admin_account() -> bool {
+    native().is_builtin_admin_account()
+}
+
+#[inline]
+pub fn spawn_elevated(args: &str) -> std::io::Result<bool> {
+    native().spawn_elevated(args)
 }
 
 #[inline]

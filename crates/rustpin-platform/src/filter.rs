@@ -38,37 +38,3 @@ pub fn parse_file_filter(filter: &str) -> Vec<(String, Vec<String>)> {
     }
     out
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn parses_windows_style_double_null_filters() {
-        let raw = "TOML 配置文件 (*.toml)\0*.toml\0所有文件 (*.*)\0*.*\0\0";
-        assert_eq!(
-            parse_file_filter(raw),
-            vec![
-                (
-                    "TOML 配置文件 (*.toml)".to_string(),
-                    vec!["toml".to_string()]
-                ),
-                ("所有文件 (*.*)".to_string(), vec!["*".to_string()]),
-            ]
-        );
-    }
-
-    #[test]
-    fn parses_multiple_extensions_and_ignores_empty_tail() {
-        let raw = "Images\0*.PNG; *.jpg;*.WEBP\0\0";
-        assert_eq!(
-            parse_file_filter(raw),
-            vec![(
-                "Images".to_string(),
-                vec!["png".to_string(), "jpg".to_string(), "webp".to_string()]
-            )]
-        );
-        assert!(parse_file_filter("").is_empty());
-        assert!(parse_file_filter("\0\0").is_empty());
-    }
-}

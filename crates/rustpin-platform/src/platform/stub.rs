@@ -11,8 +11,9 @@ use rustpin_core::{CapturedFrame, MonitorInfo, PhysicalRect};
 use crate::error::PlatformError;
 use crate::hotkey_parse::ParsedHotKey;
 use crate::traits::{
-    ClipboardContent, ClipboardService, DialogService, DisplayService, HotKeyHandle, InstanceLock,
-    Platform, SnapWindow, SystemService, TrayHandle, TrayMenuState, WindowHandle, WindowService,
+    AutoStartMode, ClipboardContent, ClipboardService, DialogService, DisplayService, HotKeyHandle,
+    InstanceLock, Platform, SnapWindow, SystemService, TrayHandle, TrayMenuState, WindowHandle,
+    WindowService,
 };
 
 pub struct StubInstance;
@@ -77,6 +78,13 @@ impl ClipboardService for StubPlatform {
     fn read_content(&self) -> Result<Option<ClipboardContent>, PlatformError> {
         Err(PlatformError::Unsupported("clipboard read"))
     }
+
+    fn start_clipboard_listener(&self, _owner: WindowHandle) -> Result<(), PlatformError> {
+        // 后续 Linux 通过 X11 / Wayland 剪贴板监听接入。
+        Err(PlatformError::Unsupported("clipboard listener"))
+    }
+
+    fn stop_clipboard_listener(&self, _owner: WindowHandle) {}
 }
 
 impl DialogService for StubPlatform {
@@ -153,6 +161,10 @@ impl SystemService for StubPlatform {
         format!("unix-{secs}")
     }
 
+    fn local_time_offset_secs(&self) -> i64 {
+        0
+    }
+
     fn default_app_data_dir(&self) -> PathBuf {
         if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME") {
             return PathBuf::from(xdg).join("rustpin");
@@ -173,7 +185,7 @@ impl SystemService for StubPlatform {
         false
     }
 
-    fn set_auto_start(&self, _enabled: bool) -> std::io::Result<()> {
+    fn set_auto_start(&self, _mode: AutoStartMode) -> std::io::Result<()> {
         Err(std::io::Error::new(
             std::io::ErrorKind::Unsupported,
             "auto-start is not implemented on this platform",
