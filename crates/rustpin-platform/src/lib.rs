@@ -282,6 +282,15 @@ pub fn decode_image_file(path: &Path) -> Result<CapturedFrame, PlatformError> {
     native().decode_image_file(path)
 }
 
+/// 弹出系统打印对话框并打印指定帧；返回 `Ok(false)` 表示用户取消。
+#[inline]
+pub fn print_frame_with_dialog(
+    owner: WindowHandle,
+    frame: &CapturedFrame,
+) -> Result<bool, PlatformError> {
+    native().print_frame(owner, frame)
+}
+
 #[inline]
 pub fn trim_working_set() {
     native().trim_working_set();

@@ -222,6 +222,7 @@ pub enum ToolbarAction {
     QrNext,
     Pin,
     Save,
+    Print,
     Copy,
     Cancel,
 }
@@ -403,6 +404,7 @@ pub struct QrMenuLayout {
 pub enum CaptureOutcome {
     CopyImage(PhysicalRect),
     SaveImage(PhysicalRect),
+    PrintImage(PhysicalRect),
     PinImage(PhysicalRect),
     CopyText(PhysicalRect),
     TranslateImage(PhysicalRect),

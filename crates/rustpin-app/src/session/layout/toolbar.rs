@@ -535,6 +535,10 @@ impl CaptureSession {
                 self.toolbar_menu = ToolbarMenu::None;
                 self.confirm_save()
             }
+            ToolbarAction::Print => {
+                self.toolbar_menu = ToolbarMenu::None;
+                self.confirm_print()
+            }
             ToolbarAction::Copy => {
                 self.toolbar_menu = ToolbarMenu::None;
                 self.confirm_copy()

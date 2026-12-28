@@ -137,6 +137,15 @@ pub trait DialogService {
     fn decode_image_file(&self, _path: &Path) -> Result<CapturedFrame, PlatformError> {
         Err(PlatformError::Unsupported("native image decode"))
     }
+
+    /// 弹出系统打印对话框并打印指定帧；返回 `Ok(false)` 表示用户取消。
+    fn print_frame(
+        &self,
+        _owner: WindowHandle,
+        _frame: &CapturedFrame,
+    ) -> Result<bool, PlatformError> {
+        Err(PlatformError::Unsupported("native printing"))
+    }
 }
 
 /// 显示器枚举与 DPI 能力 Trait。

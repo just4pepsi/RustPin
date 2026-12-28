@@ -22,11 +22,11 @@ pub use shortcuts::{
 };
 pub use toolbar::{
     current_demo_toolbar_visible_actions, current_record_toolbar_visible_slots,
-    current_toolbar_visible_actions, default_demo_toolbar_order, default_record_toolbar_hidden,
-    default_record_toolbar_order, default_toolbar_order, move_visible_toolbar_item_for,
-    normalize_toolbar_hidden, normalize_toolbar_hidden_for, normalize_toolbar_order,
-    normalize_toolbar_order_for, set_toolbar_item_visible_for, sync_runtime_toolbar_layouts,
-    toolbar_action_group, toolbar_slot_meta_for, ToolbarKind,
+    current_toolbar_visible_actions, default_demo_toolbar_order, default_record_toolbar_order,
+    default_toolbar_order, move_visible_toolbar_item_for, normalize_toolbar_hidden,
+    normalize_toolbar_hidden_for, normalize_toolbar_order, normalize_toolbar_order_for,
+    set_toolbar_item_visible_for, sync_runtime_toolbar_layouts, toolbar_action_group,
+    toolbar_slot_meta_for, ToolbarKind,
 };
 
 use std::fs;
@@ -216,7 +216,7 @@ pub struct AppConfig {
     pub toolbar_radius_style: String,
     /// 工具栏背景不透明度（百分比 `80..=100`，默认 `98`）。
     pub toolbar_opacity: u8,
-    /// 截图主工具栏自定义按钮顺序（16 个槽位键名）。
+    /// 截图主工具栏自定义按钮顺序（17 个槽位键名）。
     pub toolbar_order: Vec<String>,
     /// 截图主工具栏被隐藏的按钮键名集合。
     pub toolbar_hidden: Vec<String>,
@@ -371,7 +371,7 @@ impl Default for AppConfig {
             toolbar_order: default_toolbar_order(),
             toolbar_hidden: Vec::new(),
             record_toolbar_order: default_record_toolbar_order(),
-            record_toolbar_hidden: default_record_toolbar_hidden(),
+            record_toolbar_hidden: Vec::new(),
             demo_toolbar_order: default_demo_toolbar_order(),
             demo_toolbar_hidden: Vec::new(),
             theme_button_color: "#2589FF".into(),

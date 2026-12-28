@@ -385,9 +385,10 @@ impl AppConfig {
         ));
         let sc = &self.sys_shortcuts;
         out.push_str(&format!(
-            "\n[system_shortcuts]\ncopy = \"{}\"\nsave = \"{}\"\nundo = \"{}\"\nredo = \"{}\"\npin = \"{}\"\nselect_all = \"{}\"\ntoggle_snap = \"{}\"\nrestore_selection = \"{}\"\nrepeat_selection = \"{}\"\nruler = \"{}\"\ncopy_color = \"{}\"\ntranslate = \"{}\"\nlong_screenshot = \"{}\"\nrecord_selection = \"{}\"\ntoggle_whiteboard = \"{}\"\nrec_toggle = \"{}\"\nrec_pause = \"{}\"\nrec_system_audio = \"{}\"\nrec_mic_audio = \"{}\"\nrec_annotate = \"{}\"\nrec_hud = \"{}\"\n",
+            "\n[system_shortcuts]\ncopy = \"{}\"\nsave = \"{}\"\nprint = \"{}\"\nundo = \"{}\"\nredo = \"{}\"\npin = \"{}\"\nselect_all = \"{}\"\ntoggle_snap = \"{}\"\nrestore_selection = \"{}\"\nrepeat_selection = \"{}\"\nruler = \"{}\"\ncopy_color = \"{}\"\ntranslate = \"{}\"\nlong_screenshot = \"{}\"\nrecord_selection = \"{}\"\ntoggle_whiteboard = \"{}\"\nrec_toggle = \"{}\"\nrec_pause = \"{}\"\nrec_system_audio = \"{}\"\nrec_mic_audio = \"{}\"\nrec_annotate = \"{}\"\nrec_hud = \"{}\"\n",
             escape_toml(&sc.copy),
             escape_toml(&sc.save),
+            escape_toml(&sc.print),
             escape_toml(&sc.undo),
             escape_toml(&sc.redo),
             escape_toml(&sc.pin),

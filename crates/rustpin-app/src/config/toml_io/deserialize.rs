@@ -17,7 +17,6 @@ impl AppConfig {
         let mut cfg = Self::default();
         let mut has_interval = false;
         let mut shortcuts_v2 = false;
-        let mut record_order_had_legacy_style = false;
         let mut table = String::new();
         for raw in src.lines() {
             let line = raw.trim();
@@ -256,9 +255,6 @@ impl AppConfig {
                         .map(|s| s.trim().to_string())
                         .filter(|s| !s.is_empty())
                         .collect();
-                    if list.iter().any(|k| k == "style") {
-                        record_order_had_legacy_style = true;
-                    }
                     cfg.record_toolbar_order = super::super::normalize_toolbar_order_for(
                         super::super::ToolbarKind::Record,
                         &list,
@@ -603,10 +599,6 @@ impl AppConfig {
             super::super::ToolbarKind::Record,
             &cfg.record_toolbar_order,
         );
-        // 旧版双排录屏工具栏包含 "style" 调色盘槽位且默认全展示；升级为单排后自动切换为常用标注精简默认集。
-        if record_order_had_legacy_style && cfg.record_toolbar_hidden.is_empty() {
-            cfg.record_toolbar_hidden = super::super::default_record_toolbar_hidden();
-        }
         cfg.record_toolbar_hidden = super::super::normalize_toolbar_hidden_for(
             super::super::ToolbarKind::Record,
             &cfg.record_toolbar_hidden,
@@ -640,6 +632,7 @@ fn apply_system_shortcuts_table_value(
     match key {
         "copy" => sc.copy = value,
         "save" => sc.save = value,
+        "print" => sc.print = value,
         "undo" => sc.undo = value,
         "redo" => sc.redo = value,
         "pin" => sc.pin = value,

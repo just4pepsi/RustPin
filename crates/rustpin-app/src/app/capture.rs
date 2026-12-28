@@ -2,7 +2,8 @@
 
 use rustpin_core::{CapturedFrame, PhysicalPoint, PhysicalRect};
 use rustpin_platform::{
-    save_png_with_dialog, write_image_to_clipboard, write_text_to_clipboard, WindowHandle,
+    print_frame_with_dialog, save_png_with_dialog, write_image_to_clipboard,
+    write_text_to_clipboard, WindowHandle,
 };
 use tracing::{error, info, warn};
 
@@ -164,6 +165,29 @@ fn handle_capture_outcome(
                 Ok(Some(path)) => info!(path = %path.display(), "saved screenshot"),
                 Ok(None) => info!("save dialog dismissed"),
                 Err(err) => error!("failed to save PNG: {err}"),
+            }
+        }
+        CaptureOutcome::PrintImage(rect) => {
+            if editing_pin.is_none() {
+                with_controller_mut(|c| c.remember_selection(rect));
+            }
+            let Some(mut cropped) = capture_image(snapshot, rect) else {
+                return;
+            };
+            rustpin_core::apply_corner_radius_mask(&mut cropped, corner_radius);
+            with_controller_mut(|c| {
+                c.archive_capture(&cropped, HistoryCategory::Screenshot, "截图 · 打印", false)
+            });
+            match print_frame_with_dialog(owner, &cropped) {
+                Ok(true) => {
+                    info!("print dialog accepted");
+                    toast::show_pill_success("已提交打印".into());
+                }
+                Ok(false) => info!("print dialog dismissed"),
+                Err(err) => {
+                    error!("failed to print screenshot: {err}");
+                    toast::show_pill_error("打印失败".into());
+                }
             }
         }
         CaptureOutcome::PinImage(rect) => {

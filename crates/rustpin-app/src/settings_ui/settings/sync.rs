@@ -491,9 +491,15 @@ pub(in crate::settings_ui) fn sync_shortcuts_to_ui(win: &SettingsWindow, cfg: &A
             &cfg.hotkey_quick_translate,
         ),
     ];
-    let sys_common_rows: [(&str, &str, &str, &str); 6] = [
+    let sys_common_rows: [(&str, &str, &str, &str); 7] = [
         ("sys_copy", "复制", "", &sc.copy),
         ("sys_save", "保存", "", &sc.save),
+        (
+            "sys_print",
+            "打印",
+            "弹出系统打印对话框并打印当前截图",
+            &sc.print,
+        ),
         ("sys_undo", "撤销", "", &sc.undo),
         ("sys_redo", "重做", "", &sc.redo),
         ("sys_pin", "贴图", "", &sc.pin),

@@ -50,6 +50,7 @@ pub struct SystemShortcuts {
     // 通用操作
     pub copy: String,
     pub save: String,
+    pub print: String,
     pub undo: String,
     pub redo: String,
     pub pin: String,
@@ -78,6 +79,7 @@ impl Default for SystemShortcuts {
         Self {
             copy: "Ctrl+C".into(),
             save: "Ctrl+S".into(),
+            print: "P".into(),
             undo: "Ctrl+Z".into(),
             redo: "Ctrl+Y".into(),
             pin: "F2".into(),
@@ -192,7 +194,7 @@ pub const ALL_SHORTCUTS: &[ShortcutMeta] = &[
         label: "快捷翻译",
         scope: ShortcutScope::Global,
     },
-    // 系统 · 通用操作（6 项）
+    // 系统 · 通用操作（7 项）
     ShortcutMeta {
         id: "sys_copy",
         label: "复制",
@@ -201,6 +203,11 @@ pub const ALL_SHORTCUTS: &[ShortcutMeta] = &[
     ShortcutMeta {
         id: "sys_save",
         label: "保存",
+        scope: ShortcutScope::SystemCommon,
+    },
+    ShortcutMeta {
+        id: "sys_print",
+        label: "打印",
         scope: ShortcutScope::SystemCommon,
     },
     ShortcutMeta {
@@ -323,6 +330,7 @@ pub fn get_shortcut_value<'a>(cfg: &'a AppConfig, id: &str) -> Option<&'a str> {
         "global_quick_translate" => &cfg.hotkey_quick_translate,
         "sys_copy" => &cfg.sys_shortcuts.copy,
         "sys_save" => &cfg.sys_shortcuts.save,
+        "sys_print" => &cfg.sys_shortcuts.print,
         "sys_undo" => &cfg.sys_shortcuts.undo,
         "sys_redo" => &cfg.sys_shortcuts.redo,
         "sys_pin" => &cfg.sys_shortcuts.pin,
@@ -364,6 +372,7 @@ pub fn set_shortcut_value(cfg: &mut AppConfig, id: &str, value: String) -> bool 
         "global_quick_translate" => &mut cfg.hotkey_quick_translate,
         "sys_copy" => &mut cfg.sys_shortcuts.copy,
         "sys_save" => &mut cfg.sys_shortcuts.save,
+        "sys_print" => &mut cfg.sys_shortcuts.print,
         "sys_undo" => &mut cfg.sys_shortcuts.undo,
         "sys_redo" => &mut cfg.sys_shortcuts.redo,
         "sys_pin" => &mut cfg.sys_shortcuts.pin,

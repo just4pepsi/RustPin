@@ -499,6 +499,11 @@ impl CaptureSession {
         (!rect.is_empty()).then_some(CaptureOutcome::SaveImage(rect))
     }
 
+    pub fn confirm_print(&self) -> Option<CaptureOutcome> {
+        let rect = self.target_rect_or_desktop();
+        (!rect.is_empty()).then_some(CaptureOutcome::PrintImage(rect))
+    }
+
     pub fn confirm_pin(&self) -> Option<CaptureOutcome> {
         let rect = self.target_rect_or_desktop();
         (!rect.is_empty()).then_some(CaptureOutcome::PinImage(rect))

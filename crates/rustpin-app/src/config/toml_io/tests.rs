@@ -69,13 +69,13 @@ fn round_trips_appearance_fields_and_clamps_bounds() {
     assert_eq!(parsed_tb.pin_corner_radius, 45);
     assert_eq!(parsed_tb.toolbar_order[0], "pin");
     assert_eq!(parsed_tb.toolbar_order[1], "copy");
-    assert_eq!(parsed_tb.toolbar_order.len(), 16);
+    assert_eq!(parsed_tb.toolbar_order.len(), 17);
     assert_eq!(
         parsed_tb.toolbar_hidden,
         vec!["record_screen".to_string(), "long_screenshot".to_string()]
     );
     assert_eq!(parsed_tb.record_toolbar_order[0], "pen");
-    assert_eq!(parsed_tb.record_toolbar_order.len(), 11);
+    assert_eq!(parsed_tb.record_toolbar_order.len(), 12);
     assert_eq!(
         parsed_tb.record_toolbar_hidden,
         vec!["polyline".to_string()]

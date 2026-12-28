@@ -8,6 +8,7 @@ mod image_decode;
 mod instance;
 mod memory;
 mod monitor;
+mod print;
 mod save;
 mod selection;
 mod system;
@@ -121,6 +122,14 @@ impl DialogService for WindowsPlatform {
 
     fn decode_image_file(&self, path: &Path) -> Result<CapturedFrame, PlatformError> {
         image_decode::decode_image_file(path)
+    }
+
+    fn print_frame(
+        &self,
+        owner: WindowHandle,
+        frame: &CapturedFrame,
+    ) -> Result<bool, PlatformError> {
+        print::print_frame_with_dialog(to_hwnd(owner), frame)
     }
 }
 

@@ -98,6 +98,12 @@ impl OverlayShared {
             }
             return true;
         }
+        if hit(&sc.print) {
+            if let Some(outcome) = core.session.confirm_print() {
+                self.finish(outcome);
+            }
+            return true;
+        }
         if hit(&sc.pin) {
             if let Some(outcome) = core.session.confirm_pin() {
                 self.finish(outcome);
