@@ -6,8 +6,11 @@ use crate::settings_ui::hosts::pin::{apply_pin_win32_styles, native_hwnd};
 
 use super::record_bar::{
     dismiss_popup_window_fast, ensure_record_popup_window, present_popup_window,
-    reveal_synced_session_visuals, schedule_cold_bar_reveal, schedule_deferred_popup_prewarm,
     sync_floating_bar_size,
+};
+#[cfg(target_os = "windows")]
+use super::record_bar::{
+    reveal_synced_session_visuals, schedule_cold_bar_reveal, schedule_deferred_popup_prewarm,
 };
 #[cfg(target_os = "windows")]
 use super::stitch_preview::WinStitchPreview;

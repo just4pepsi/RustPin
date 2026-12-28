@@ -498,18 +498,12 @@ pub(in crate::render) fn draw_region_frame(
             });
 
             if let Some(cr) = layout.corner_rect {
+                let hovered = hovered_top_btn == Some(TopBadgeButton::CornerRadius);
                 let active = popover_open || corner_radius > 0;
-                let hi = hovered_top_btn == Some(TopBadgeButton::CornerRadius) || active;
+                let hi = hovered || active;
                 surface.draw_soft_shadow(cr, radius, sh);
-                surface.fill_rounded_rect(
-                    cr,
-                    radius,
-                    if active {
-                        crate::theme::accent_soft()
-                    } else {
-                        GLASS_BG
-                    },
-                );
+                // 保持与尺寸徽章、刷新按钮一致的深色毛玻璃底色，避免半透明强调色叠底导致数值看不清
+                surface.fill_rounded_rect(cr, radius, GLASS_BG);
                 surface.stroke_rounded_rect(
                     cr,
                     radius,
@@ -520,7 +514,7 @@ pub(in crate::render) fn draw_region_frame(
                         GLASS_BORDER
                     },
                 );
-                let icon_col = if active || hovered_top_btn == Some(TopBadgeButton::CornerRadius) {
+                let icon_col = if hovered && !active {
                     crate::theme::accent()
                 } else {
                     TEXT_PRIMARY
@@ -539,7 +533,7 @@ pub(in crate::render) fn draw_region_frame(
                         text: corner_radius.to_string(),
                         style: TextStyle::UiSemibold,
                         align: TextAlign::Center,
-                        color: crate::theme::accent(),
+                        color: TEXT_PRIMARY,
                     });
                 } else {
                     draw_corner_radius_icon(

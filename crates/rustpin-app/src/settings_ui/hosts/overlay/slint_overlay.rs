@@ -2,6 +2,8 @@
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use tracing::info;
+
 use crate::overlay::{notify_controller_done, OverlayEffects, OverlayKey, OverlayShared};
 use crate::settings_ui::bridge::*;
 
