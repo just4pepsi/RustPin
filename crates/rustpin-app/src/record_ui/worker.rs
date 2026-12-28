@@ -13,14 +13,13 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TrySendError};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use crate::canvas::AnnotationCanvas;
 use crate::config::AppConfig;
 use crate::controller_bus::{self, ControllerMsg};
 use rustpin_capture::RecordingCapturer;
 use rustpin_core::{CapturedFrame, PhysicalPoint, PhysicalRect};
-use rustpin_platform::local_datetime_stamp;
 use rustpin_recorder::{AudioSource, GifRecorder, Mp4Recorder, RecordConfig, RecordFormat};
 use tracing::{error, info, warn};
 
@@ -221,20 +220,7 @@ pub(crate) fn record_output_dir(cfg: &AppConfig) -> PathBuf {
 
 fn build_record_save_path(format: RecordFormat) -> PathBuf {
     let cfg = AppConfig::load();
-    let prefix = if cfg.file_prefix.trim().is_empty() {
-        "RustPin"
-    } else {
-        cfg.file_prefix.trim()
-    };
-    let stamp = if cfg.save_name_format == "timestamp" {
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_secs().to_string())
-            .unwrap_or_else(|_| "0".into())
-    } else {
-        local_datetime_stamp()
-    };
-    let filename = format!("{prefix}_Record_{stamp}.{}", format.extension());
+    let filename = cfg.format_record_filename(format.extension());
 
     let preferred_dir = record_output_dir(&cfg);
     if std::fs::create_dir_all(&preferred_dir).is_ok() {

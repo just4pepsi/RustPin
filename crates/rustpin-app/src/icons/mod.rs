@@ -2,6 +2,7 @@
 //! `assets/icons/` 下的官方 Lucide v1.94.0 SVG（ISC），应用图标使用 `assets/icon.svg`。
 
 mod svg;
+pub(crate) use svg::rasterize as rasterize_svg;
 
 use std::cell::RefCell;
 use std::collections::HashMap;

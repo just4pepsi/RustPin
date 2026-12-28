@@ -18,6 +18,9 @@ impl AppConfig {
         let mut has_interval = false;
         let mut shortcuts_v2 = false;
         let mut record_order_had_legacy_style = false;
+        let mut has_save_name_template = false;
+        let mut legacy_file_prefix: Option<String> = None;
+        let mut legacy_save_name_format: Option<String> = None;
         let mut table = String::new();
         for raw in src.lines() {
             let line = raw.trim();
@@ -110,16 +113,23 @@ impl AppConfig {
                     }
                 }
                 "save_dir" => cfg.save_dir = unescape_toml(val),
+                "save_name_template" => {
+                    let s = unescape_toml(val);
+                    if !s.trim().is_empty() {
+                        cfg.save_name_template = s;
+                        has_save_name_template = true;
+                    }
+                }
                 "file_prefix" => {
                     let s = unescape_toml(val);
-                    if !s.is_empty() {
-                        cfg.file_prefix = s;
+                    if !s.trim().is_empty() {
+                        legacy_file_prefix = Some(s);
                     }
                 }
                 "save_name_format" => {
                     let s = unescape_toml(val);
                     if matches!(s.as_str(), "datetime" | "timestamp") {
-                        cfg.save_name_format = s;
+                        legacy_save_name_format = Some(s);
                     }
                 }
                 "pin_card_style" => {
@@ -199,11 +209,10 @@ impl AppConfig {
                 }
                 "app_icon" => {
                     let s = unescape_toml(val);
-                    if matches!(
-                        s.as_str(),
-                        "default" | "light" | "violet" | "emerald" | "coral" | "custom"
-                    ) {
+                    if matches!(s.as_str(), "default" | "stack" | "r_blue" | "custom") {
                         cfg.app_icon = s;
+                    } else if matches!(s.as_str(), "light" | "violet" | "emerald" | "coral") {
+                        cfg.app_icon = "default".into();
                     }
                 }
                 "theme_surface" => {
@@ -389,6 +398,11 @@ impl AppConfig {
                     // 旧版多快捷键字段已废弃，读取时平滑忽略
                 }
                 "hotkey_quick_copy" => cfg.hotkey_quick_copy = unescape_toml(val),
+                "delayed_capture_secs" => {
+                    if let Ok(n) = val.parse::<u32>() {
+                        cfg.delayed_capture_secs = n.clamp(1, 60);
+                    }
+                }
                 "hotkey_delayed_capture" => cfg.hotkey_delayed_capture = unescape_toml(val),
                 "hotkey_fullscreen" => cfg.hotkey_fullscreen = unescape_toml(val),
                 "hotkey_record" => cfg.hotkey_record = unescape_toml(val),
@@ -621,6 +635,17 @@ impl AppConfig {
             &cfg.demo_toolbar_hidden,
             &cfg.demo_toolbar_order,
         );
+        if !has_save_name_template
+            && (legacy_file_prefix.is_some() || legacy_save_name_format.is_some())
+        {
+            let prefix = legacy_file_prefix.as_deref().unwrap_or("RustPin").trim();
+            let suffix = if legacy_save_name_format.as_deref() == Some("timestamp") {
+                "{{timestamp}}"
+            } else {
+                "{{YYYY-MM-DD_HH-mm-ss}}"
+            };
+            cfg.save_name_template = format!("{prefix}_{suffix}");
+        }
         cfg.migrate_legacy_translation_fields();
         cfg
     }

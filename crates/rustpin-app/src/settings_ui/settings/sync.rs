@@ -260,12 +260,7 @@ pub(in crate::settings_ui) fn apply_config_to_ui(win: &SettingsWindow, cfg: &App
     // 保存
     win.set_auto_save(cfg.auto_save);
     win.set_save_dir(cfg.save_dir.clone().into());
-    win.set_file_prefix(cfg.file_prefix.clone().into());
-    win.set_save_name_format_index(if cfg.save_name_format == "timestamp" {
-        1
-    } else {
-        0
-    });
+    win.set_save_name_template(cfg.save_name_template.clone().into());
 
     // OCR
     win.set_is_windows(cfg!(target_os = "windows"));
@@ -341,13 +336,8 @@ pub(in crate::settings_ui) fn apply_config_to_ui(win: &SettingsWindow, cfg: &App
 
 /// 同步应用图标预设预览与自定义图标状态。
 pub(in crate::settings_ui) fn sync_app_icon_previews_to_ui(win: &SettingsWindow, cfg: &AppConfig) {
-    let (presets, custom) = crate::app_icon::preview_images();
+    let custom = crate::app_icon::custom_preview_image();
     win.set_app_icon_key(cfg.app_icon.clone().into());
-    win.set_icon_preset_0(presets[0].clone());
-    win.set_icon_preset_1(presets[1].clone());
-    win.set_icon_preset_2(presets[2].clone());
-    win.set_icon_preset_3(presets[3].clone());
-    win.set_icon_preset_4(presets[4].clone());
     if let Some(img) = custom {
         win.set_icon_custom_preview(img);
         win.set_has_custom_icon(true);
@@ -426,6 +416,10 @@ fn build_shortcut_model(rows: &[(&str, &str, &str, &str)]) -> ModelRc<ShortcutRo
 /// 将全局与系统快捷键同步至设置中心双 Tab 列表（仅对非显而易见的功能提供悬浮提示说明）。
 pub(in crate::settings_ui) fn sync_shortcuts_to_ui(win: &SettingsWindow, cfg: &AppConfig) {
     let sc = &cfg.sys_shortcuts;
+    let delayed_tip = format!(
+        "倒计时 {} 秒后截取桌面，适合抓取悬浮菜单",
+        cfg.delayed_capture_secs
+    );
     let global_rows: [(&str, &str, &str, &str); 13] = [
         ("global_capture", "开始截图", "", &cfg.hotkey_capture),
         (
@@ -437,7 +431,7 @@ pub(in crate::settings_ui) fn sync_shortcuts_to_ui(win: &SettingsWindow, cfg: &A
         (
             "global_delayed",
             "延迟截图",
-            "倒计时 3 秒后截取桌面，适合抓取悬浮菜单",
+            &delayed_tip,
             &cfg.hotkey_delayed_capture,
         ),
         ("global_fullscreen", "截取全屏", "", &cfg.hotkey_fullscreen),
@@ -574,6 +568,9 @@ pub(in crate::settings_ui) fn sync_shortcuts_to_ui(win: &SettingsWindow, cfg: &A
         ),
     ];
 
+    win.set_delayed_capture_secs_index(crate::config::delayed_capture_secs_to_index(
+        cfg.delayed_capture_secs,
+    ));
     win.set_global_shortcuts(build_shortcut_model(&global_rows));
     win.set_sys_common_shortcuts(build_shortcut_model(&sys_common_rows));
     win.set_sys_capture_shortcuts(build_shortcut_model(&sys_capture_rows));

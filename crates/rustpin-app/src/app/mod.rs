@@ -309,7 +309,7 @@ pub(crate) fn run_app(config: AppConfig, launch_args: LaunchArgs) -> Result<(), 
         (true, None) => "RustPin".to_string(),
     };
     let mut tray = TrayIcon::create(owner, &tooltip)?;
-    if config.app_icon != "default" {
+    if config.app_icon != "default" || theme::is_dark() {
         app_icon::apply_tray_icon(&mut tray, &config.app_icon);
     }
     let _clipboard_listener = match ClipboardListener::start(owner) {

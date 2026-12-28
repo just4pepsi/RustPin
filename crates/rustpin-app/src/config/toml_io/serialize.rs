@@ -13,12 +13,8 @@ impl AppConfig {
         out.push_str(&format!("auto_save = {}\n", self.auto_save));
         out.push_str(&format!("save_dir = \"{}\"\n", escape_toml(&self.save_dir)));
         out.push_str(&format!(
-            "file_prefix = \"{}\"\n",
-            escape_toml(&self.file_prefix)
-        ));
-        out.push_str(&format!(
-            "save_name_format = \"{}\"\n",
-            escape_toml(&self.save_name_format)
+            "save_name_template = \"{}\"\n",
+            escape_toml(&self.save_name_template)
         ));
         out.push_str(&format!(
             "pin_card_style = \"{}\"\n",
@@ -243,6 +239,10 @@ impl AppConfig {
         out.push_str(&format!(
             "hotkey_quick_copy = \"{}\"\n",
             escape_toml(&self.hotkey_quick_copy)
+        ));
+        out.push_str(&format!(
+            "delayed_capture_secs = {}\n",
+            self.delayed_capture_secs
         ));
         out.push_str(&format!(
             "hotkey_delayed_capture = \"{}\"\n",

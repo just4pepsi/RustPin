@@ -20,11 +20,6 @@ export component AppearancePage inherits Rectangle {
     in-out property <float> accent-val: 1.0;
     in-out property <color> accent-hue-color: #0077ff;
     in-out property <string> app-icon-key: "default";
-    in property <image> icon-preset-0;
-    in property <image> icon-preset-1;
-    in property <image> icon-preset-2;
-    in property <image> icon-preset-3;
-    in property <image> icon-preset-4;
     in property <image> icon-custom-preview;
     in property <bool> has-custom-icon: false;
 
@@ -144,11 +139,6 @@ export component AppearancePage inherits Rectangle {
         accent-val <=> root.accent-val;
         accent-hue-color <=> root.accent-hue-color;
         app-icon-key <=> root.app-icon-key;
-        icon-preset-0: root.icon-preset-0;
-        icon-preset-1: root.icon-preset-1;
-        icon-preset-2: root.icon-preset-2;
-        icon-preset-3: root.icon-preset-3;
-        icon-preset-4: root.icon-preset-4;
         icon-custom-preview: root.icon-custom-preview;
         has-custom-icon: root.has-custom-icon;
         pin-border-color <=> root.pin-border-color;

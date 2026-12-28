@@ -20,11 +20,6 @@ export component SystemAppearanceTab inherits ScrollView {
     in-out property <float> accent-val: 1.0;
     in-out property <color> accent-hue-color: #0077ff;
     in-out property <string> app-icon-key: "default";
-    in property <image> icon-preset-0;
-    in property <image> icon-preset-1;
-    in property <image> icon-preset-2;
-    in property <image> icon-preset-3;
-    in property <image> icon-preset-4;
     in property <image> icon-custom-preview;
     in property <bool> has-custom-icon: false;
 
@@ -138,34 +133,23 @@ export component SystemAppearanceTab inherits ScrollView {
                     alignment: end;
 
                     IconOptionBtn {
-                        icon-src: root.icon-preset-0;
+                        icon-src: Palette.dark
+                            ? @image-url("@/assets/app_icons/default_dark.svg")
+                            : @image-url("@/assets/icon.svg");
                         selected: root.app-icon-key == "default";
                         clicked => { root.app-icon-selected("default"); }
                     }
 
                     IconOptionBtn {
-                        icon-src: root.icon-preset-1;
-                        selected: root.app-icon-key == "light";
-                        dark-bg: true;
-                        clicked => { root.app-icon-selected("light"); }
+                        icon-src: @image-url("@/assets/app_icons/stack.svg");
+                        selected: root.app-icon-key == "stack";
+                        clicked => { root.app-icon-selected("stack"); }
                     }
 
                     IconOptionBtn {
-                        icon-src: root.icon-preset-2;
-                        selected: root.app-icon-key == "violet";
-                        clicked => { root.app-icon-selected("violet"); }
-                    }
-
-                    IconOptionBtn {
-                        icon-src: root.icon-preset-3;
-                        selected: root.app-icon-key == "emerald";
-                        clicked => { root.app-icon-selected("emerald"); }
-                    }
-
-                    IconOptionBtn {
-                        icon-src: root.icon-preset-4;
-                        selected: root.app-icon-key == "coral";
-                        clicked => { root.app-icon-selected("coral"); }
+                        icon-src: @image-url("@/assets/app_icons/r_rustpin.svg");
+                        selected: root.app-icon-key == "r_blue";
+                        clicked => { root.app-icon-selected("r_blue"); }
                     }
 
                     Rectangle {
@@ -180,14 +164,14 @@ export component SystemAppearanceTab inherits ScrollView {
                             ? Palette.accent
                             : (custom-icon-ta.has-hover ? Palette.accent.with-alpha(0.5) : Palette.border);
 
-                        if root.has-custom-icon && root.app-icon-key == "custom": Image {
+                        if root.has-custom-icon: Image {
                             width: 22px;
                             height: 22px;
                             source: root.icon-custom-preview;
                             image-fit: contain;
                         }
 
-                        if !(root.has-custom-icon && root.app-icon-key == "custom"): Image {
+                        if !root.has-custom-icon: Image {
                             width: 16px;
                             height: 16px;
                             source: @image-url("@/assets/icons/image-plus.svg");
@@ -213,7 +197,13 @@ export component SystemAppearanceTab inherits ScrollView {
                 pin-border-color: root.pin-effective-border-color;
                 preview-icon: root.app-icon-key == "custom" && root.has-custom-icon
                     ? root.icon-custom-preview
-                    : root.icon-preset-0;
+                    : (root.app-icon-key == "stack"
+                        ? @image-url("@/assets/app_icons/stack.svg")
+                        : (root.app-icon-key == "r_blue"
+                            ? @image-url("@/assets/app_icons/r_rustpin.svg")
+                            : (Palette.dark
+                                ? @image-url("@/assets/app_icons/default_dark.svg")
+                                : @image-url("@/assets/icon.svg"))));
             }
 
             SettingRow {

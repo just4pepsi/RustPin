@@ -133,6 +133,14 @@ impl AppController {
             &next.pin_double_click,
             next.pin_default_topmost,
         );
+        // 注意：设置页回调可能已提前更新全局 AppearanceState，因此需同时比对配置快照，
+        // 避免 apply_appearance 返回 false 导致托盘图标与其他窗口主题/图标漏刷新。
+        let theme_prefs_changed = self.config.theme_mode != next.theme_mode
+            || self.config.theme_accent != next.theme_accent
+            || self.config.theme_surface != next.theme_surface
+            || self.config.toolbar_scale != next.toolbar_scale
+            || self.config.toolbar_radius_style != next.toolbar_radius_style
+            || self.config.toolbar_opacity != next.toolbar_opacity;
         let theme_changed = theme::apply_appearance(
             &next.theme_mode,
             &next.theme_accent,
@@ -140,7 +148,7 @@ impl AppController {
             next.toolbar_scale,
             &next.toolbar_radius_style,
             next.toolbar_opacity,
-        );
+        ) || theme_prefs_changed;
         config::sync_runtime_toolbar_layouts(
             &next.toolbar_order,
             &next.toolbar_hidden,
@@ -149,7 +157,7 @@ impl AppController {
             &next.demo_toolbar_order,
             &next.demo_toolbar_hidden,
         );
-        if app_icon_changed || next.app_icon == "custom" {
+        if app_icon_changed || theme_changed || next.app_icon == "custom" {
             app_icon::apply_tray_icon(&mut self.tray, &next.app_icon);
         }
         self.config = next;
@@ -223,14 +231,21 @@ impl AppController {
             history_ui::refresh_if_open();
         }
         if auto_save && self.config.auto_save {
-            let dir = AppConfig::pictures_dir();
-            if std::fs::create_dir_all(&dir).is_ok() {
+            let dir = crate::record_ui::record_output_dir(&self.config);
+            if let Err(err) = std::fs::create_dir_all(&dir) {
+                error!(dir = %dir.display(), "failed to create auto-save dir: {err}");
+            } else {
                 let path = dir.join(self.config.format_auto_save_filename());
-                if let Ok(bytes) = frame.encode_png() {
-                    if let Err(err) = std::fs::write(&path, bytes) {
-                        error!("auto-save PNG failed: {err}");
-                    } else {
-                        info!(path = %path.display(), "auto-saved screenshot");
+                match frame.encode_png() {
+                    Ok(bytes) => {
+                        if let Err(err) = std::fs::write(&path, bytes) {
+                            error!(path = %path.display(), "auto-save PNG failed: {err}");
+                        } else {
+                            info!(path = %path.display(), "auto-saved screenshot");
+                        }
+                    }
+                    Err(err) => {
+                        error!(path = %path.display(), "auto-save PNG encode failed: {err}")
                     }
                 }
             }

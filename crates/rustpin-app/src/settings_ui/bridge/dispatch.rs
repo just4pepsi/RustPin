@@ -296,11 +296,16 @@ fn dispatch_settings_cmd(cmd: UiCmd) {
         let st_timer = &ctx.state;
         match cmd {
             UiCmd::RefreshTheme => {
-                let dark = config_prefers_dark(&st_timer.borrow());
+                let cfg_snapshot = st_timer.borrow().clone();
+                let dark = config_prefers_dark(&cfg_snapshot);
                 w.set_dark_mode(dark);
                 sync_palette(&w.global::<Palette>());
                 sync_toolbar_spec(&w.global::<ToolbarSpec>());
                 apply_window_dark_titlebar(w.window(), dark);
+                crate::settings_ui::settings::sync::sync_app_icon_previews_to_ui(&w, &cfg_snapshot);
+                crate::settings_ui::bridge::refresh_all_window_icons_on_slint_thread(
+                    &cfg_snapshot.app_icon,
+                );
             }
             UiCmd::RefreshUpdateBadge => {
                 let show =

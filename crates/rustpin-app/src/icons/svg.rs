@@ -20,7 +20,7 @@ fn render_rgba_premul(svg: &[u8], width: u32, height: u32) -> Option<Vec<u8>> {
 }
 
 /// 将应用品牌 SVG 光栅化为非预乘 RGBA 像素（`width * height * 4`）。
-pub(super) fn rasterize(svg: &[u8], width: u32, height: u32) -> Option<Vec<u8>> {
+pub(crate) fn rasterize(svg: &[u8], width: u32, height: u32) -> Option<Vec<u8>> {
     if width == 0 || height == 0 || width > 512 || height > 512 {
         return None;
     }

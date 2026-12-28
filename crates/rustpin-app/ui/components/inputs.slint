@@ -480,7 +480,8 @@ export component PathPickerField inherits Rectangle {
     background: Palette.bg-input;
 
     HorizontalLayout {
-        padding: 0px;
+        // 预留 1px 内边距，避免右侧带底色按钮盖住外框 1px 描边
+        padding: 1px;
         spacing: 0px;
 
         // 左侧可编辑/可选中文本区（仅此处 clip，避免截断外层悬浮提示）

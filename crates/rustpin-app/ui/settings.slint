@@ -116,13 +116,17 @@ export component SettingsWindow inherits Window {
     in-out property <float> accent-val: 1.0;
     in-out property <color> accent-hue-color: #0077ff;
     in-out property <string> app-icon-key: "default";
-    in property <image> icon-preset-0;
-    in property <image> icon-preset-1;
-    in property <image> icon-preset-2;
-    in property <image> icon-preset-3;
-    in property <image> icon-preset-4;
     in property <image> icon-custom-preview;
     in property <bool> has-custom-icon: false;
+    property <image> current-app-icon: root.app-icon-key == "custom" && root.has-custom-icon
+        ? root.icon-custom-preview
+        : (root.app-icon-key == "stack"
+            ? @image-url("@/assets/app_icons/stack.svg")
+            : (root.app-icon-key == "r_blue"
+                ? @image-url("@/assets/app_icons/r_rustpin.svg")
+                : (Palette.dark
+                    ? @image-url("@/assets/app_icons/default_dark.svg")
+                    : @image-url("@/assets/icon.svg"))));
     in-out property <string> pin-border-color: "";
     in-out property <string> pin-border-color-input: "#2589FF";
     in-out property <float> pin-border-hue: 212.0;
@@ -150,8 +154,7 @@ export component SettingsWindow inherits Window {
     // 保存
     in-out property <bool> auto-save: false;
     in-out property <string> save-dir: "";
-    in-out property <string> file-prefix: "RustPin";
-    in-out property <int> save-name-format-index: 0;
+    in-out property <string> save-name-template: "RustPin_{{YYYY-MM-DD_HH-mm-ss}}";
 
     // OCR
     in-out property <bool> is-windows: true;
@@ -212,6 +215,7 @@ export component SettingsWindow inherits Window {
     // 快捷键
     in-out property <int> shortcuts-tab-index: 0;
     in-out property <string> recording-target: "";
+    in-out property <int> delayed-capture-secs-index: 2;
     in-out property <[ShortcutRowData]> global-shortcuts: [];
     in-out property <[ShortcutRowData]> sys-common-shortcuts: [];
     in-out property <[ShortcutRowData]> sys-capture-shortcuts: [];
@@ -344,7 +348,7 @@ export component SettingsWindow inherits Window {
                 Image {
                     width: 30px;
                     height: 30px;
-                    source: @image-url("@/assets/icon.png");
+                    source: root.current-app-icon;
                     image-fit: contain;
                 }
 
@@ -576,11 +580,6 @@ export component SettingsWindow inherits Window {
                 accent-val <=> root.accent-val;
                 accent-hue-color <=> root.accent-hue-color;
                 app-icon-key <=> root.app-icon-key;
-                icon-preset-0: root.icon-preset-0;
-                icon-preset-1: root.icon-preset-1;
-                icon-preset-2: root.icon-preset-2;
-                icon-preset-3: root.icon-preset-3;
-                icon-preset-4: root.icon-preset-4;
                 icon-custom-preview: root.icon-custom-preview;
                 has-custom-icon: root.has-custom-icon;
                 pin-border-color <=> root.pin-border-color;
@@ -618,10 +617,8 @@ export component SettingsWindow inherits Window {
                 height: parent.height;
                 auto-save <=> root.auto-save;
                 save-dir <=> root.save-dir;
-                file-prefix <=> root.file-prefix;
-                save-name-format-index <=> root.save-name-format-index;
+                save-name-template <=> root.save-name-template;
                 config-bool-changed(k, v) => { root.config-bool-changed(k, v); }
-                config-index-changed(k, idx) => { root.config-index-changed(k, idx); }
                 config-string-changed(k, s) => { root.config-string-changed(k, s); }
                 browse-save-dir => { root.browse-save-dir(); }
                 open-save-dir => { root.open-save-dir(); }
@@ -725,6 +722,7 @@ export component SettingsWindow inherits Window {
                 height: parent.height;
                 tab-index <=> root.shortcuts-tab-index;
                 recording-target <=> root.recording-target;
+                delayed-capture-secs-index <=> root.delayed-capture-secs-index;
                 global-shortcuts: root.global-shortcuts;
                 sys-common-shortcuts: root.sys-common-shortcuts;
                 sys-capture-shortcuts: root.sys-capture-shortcuts;
@@ -734,6 +732,7 @@ export component SettingsWindow inherits Window {
                 clear-hotkey(t) => { root.clear-hotkey(t); }
                 hotkey-key-captured(k, c, a, s) => { root.hotkey-key-captured(k, c, a, s); }
                 reset-shortcuts-tab(idx) => { root.reset-shortcuts-tab(idx); }
+                config-index-changed(k, idx) => { root.config-index-changed(k, idx); }
             }
 
             if active-tab == 6: HistoryPage {
@@ -766,6 +765,7 @@ export component SettingsWindow inherits Window {
             if active-tab == 7: AboutPage {
                 width: parent.width;
                 height: parent.height;
+                app-icon: root.current-app-icon;
                 app-version <=> root.app-version;
                 env-badge-text <=> root.env-badge-text;
                 data-dir-display <=> root.data-dir-display;

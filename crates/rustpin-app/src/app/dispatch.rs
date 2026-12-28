@@ -72,6 +72,11 @@ fn dispatch_controller_msg(msg: ControllerMsg) {
                 stitch_ui::handle_esc_hotkey();
                 return;
             }
+            if id == rustpin_platform::HOTKEY_DELAYED_CAPTURE_ID {
+                let secs = with_controller(|c| c.config.delayed_capture_secs).unwrap_or(3);
+                dispatch_app_event(AppEvent::DelayedCapture(secs));
+                return;
+            }
             if let Some(event) = app_events::hotkey_id_to_event(id) {
                 dispatch_app_event(event);
             }
@@ -79,6 +84,9 @@ fn dispatch_controller_msg(msg: ControllerMsg) {
         ControllerMsg::SystemThemeChanged => {
             if let Some(mode) = with_controller(|c| c.config.theme_mode.clone()) {
                 if theme::apply_theme_mode(&mode) {
+                    with_controller_mut(|c| {
+                        crate::app_icon::apply_tray_icon(&mut c.tray, &c.config.app_icon);
+                    });
                     history_ui::refresh_theme_if_open();
                     translate_ui::refresh_theme_if_open();
                     settings_ui::refresh_theme_if_open();

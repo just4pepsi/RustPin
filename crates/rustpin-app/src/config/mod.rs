@@ -123,13 +123,16 @@ impl Default for AnnotationPrefs {
     }
 }
 
+/// 自动保存文件名默认模板（`{{...}}` 内支持日期时间格式串与占位符）。
+pub const DEFAULT_SAVE_NAME_TEMPLATE: &str = "RustPin_{{YYYY-MM-DD_HH-mm-ss}}";
+
 /// 应用全局持久化配置（零外部序列化依赖，以标准 TOML 键值落盘至 `%APPDATA%\RustPin\config.toml`）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppConfig {
     pub auto_save: bool,
     pub save_dir: String,
-    pub file_prefix: String,
-    pub save_name_format: String,
+    /// 自动保存与录屏文件名模板（不含扩展名），支持 `{{YYYY}}`、`{{MM}}`、`{{DD}}`、`{{HH}}`、`{{mm}}`、`{{ss}}`、`{{date}}`、`{{time}}`、`{{datetime}}`、`{{timestamp}}`。
+    pub save_name_template: String,
     pub pin_card_style: String,
     /// 贴图边框颜色（空串表示跟随主题色，否则为 `#RRGGBB`）。
     pub pin_border_color: String,
@@ -257,6 +260,8 @@ pub struct AppConfig {
     pub default_window_snap: bool,
     pub hotkey_capture: String,
     pub hotkey_quick_copy: String,
+    /// 延迟截图全局快捷键对应的倒计时秒数（默认 3 秒）。
+    pub delayed_capture_secs: u32,
     /// 延迟截图的全局快捷键，留空表示未绑定。
     pub hotkey_delayed_capture: String,
     /// 截取全屏的全局快捷键，留空表示未绑定。
@@ -303,8 +308,7 @@ impl Default for AppConfig {
         Self {
             auto_save: false,
             save_dir: default_save_dir().to_string_lossy().into_owned(),
-            file_prefix: "RustPin".into(),
-            save_name_format: "datetime".into(),
+            save_name_template: DEFAULT_SAVE_NAME_TEMPLATE.into(),
             pin_card_style: "elevated".into(),
             pin_border_color: String::new(),
             pin_border_width: 1,
@@ -391,6 +395,7 @@ impl Default for AppConfig {
             default_window_snap: false,
             hotkey_capture: DEFAULT_CAPTURE_HOTKEY.into(),
             hotkey_quick_copy: DEFAULT_QUICK_COPY_HOTKEY.into(),
+            delayed_capture_secs: 3,
             hotkey_delayed_capture: String::new(),
             hotkey_fullscreen: String::new(),
             hotkey_record: String::new(),
@@ -665,22 +670,25 @@ impl AppConfig {
         }
     }
 
-    /// 按当前命名格式生成自动保存截图的文件名（不含目录）。
+    /// 按当前命名模板生成自动保存截图的文件名（不含目录）。
     pub fn format_auto_save_filename(&self) -> String {
-        let prefix = if self.file_prefix.trim().is_empty() {
-            "RustPin"
-        } else {
-            self.file_prefix.trim()
-        };
-        if self.save_name_format == "timestamp" {
-            let ts = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map(|d| d.as_secs())
-                .unwrap_or(0);
-            format!("{prefix}_{ts}.png")
-        } else {
-            format!("{prefix}_{}.png", local_datetime_stamp())
-        }
+        let stem = self.render_save_name_stem();
+        format!("{stem}.png")
+    }
+
+    /// 按当前命名模板生成录屏成品文件名（不含目录）。
+    pub fn format_record_filename(&self, ext: &str) -> String {
+        let stem = self.render_save_name_stem();
+        format!("{stem}_Record.{ext}")
+    }
+
+    fn render_save_name_stem(&self) -> String {
+        let local_stamp = local_datetime_stamp();
+        let unix_ts = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        render_save_name_template(&self.save_name_template, &local_stamp, unix_ts)
     }
     /// 计算当前配置对应的开机自启模式。
     pub fn effective_auto_start_mode(&self) -> AutoStartMode {
@@ -740,6 +748,166 @@ pub fn sync_auto_start_on_launch(cfg: &mut AppConfig) {
     }
 }
 
+/// 渲染文件名模板中的 `{{...}}` 日期时间占位符。
+///
+/// 支持：
+/// - 快捷别名：`{{date}}`、`{{time}}`、`{{datetime}}`、`{{timestamp}}`
+/// - 格式表达式（可自由组合，如 `{{YYYY-MM-DD_HH-mm-ss}}`、`{{YYYYMMDD_HHmmss}}`）：
+///   `YYYY`、`YY`、`MM`、`DD`、`HH`、`mm`、`ss`
+pub fn render_save_name_template(template: &str, local_stamp: &str, unix_ts: u64) -> String {
+    let tpl = if template.trim().is_empty() {
+        DEFAULT_SAVE_NAME_TEMPLATE
+    } else {
+        template.trim()
+    };
+    let (date, time) = local_stamp
+        .split_once('_')
+        .unwrap_or((local_stamp, "00-00-00"));
+    let mut date_parts = date.split('-');
+    let yyyy = date_parts.next().unwrap_or("0000");
+    let yy = yyyy.get(2..).unwrap_or(yyyy);
+    let mm = date_parts.next().unwrap_or("00");
+    let dd = date_parts.next().unwrap_or("00");
+    let mut time_parts = time.split('-');
+    let hh = time_parts.next().unwrap_or("00");
+    let min = time_parts.next().unwrap_or("00");
+    let ss = time_parts.next().unwrap_or("00");
+
+    let mut out = String::with_capacity(tpl.len() + 16);
+    let mut rest = tpl;
+    while let Some(start) = rest.find("{{") {
+        out.push_str(&rest[..start]);
+        let after_open = &rest[start + 2..];
+        let Some(end) = after_open.find("}}") else {
+            out.push_str(&rest[start..]);
+            rest = "";
+            break;
+        };
+        let raw_token = &after_open[..end];
+        let token = raw_token.trim();
+        match token {
+            "date" => out.push_str(date),
+            "time" => out.push_str(time),
+            "datetime" => out.push_str(local_stamp),
+            "timestamp" => out.push_str(&unix_ts.to_string()),
+            _ => {
+                if let Some(formatted) = format_datetime_token(token, yyyy, yy, mm, dd, hh, min, ss)
+                {
+                    out.push_str(&formatted);
+                } else {
+                    out.push_str("{{");
+                    out.push_str(raw_token);
+                    out.push_str("}}");
+                }
+            }
+        }
+        rest = &after_open[end + 2..];
+    }
+    out.push_str(rest);
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
+fn format_datetime_token(
+    token: &str,
+    yyyy: &str,
+    yy: &str,
+    mm: &str,
+    dd: &str,
+    hh: &str,
+    min: &str,
+    ss: &str,
+) -> Option<String> {
+    let mut out = String::with_capacity(token.len() + 8);
+    let mut matched = false;
+    let mut i = 0;
+    let bytes = token.as_bytes();
+    while i < bytes.len() {
+        let rem = &token[i..];
+        if rem.starts_with("YYYY") {
+            out.push_str(yyyy);
+            i += 4;
+            matched = true;
+        } else if rem.starts_with("YY") {
+            out.push_str(yy);
+            i += 2;
+            matched = true;
+        } else if rem.starts_with("MM") {
+            out.push_str(mm);
+            i += 2;
+            matched = true;
+        } else if rem.starts_with("DD") {
+            out.push_str(dd);
+            i += 2;
+            matched = true;
+        } else if rem.starts_with("HH") {
+            out.push_str(hh);
+            i += 2;
+            matched = true;
+        } else if rem.starts_with("mm") {
+            out.push_str(min);
+            i += 2;
+            matched = true;
+        } else if rem.starts_with("ss") {
+            out.push_str(ss);
+            i += 2;
+            matched = true;
+        } else if let Some(ch) = rem.chars().next() {
+            out.push(ch);
+            i += ch.len_utf8();
+        }
+    }
+    matched.then_some(out)
+}
+
+/// 延迟截图快捷键可选的倒计时秒数。
+pub const DELAYED_CAPTURE_OPTIONS: [u32; 7] = [1, 2, 3, 5, 10, 15, 30];
+
+/// 将延迟截图秒数映射为下拉框索引（未匹配时回退到 3 秒）。
+pub fn delayed_capture_secs_to_index(secs: u32) -> i32 {
+    DELAYED_CAPTURE_OPTIONS
+        .iter()
+        .position(|&s| s == secs)
+        .unwrap_or(2) as i32
+}
+
 fn default_save_dir() -> PathBuf {
     AppConfig::default_app_data_dir().join("pictures")
+}
+
+#[cfg(test)]
+mod save_name_tests {
+    use super::*;
+
+    #[test]
+    fn render_template_replaces_datetime_tokens() {
+        assert_eq!(
+            render_save_name_template(
+                DEFAULT_SAVE_NAME_TEMPLATE,
+                "2026-12-28_11-38-28",
+                1798429108
+            ),
+            "RustPin_2026-12-28_11-38-28"
+        );
+        assert_eq!(
+            render_save_name_template("RustPin_{{YYYYMMDD_HHmmss}}", "2026-12-28_11-38-28", 0),
+            "RustPin_20261228_113828"
+        );
+        assert_eq!(
+            render_save_name_template(
+                "Shot_{{date}}_{{time}}_{{timestamp}}",
+                "2026-12-28_11-38-28",
+                1798429108
+            ),
+            "Shot_2026-12-28_11-38-28_1798429108"
+        );
+        assert_eq!(
+            render_save_name_template("{{YYYY}}{{MM}}{{DD}}_{{unknown}}", "2026-12-28_11-38-28", 0),
+            "20261228_{{unknown}}"
+        );
+        assert_eq!(
+            render_save_name_template("", "2026-12-28_11-38-28", 0),
+            "RustPin_2026-12-28_11-38-28"
+        );
+    }
 }

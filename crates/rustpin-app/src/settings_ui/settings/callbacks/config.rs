@@ -211,6 +211,9 @@ pub(in crate::settings_ui::settings) fn bind_config_callbacks(
                         w.set_dark_mode(dark);
                         sync_palette(&w.global::<Palette>());
                         apply_window_dark_titlebar(w.window(), dark);
+                        crate::settings_ui::bridge::refresh_all_window_icons_on_slint_thread(
+                            &cfg.app_icon,
+                        );
                     }
                 }
                 "toolbar_radius_style" => {
@@ -228,8 +231,15 @@ pub(in crate::settings_ui::settings) fn bind_config_callbacks(
                         sync_toolbar_spec(&w.global::<ToolbarSpec>());
                     }
                 }
-                "save_name_format" => {
-                    cfg.save_name_format = if idx == 1 { "timestamp" } else { "datetime" }.into();
+                "delayed_capture_secs" => {
+                    let secs = crate::config::DELAYED_CAPTURE_OPTIONS
+                        .get(idx.max(0) as usize)
+                        .copied()
+                        .unwrap_or(3);
+                    cfg.delayed_capture_secs = secs;
+                    if let Some(w) = win_weak.upgrade() {
+                        crate::settings_ui::settings::sync::sync_shortcuts_to_ui(&w, &cfg);
+                    }
                 }
                 "ocr_engine" => {
                     cfg.ocr_engine = match idx {
@@ -329,7 +339,7 @@ pub(in crate::settings_ui::settings) fn bind_config_callbacks(
         win.on_config_string_changed(move |key, val| {
             let mut cfg = st.borrow_mut();
             match key.as_str() {
-                "file_prefix" => cfg.file_prefix = val.to_string(),
+                "save_name_template" => cfg.save_name_template = val.to_string(),
                 "save_dir" => cfg.save_dir = val.trim().to_string(),
                 "local_ocr_exe" => cfg.local_ocr_exe = val.trim().to_string(),
                 "local_ocr_dir" => cfg.local_ocr_dir = val.trim().to_string(),

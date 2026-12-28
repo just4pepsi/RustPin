@@ -178,7 +178,7 @@ pub(in crate::settings_ui::settings) fn bind_appearance_callbacks(
                     }
                 })
                 .unwrap_or(rustpin_platform::WindowHandle::NONE);
-            let filter = "图标/图片 (*.png;*.ico;*.jpg;*.jpeg;*.bmp;*.webp)\0*.png;*.ico;*.jpg;*.jpeg;*.bmp;*.webp\0所有文件 (*.*)\0*.*\0\0";
+            let filter = "图标/图片 (*.svg;*.png;*.ico;*.jpg;*.jpeg;*.bmp;*.webp)\0*.svg;*.png;*.ico;*.jpg;*.jpeg;*.bmp;*.webp\0所有文件 (*.*)\0*.*\0\0";
             let Some(picked) = rustpin_platform::pick_file_dialog(owner, "选择应用图标", filter, None)
             else {
                 return;
