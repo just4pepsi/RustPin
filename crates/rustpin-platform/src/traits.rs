@@ -50,6 +50,7 @@ pub struct SnapWindow {
 #[derive(Debug, Clone)]
 pub struct TrayMenuState<'a> {
     pub capture_hotkey: &'a str,
+    pub quick_copy_hotkey: Option<&'a str>,
     pub record_hotkey: Option<&'a str>,
     pub pin_hotkey: Option<&'a str>,
     pub toggle_pins_hotkey: Option<&'a str>,

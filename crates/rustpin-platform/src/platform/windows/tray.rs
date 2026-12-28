@@ -42,6 +42,7 @@ pub const CMD_RECORD_SCREEN: usize = 1016;
 pub const CMD_DEMO_CANVAS: usize = 1017;
 pub const CMD_IMAGE_EDITOR: usize = 1018;
 pub const CMD_OPEN_SAVE_DIR: usize = 1019;
+pub const CMD_QUICK_COPY_CAPTURE: usize = 1020;
 pub const CMD_RECENT_COLOR_BASE: usize = 1100;
 
 pub struct TrayIcon {
@@ -158,6 +159,7 @@ impl TrayHandle for TrayIcon {
     fn show_context_menu(owner: WindowHandle, state: &TrayMenuState<'_>) {
         let hwnd = to_hwnd(owner);
         let capture_hotkey = state.capture_hotkey;
+        let quick_copy_hotkey = state.quick_copy_hotkey;
         let record_hotkey = state.record_hotkey;
         let toggle_pins_hotkey = state.toggle_pins_hotkey;
         let pins_hidden = state.pins_hidden;
@@ -219,6 +221,12 @@ impl TrayHandle for TrayIcon {
                 }
                 .encode_utf16()
                 .collect();
+            let quick_copy_label: Vec<u16> = match quick_copy_hotkey {
+                Some(k) if !k.trim().is_empty() => format!("截图并复制\t{k}\0"),
+                _ => "截图并复制\0".to_string(),
+            }
+            .encode_utf16()
+            .collect();
             let fullscreen_label: Vec<u16> = "截取全屏\0".encode_utf16().collect();
             let record_label: Vec<u16> = match record_hotkey {
                 Some(k) if !k.trim().is_empty() => format!("屏幕录制\t{k}\0"),
@@ -251,6 +259,12 @@ impl TrayHandle for TrayIcon {
             let exit_label: Vec<u16> = "退出\0".encode_utf16().collect();
 
             let _ = AppendMenuW(menu, MF_STRING, CMD_CAPTURE, PCWSTR(capture_label.as_ptr()));
+            let _ = AppendMenuW(
+                menu,
+                MF_STRING,
+                CMD_QUICK_COPY_CAPTURE,
+                PCWSTR(quick_copy_label.as_ptr()),
+            );
             if let Ok(delay_menu) = CreatePopupMenu() {
                 for (index, seconds) in CAPTURE_DELAY_SECONDS.iter().enumerate() {
                     let label = HSTRING::from(format!("{seconds} 秒"));

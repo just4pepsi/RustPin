@@ -3,14 +3,18 @@
 
 #[cfg(target_os = "windows")]
 mod imp {
-    use rustpin_platform::{PlatformError, WindowHandle, WM_TRAY_ICON};
+    use rustpin_capture::capture_desktop;
+    use rustpin_platform::{
+        enumerate_monitors, PlatformError, WindowHandle, HOTKEY_CAPTURE_ID, HOTKEY_FULLSCREEN_ID,
+        HOTKEY_QUICK_COPY_ID, HOTKEY_RECORD_ID, WM_TRAY_ICON,
+    };
     use windows::core::w;
     use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DefWindowProcW, DestroyWindow, RegisterClassW, WM_CLIPBOARDUPDATE,
-        WM_COMMAND, WM_HOTKEY, WM_LBUTTONUP, WM_POWERBROADCAST, WM_RBUTTONUP, WM_SETTINGCHANGE,
-        WM_TIMECHANGE, WNDCLASSW, WS_EX_TOOLWINDOW, WS_POPUP,
+        CreateWindowExW, DefWindowProcW, DestroyWindow, EndMenu, RegisterClassW,
+        WM_CLIPBOARDUPDATE, WM_COMMAND, WM_HOTKEY, WM_LBUTTONUP, WM_POWERBROADCAST, WM_RBUTTONUP,
+        WM_SETTINGCHANGE, WM_TIMECHANGE, WNDCLASSW, WS_EX_TOOLWINDOW, WS_POPUP,
     };
 
     use crate::app_events;
@@ -75,7 +79,37 @@ mod imp {
     ) -> LRESULT {
         match msg {
             WM_HOTKEY => {
-                controller_bus::send(ControllerMsg::HotkeyPressed(wparam.0 as i32));
+                let id = wparam.0 as i32;
+                let needs_snapshot = matches!(
+                    id,
+                    HOTKEY_CAPTURE_ID
+                        | HOTKEY_QUICK_COPY_ID
+                        | HOTKEY_FULLSCREEN_ID
+                        | HOTKEY_RECORD_ID
+                );
+                if crate::app::dispatch::is_tray_menu_open() {
+                    if needs_snapshot && !crate::settings_ui::is_recording_hotkey() {
+                        // 趁托盘右键菜单仍显示在屏幕上先截取桌面快照，再关闭菜单唤醒主事件循环，
+                        // 使 F1 / F4 等快捷键可以直接截下托盘菜单本身。
+                        if let Ok(monitors) = enumerate_monitors() {
+                            if !monitors.is_empty() {
+                                if let Ok(snapshot) = capture_desktop(&monitors) {
+                                    controller_bus::send(
+                                        ControllerMsg::HotkeyPressedWithSnapshot {
+                                            id,
+                                            monitors,
+                                            snapshot,
+                                        },
+                                    );
+                                    let _ = EndMenu();
+                                    return LRESULT(0);
+                                }
+                            }
+                        }
+                    }
+                    let _ = EndMenu();
+                }
+                controller_bus::send(ControllerMsg::HotkeyPressed(id));
                 LRESULT(0)
             }
             WM_TRAY_ICON => {

@@ -327,6 +327,14 @@ impl AppController {
                 return;
             }
         };
+        self.capture_fullscreen_with_snapshot(monitors, snapshot);
+    }
+
+    pub(super) fn capture_fullscreen_with_snapshot(
+        &mut self,
+        monitors: Vec<rustpin_core::MonitorInfo>,
+        snapshot: CapturedFrame,
+    ) {
         let target_bounds = {
             let cursor = current_cursor_pos_fallback(&monitors);
             monitors
@@ -406,7 +414,57 @@ impl AppController {
             }
         };
         let capture_ms = t1.elapsed().as_millis();
+        self.start_overlay_with_snapshot_timed(
+            monitors,
+            snapshot,
+            quick_copy_mode,
+            record_select_mode,
+            demo_canvas_mode,
+            started,
+            monitors_ms,
+            capture_ms,
+        );
+    }
 
+    pub(super) fn start_overlay_with_snapshot(
+        &mut self,
+        monitors: Vec<rustpin_core::MonitorInfo>,
+        snapshot: CapturedFrame,
+        quick_copy_mode: bool,
+        record_select_mode: bool,
+    ) {
+        let had_delay = self.delayed_capture_at.take().is_some();
+        if had_delay {
+            self.delayed_capture_timer.stop();
+        }
+        if self.overlay.is_some() {
+            return;
+        }
+        let now = Instant::now();
+        self.start_overlay_with_snapshot_timed(
+            monitors,
+            snapshot,
+            quick_copy_mode,
+            record_select_mode,
+            false,
+            now,
+            0,
+            0,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn start_overlay_with_snapshot_timed(
+        &mut self,
+        monitors: Vec<rustpin_core::MonitorInfo>,
+        snapshot: CapturedFrame,
+        quick_copy_mode: bool,
+        record_select_mode: bool,
+        demo_canvas_mode: bool,
+        started: Instant,
+        monitors_ms: u128,
+        capture_ms: u128,
+    ) {
         let t2 = Instant::now();
         let snap_rects = enumerate_visible_windows(snapshot.bounds);
         let windows_ms = t2.elapsed().as_millis();

@@ -18,6 +18,27 @@ use crate::{
     toast, translate_ui, update_schedule, updater,
 };
 
+static TRAY_MENU_OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(super) fn is_tray_menu_open() -> bool {
+    TRAY_MENU_OPEN.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+struct TrayMenuGuard;
+
+impl TrayMenuGuard {
+    fn enter() -> Self {
+        TRAY_MENU_OPEN.store(true, std::sync::atomic::Ordering::SeqCst);
+        Self
+    }
+}
+
+impl Drop for TrayMenuGuard {
+    fn drop(&mut self) {
+        TRAY_MENU_OPEN.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
 pub(super) fn drain_controller_bus() {
     for msg in controller_bus::drain() {
         dispatch_controller_msg(msg);
@@ -43,10 +64,12 @@ fn dispatch_controller_msg(msg: ControllerMsg) {
                 )
             });
             if let Some((owner, capture_summary, active, colors, available_tag)) = snapshot {
+                let _guard = TrayMenuGuard::enter();
                 TrayIcon::show_context_menu(
                     owner,
                     &TrayMenuState {
                         capture_hotkey: &capture_summary,
+                        quick_copy_hotkey: active.quick_copy.as_deref(),
                         record_hotkey: active.record.as_deref(),
                         pin_hotkey: active.pin.as_deref(),
                         toggle_pins_hotkey: active.toggle_pins.as_deref(),
@@ -79,6 +102,46 @@ fn dispatch_controller_msg(msg: ControllerMsg) {
             }
             if let Some(event) = app_events::hotkey_id_to_event(id) {
                 dispatch_app_event(event);
+            }
+        }
+        ControllerMsg::HotkeyPressedWithSnapshot {
+            id,
+            monitors,
+            snapshot,
+        } => {
+            if settings_ui::is_recording_hotkey() {
+                return;
+            }
+            match id {
+                rustpin_platform::HOTKEY_CAPTURE_ID => {
+                    with_controller_mut(|c| {
+                        c.start_overlay_with_snapshot(monitors, snapshot, false, false);
+                    });
+                }
+                rustpin_platform::HOTKEY_QUICK_COPY_ID => {
+                    with_controller_mut(|c| {
+                        c.start_overlay_with_snapshot(monitors, snapshot, true, false);
+                    });
+                }
+                rustpin_platform::HOTKEY_RECORD_ID => {
+                    with_controller_mut(|c| {
+                        if record_ui::is_active() {
+                            toast::show_pill_error("当前正在录屏，请先结束当前录制".into());
+                        } else {
+                            c.start_overlay_with_snapshot(monitors, snapshot, false, true);
+                        }
+                    });
+                }
+                rustpin_platform::HOTKEY_FULLSCREEN_ID => {
+                    with_controller_mut(|c| {
+                        c.capture_fullscreen_with_snapshot(monitors, snapshot);
+                    });
+                }
+                _ => {
+                    if let Some(event) = app_events::hotkey_id_to_event(id) {
+                        dispatch_app_event(event);
+                    }
+                }
             }
         }
         ControllerMsg::SystemThemeChanged => {

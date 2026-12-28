@@ -20,6 +20,11 @@ pub(crate) enum ControllerMsg {
     TrayLeftClick,
     TrayRightClick,
     HotkeyPressed(i32),
+    HotkeyPressedWithSnapshot {
+        id: i32,
+        monitors: Vec<rustpin_core::MonitorInfo>,
+        snapshot: CapturedFrame,
+    },
     SystemThemeChanged,
     SystemTimeOrPowerChanged,
     CaptureDone,
