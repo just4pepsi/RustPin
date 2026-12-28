@@ -79,6 +79,7 @@ export component TranslateWindow inherits Window {
     in-out property <bool> has-words: false;
     in-out property <bool> has-source-text: false;
     in-out property <bool> has-translated-text: false;
+    in-out property <bool> source-edited: false;
     in-out property <bool> trans-failed: false;
     in-out property <bool> ocr-loading: true;
     in-out property <bool> trans-loading: false;
@@ -96,6 +97,7 @@ export component TranslateWindow inherits Window {
     in-out property <float> drag-nw: 0.0;
     in-out property <float> drag-nh: 0.0;
 
+    callback source-text-edited(string);
     callback copy-selection();
     callback copy-source();
     callback copy-translated();
@@ -315,7 +317,7 @@ export component TranslateWindow inherits Window {
                     spacing: 8px;
 
                     Text {
-                        text: "识别原文";
+                        text: "识别原文 · 可直接修改";
                         font-size: 13px;
                         font-weight: 700;
                         color: Palette.text-primary;
@@ -348,13 +350,14 @@ export component TranslateWindow inherits Window {
                     src-input := TextInput {
                         width: parent.width - 16px;
                         text: root.source-text;
-                        read-only: true;
+                        read-only: root.ocr-loading;
                         single-line: false;
                         wrap: word-wrap;
                         font-size: 14px;
                         color: Palette.text-primary;
                         selection-background-color: Palette.accent.with-alpha(0.32);
                         selection-foreground-color: Palette.text-primary;
+                        edited => { root.source-text-edited(src-input.text); }
                     }
                 }
             }
@@ -487,7 +490,9 @@ export component TranslateWindow inherits Window {
 
                 ActionButton {
                     y: (parent.height - self.height) / 2;
-                    text: root.show-translation-pane ? "隐藏译文" : "显示译文";
+                    text: root.source-edited && root.show-translation-pane
+                        ? "重新翻译"
+                        : (root.show-translation-pane ? "隐藏译文" : "显示译文");
                     enabled-btn: root.has-words;
                     min-w: 88px;
                     btn-h: 34px;

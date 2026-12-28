@@ -84,6 +84,7 @@ pub(crate) struct TranslateState {
     pub show_translation_pane: bool,
     pub show_translation_overlay: bool,
     pub source_full_text: String,
+    pub source_edited: bool,
     pub full_translated: String,
     pub line_translations: Vec<String>,
     pub toast: Option<&'static str>,
@@ -111,6 +112,7 @@ impl TranslateState {
             show_translation_pane: false,
             show_translation_overlay: false,
             source_full_text: String::new(),
+            source_edited: false,
             full_translated: String::new(),
             line_translations: Vec::new(),
             toast: None,
@@ -152,6 +154,7 @@ impl TranslateState {
                 }
                 self.selected_words = vec![false; self.words.len()];
                 self.source_full_text = res.full_text();
+                self.source_edited = false;
                 self.lines = res.lines;
                 self.ocr_error = None;
             }
@@ -159,6 +162,16 @@ impl TranslateState {
                 self.ocr_error = Some(err);
             }
         }
+    }
+
+    /// 用户在对照弹窗中直接修改识别原文：后续复制、翻译均以编辑后文本为准。
+    pub(crate) fn set_edited_source_text(&mut self, text: String) {
+        self.source_full_text = text;
+        self.source_edited = true;
+        self.full_translated.clear();
+        self.line_translations.clear();
+        self.trans_failed = false;
+        self.toast = None;
     }
 
     pub(crate) fn apply_translation_result(&mut self, result: Result<TranslationOutput, String>) {
@@ -277,7 +290,9 @@ impl TranslateState {
     }
 
     pub(crate) fn has_selection(&self) -> bool {
-        if self.trans_overlay_active() {
+        if self.source_edited && !self.trans_overlay_active() {
+            false
+        } else if self.trans_overlay_active() {
             self.selected_trans_lines.iter().any(|&s| s)
         } else {
             self.selected_words.iter().any(|&s| s)
@@ -285,6 +300,9 @@ impl TranslateState {
     }
 
     pub(crate) fn selected_text(&self) -> String {
+        if self.source_edited && !self.trans_overlay_active() {
+            return self.source_full_text.clone();
+        }
         if self.trans_overlay_active() {
             let boxes = self.overlay_trans_boxes();
             if boxes.is_empty() || !self.selected_trans_lines.iter().any(|&s| s) {
@@ -341,7 +359,9 @@ impl TranslateState {
     }
 
     pub(crate) fn copy_button_label(&self) -> &'static str {
-        if self.has_selection() {
+        if self.source_edited && !self.trans_overlay_active() {
+            "复制全文"
+        } else if self.has_selection() {
             "复制选中"
         } else if self.trans_overlay_active() {
             "复制译文"
@@ -497,6 +517,11 @@ impl TranslateState {
             (format!("识别失败：{err}"), true)
         } else if self.lines.is_empty() {
             ("未在截图中识别到文字".to_string(), false)
+        } else if self.source_edited && !self.trans_overlay_active() {
+            (
+                "原文已手动修改 · 复制与翻译将使用修改后文本".to_string(),
+                false,
+            )
         } else if self.trans_overlay_active() {
             ("译文已覆盖 · 点击或拖拽译文块即可复制".to_string(), false)
         } else {

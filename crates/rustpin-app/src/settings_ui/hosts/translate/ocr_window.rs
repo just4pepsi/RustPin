@@ -39,6 +39,7 @@ fn sync_translate_ui(win: &TranslateWindow, st: &crate::translate_ui::TranslateS
     win.set_window_title(title.into());
     win.set_has_words(st.has_words());
     win.set_has_source_text(!st.source_full_text.trim().is_empty());
+    win.set_source_edited(st.source_edited);
     win.set_has_translated_text(!st.trans_failed && !st.full_translated.trim().is_empty());
     win.set_trans_failed(st.trans_failed);
     win.set_ocr_loading(st.ocr_loading);
@@ -216,6 +217,28 @@ pub(in crate::settings_ui) fn open_translate_on_slint_thread(req: TranslateOpenR
     {
         let weak = win.as_weak();
         let st_rc = state_rc.clone();
+        win.on_source_text_edited(move |text| {
+            let mut st = st_rc.borrow_mut();
+            if st.ocr_loading {
+                return;
+            }
+            st.set_edited_source_text(text.into());
+            // 不调用 sync_translate_ui，避免回写 source-text 打断输入光标。
+            if let Some(w) = weak.upgrade() {
+                w.set_source_edited(st.source_edited);
+                w.set_has_source_text(!st.source_full_text.trim().is_empty());
+                w.set_has_translated_text(false);
+                w.set_copy_btn_label(st.copy_button_label().into());
+                let (status_text, is_err) = st.status_info();
+                w.set_status_text(status_text.into());
+                w.set_status_is_error(is_err);
+                w.set_toast_text("".into());
+            }
+        });
+    }
+    {
+        let weak = win.as_weak();
+        let st_rc = state_rc.clone();
         win.on_copy_selection(move || {
             let mut st = st_rc.borrow_mut();
             let text = st.selected_text();
@@ -264,10 +287,15 @@ pub(in crate::settings_ui) fn open_translate_on_slint_thread(req: TranslateOpenR
         win.on_toggle_translate(move || {
             let mut st = st_rc.borrow_mut();
             if !st.source_full_text.trim().is_empty() {
-                st.show_translation_pane = !st.show_translation_pane;
-                if st.show_translation_pane {
-                    st.show_compare_pane = true;
-                    spawn_translate_worker(id, &mut st, false);
+                if st.show_translation_pane && st.source_edited {
+                    // 原文已手工修改：直接按新文本重新翻译，不关闭译文面板。
+                    spawn_translate_worker(id, &mut st, true);
+                } else {
+                    st.show_translation_pane = !st.show_translation_pane;
+                    if st.show_translation_pane {
+                        st.show_compare_pane = true;
+                        spawn_translate_worker(id, &mut st, false);
+                    }
                 }
                 st.toast = None;
                 if let Some(w) = weak.upgrade() {

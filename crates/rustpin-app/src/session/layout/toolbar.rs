@@ -521,7 +521,8 @@ impl CaptureSession {
             }
             ToolbarAction::CopyText => {
                 self.toolbar_menu = ToolbarMenu::None;
-                self.confirm_copy_text()
+                // 工具栏「文字识别」直接打开可编辑的左图右文对照弹窗，方便核对并修正识别结果。
+                self.confirm_translate()
             }
             ToolbarAction::Translate => {
                 self.toolbar_menu = ToolbarMenu::None;
