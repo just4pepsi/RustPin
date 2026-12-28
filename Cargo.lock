@@ -4465,7 +4465,7 @@ dependencies = [
 
 [[package]]
 name = "rustpin-app"
-version = "0.4.1"
+version = "1.0.0"
 dependencies = [
  "parley",
  "png",
@@ -4487,7 +4487,7 @@ dependencies = [
 
 [[package]]
 name = "rustpin-capture"
-version = "0.4.1"
+version = "1.0.0"
 dependencies = [
  "rustpin-core",
  "thiserror 2.0.21",
@@ -4498,7 +4498,7 @@ dependencies = [
 
 [[package]]
 name = "rustpin-core"
-version = "0.4.1"
+version = "1.0.0"
 dependencies = [
  "png",
  "thiserror 2.0.21",
@@ -4506,7 +4506,7 @@ dependencies = [
 
 [[package]]
 name = "rustpin-ocr"
-version = "0.4.1"
+version = "1.0.0"
 dependencies = [
  "ort",
  "rqrr",
@@ -4518,7 +4518,7 @@ dependencies = [
 
 [[package]]
 name = "rustpin-platform"
-version = "0.4.1"
+version = "1.0.0"
 dependencies = [
  "arboard",
  "global-hotkey",
@@ -4534,7 +4534,7 @@ dependencies = [
 
 [[package]]
 name = "rustpin-recorder"
-version = "0.4.1"
+version = "1.0.0"
 dependencies = [
  "rustpin-core",
  "tracing",
@@ -4543,7 +4543,7 @@ dependencies = [
 
 [[package]]
 name = "rustpin-stitch"
-version = "0.4.1"
+version = "1.0.0"
 dependencies = [
  "rustpin-core",
 ]
