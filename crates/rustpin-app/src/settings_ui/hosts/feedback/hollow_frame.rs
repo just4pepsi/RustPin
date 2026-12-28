@@ -7,6 +7,8 @@
 //! - 非 Windows 端继续复用 [`HollowEdgeWindow`] 保持跨平台兼容。
 
 use rustpin_core::{PhysicalRect, Rgba};
+#[cfg(not(target_os = "windows"))]
+use slint::Color;
 
 use crate::settings_ui::bridge::*;
 

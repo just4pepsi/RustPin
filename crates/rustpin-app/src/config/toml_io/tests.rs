@@ -75,7 +75,7 @@ fn round_trips_appearance_fields_and_clamps_bounds() {
         vec!["record_screen".to_string(), "long_screenshot".to_string()]
     );
     assert_eq!(parsed_tb.record_toolbar_order[0], "pen");
-    assert_eq!(parsed_tb.record_toolbar_order.len(), 12);
+    assert_eq!(parsed_tb.record_toolbar_order.len(), 11);
     assert_eq!(
         parsed_tb.record_toolbar_hidden,
         vec!["polyline".to_string()]

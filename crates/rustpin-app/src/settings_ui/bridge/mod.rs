@@ -25,6 +25,7 @@ pub(in crate::settings_ui) use crate::controller_bus::{self, ControllerMsg};
 pub(in crate::settings_ui) use crate::theme;
 
 pub(in crate::settings_ui) use super::hosts::feedback::hollow_frame;
+#[cfg(target_os = "windows")]
 pub(in crate::settings_ui) use super::hosts::pin;
 pub(in crate::settings_ui) use super::settings::settings_helpers::open_url;
 pub(in crate::settings_ui) use super::{
@@ -63,7 +64,7 @@ pub(in crate::settings_ui) use super::hosts::translate::ocr_window::bgra_to_slin
 pub(in crate::settings_ui) use dispatch::drain_ui_cmds;
 pub(in crate::settings_ui) use win32::{
     apply_window_app_icon, apply_window_dark_titlebar, refresh_all_window_icons_on_slint_thread,
-    sync_palette, sync_toolbar_spec,
+    select_slint_backend, sync_palette, sync_toolbar_spec,
 };
 
 pub(in crate::settings_ui) const REPO_URL: &str = "https://github.com/just4pepsi/RustPin";
@@ -637,7 +638,7 @@ fn init_slint_ctx_on_current_thread() {
         if slot.borrow().is_some() {
             return;
         }
-        let _ = slint::BackendSelector::new().select();
+        select_slint_backend();
         let mut overlay_pool = Vec::new();
         if let Some(pooled) = PooledOverlayWindow::create_prewarmed() {
             overlay_pool.push(pooled);

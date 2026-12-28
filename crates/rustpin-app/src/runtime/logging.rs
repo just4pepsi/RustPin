@@ -140,12 +140,30 @@ impl Subscriber for LiteSubscriber {
     fn exit(&self, _span: &Id) {}
 }
 
-/// 注册全局轻量级日志订阅器。
+/// 注册全局轻量级日志订阅器与 Panic 落盘钩子。
 pub fn init_logging() {
     let subscriber = LiteSubscriber {
         file_lock: Mutex::new(()),
     };
     let _ = tracing::subscriber::set_global_default(subscriber);
+
+    // Release 构建启用 `panic = "abort"`，安装全局 panic hook 确保闪退前将错误原因与位置写入日志文件。
+    let prev_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let payload = if let Some(s) = info.payload().downcast_ref::<&str>() {
+            (*s).to_string()
+        } else if let Some(s) = info.payload().downcast_ref::<String>() {
+            s.clone()
+        } else {
+            "unknown panic payload".to_string()
+        };
+        let location = info
+            .location()
+            .map(|loc| format!("{}:{}:{}", loc.file(), loc.line(), loc.column()))
+            .unwrap_or_else(|| "<unknown>".to_string());
+        tracing::error!("未捕获 Panic ({location}): {payload}");
+        prev_hook(info);
+    }));
 }
 
 /// 获取当前数据目录下的日志文件夹路径（`<data_dir>\logs`）。

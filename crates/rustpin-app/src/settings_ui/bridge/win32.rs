@@ -1,6 +1,8 @@
-//! Slint 窗口调色板、工具栏规格同步与 Windows 标题栏深浅色/应用图标辅助。
+//! Slint 窗口调色板、工具栏规格同步、渲染后端预检与 Windows 标题栏深浅色/应用图标辅助。
 
 use slint::{Color, ComponentHandle};
+#[cfg(target_os = "windows")]
+use tracing::warn;
 #[cfg(target_os = "windows")]
 use windows::Win32::Foundation::HWND;
 
@@ -8,6 +10,227 @@ use super::{Palette, ToolbarSpec, SLINT_CTX};
 #[cfg(target_os = "windows")]
 use crate::settings_ui::hosts::pin::native_hwnd;
 use crate::theme;
+
+/// 初始化并选择 Slint 渲染后端。
+///
+/// 在 Windows 上先预检本机 WGL / OpenGL 3.0+ 与 FemtoVG 必需扩展；
+/// 若处于 Win10 旧显卡驱动、基础显示适配器、虚拟机或远程桌面等 OpenGL 不可用/不完整环境，
+/// 自动切换至 `software` 渲染器，避免打开设置、OCR 或贴图窗口时因 OpenGL 上下文失败而闪退。
+pub(in crate::settings_ui) fn select_slint_backend() {
+    if std::env::var_os("SLINT_BACKEND").is_some() {
+        let _ = slint::BackendSelector::new().select();
+        return;
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        if let Err(reason) = probe_femtovg_opengl_support() {
+            warn!("OpenGL/FemtoVG 预检未通过（{reason}），自动切换至 Slint 软件渲染器");
+            if let Err(err) = slint::BackendSelector::new()
+                .renderer_name("software".into())
+                .select()
+            {
+                warn!("切换 Slint 软件渲染器失败，回退默认后端: {err}");
+                let _ = slint::BackendSelector::new().select();
+            }
+            return;
+        }
+    }
+
+    let _ = slint::BackendSelector::new().select();
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn validate_opengl_strings(version: Option<&str>, renderer: Option<&str>) -> Result<(), String> {
+    if let Some(rend) = renderer {
+        let lower = rend.to_ascii_lowercase();
+        if lower.contains("gdi generic") {
+            return Err(format!("检测到系统软件回退驱动: {rend}"));
+        }
+    }
+
+    let Some(ver) = version.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Err("无法读取 GL_VERSION".into());
+    };
+    let token = ver.split_whitespace().next().unwrap_or("");
+    let mut parts = token.split('.');
+    let major = parts
+        .next()
+        .and_then(|s| s.parse::<u32>().ok())
+        .ok_or_else(|| format!("无法解析 OpenGL 版本号: {ver}"))?;
+    let minor = parts
+        .next()
+        .and_then(|s| s.parse::<u32>().ok())
+        .unwrap_or(0);
+
+    // FemtoVG 依赖现代 OpenGL（着色器/VAO/FBO），Win10 上 1.x/2.x 旧驱动极易在建窗或首帧绘制时失败退出。
+    if major < 3 {
+        return Err(format!(
+            "OpenGL 版本过低 ({major}.{minor}，需要 >= 3.0): {ver}"
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "windows")]
+fn is_valid_gl_proc(addr: usize) -> bool {
+    !matches!(addr, 0 | 1 | 2 | 3 | usize::MAX)
+}
+
+#[cfg(target_os = "windows")]
+fn probe_femtovg_opengl_support() -> Result<(), String> {
+    use std::ffi::{c_char, CStr};
+    use std::mem::size_of;
+
+    use windows::core::{s, w, PCSTR};
+    use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
+    use windows::Win32::Graphics::Gdi::{GetDC, ReleaseDC, HDC};
+    use windows::Win32::Graphics::OpenGL::{
+        glGetString, wglCreateContext, wglDeleteContext, wglGetCurrentContext, wglGetCurrentDC,
+        wglGetProcAddress, wglMakeCurrent, ChoosePixelFormat, SetPixelFormat, GL_RENDERER,
+        GL_VERSION, HGLRC, PFD_DOUBLEBUFFER, PFD_DRAW_TO_WINDOW, PFD_MAIN_PLANE,
+        PFD_SUPPORT_OPENGL, PFD_TYPE_RGBA, PIXELFORMATDESCRIPTOR,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DefWindowProcW, DestroyWindow, RegisterClassW, UnregisterClassW, CS_OWNDC,
+        WINDOW_EX_STYLE, WNDCLASSW, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_OVERLAPPED,
+    };
+
+    unsafe extern "system" fn probe_wnd_proc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        DefWindowProcW(hwnd, msg, wparam, lparam)
+    }
+
+    struct ProbeWindowGuard {
+        hwnd: HWND,
+        hdc: HDC,
+        hglrc: HGLRC,
+        prev_dc: HDC,
+        prev_ctx: HGLRC,
+        class_registered: bool,
+    }
+
+    impl Drop for ProbeWindowGuard {
+        fn drop(&mut self) {
+            unsafe {
+                if !self.hglrc.is_invalid() {
+                    let _ = wglMakeCurrent(self.prev_dc, self.prev_ctx);
+                    let _ = wglDeleteContext(self.hglrc);
+                }
+                if !self.hdc.is_invalid() && !self.hwnd.is_invalid() {
+                    let _ = ReleaseDC(self.hwnd, self.hdc);
+                }
+                if !self.hwnd.is_invalid() {
+                    let _ = DestroyWindow(self.hwnd);
+                }
+                if self.class_registered {
+                    let _ = UnregisterClassW(w!("RustPinOpenGLProbe"), None);
+                }
+            }
+        }
+    }
+
+    unsafe {
+        let class_name = w!("RustPinOpenGLProbe");
+        let wc = WNDCLASSW {
+            style: CS_OWNDC,
+            lpfnWndProc: Some(probe_wnd_proc),
+            lpszClassName: class_name,
+            ..Default::default()
+        };
+        let atom = RegisterClassW(&wc);
+        let mut guard = ProbeWindowGuard {
+            hwnd: HWND::default(),
+            hdc: HDC::default(),
+            hglrc: HGLRC::default(),
+            prev_dc: wglGetCurrentDC(),
+            prev_ctx: wglGetCurrentContext(),
+            class_registered: atom != 0,
+        };
+
+        let hwnd = CreateWindowExW(
+            WINDOW_EX_STYLE::default(),
+            class_name,
+            w!(""),
+            WS_OVERLAPPED | WS_CLIPCHILDREN | WS_CLIPSIBLINGS,
+            0,
+            0,
+            1,
+            1,
+            None,
+            None,
+            None,
+            None,
+        )
+        .map_err(|e| format!("创建 OpenGL 预检窗口失败: {e}"))?;
+        guard.hwnd = hwnd;
+
+        let hdc = GetDC(hwnd);
+        if hdc.is_invalid() {
+            return Err("获取预检窗口 DC 失败".into());
+        }
+        guard.hdc = hdc;
+
+        let pfd = PIXELFORMATDESCRIPTOR {
+            nSize: size_of::<PIXELFORMATDESCRIPTOR>() as u16,
+            nVersion: 1,
+            dwFlags: PFD_DRAW_TO_WINDOW | PFD_SUPPORT_OPENGL | PFD_DOUBLEBUFFER,
+            iPixelType: PFD_TYPE_RGBA,
+            cColorBits: 32,
+            cAlphaBits: 8,
+            cDepthBits: 24,
+            cStencilBits: 8,
+            iLayerType: PFD_MAIN_PLANE.0 as u8,
+            ..Default::default()
+        };
+        let pf = ChoosePixelFormat(hdc, &pfd);
+        if pf == 0 {
+            return Err("ChoosePixelFormat 返回 0".into());
+        }
+        SetPixelFormat(hdc, pf, &pfd).map_err(|e| format!("SetPixelFormat 失败: {e}"))?;
+
+        let hglrc = wglCreateContext(hdc).map_err(|e| format!("wglCreateContext 失败: {e}"))?;
+        guard.hglrc = hglrc;
+
+        wglMakeCurrent(hdc, hglrc).map_err(|e| format!("wglMakeCurrent 失败: {e}"))?;
+
+        let ver_ptr = glGetString(GL_VERSION);
+        let rend_ptr = glGetString(GL_RENDERER);
+        let version = (!ver_ptr.is_null()).then(|| {
+            CStr::from_ptr(ver_ptr as *const c_char)
+                .to_string_lossy()
+                .into_owned()
+        });
+        let renderer = (!rend_ptr.is_null()).then(|| {
+            CStr::from_ptr(rend_ptr as *const c_char)
+                .to_string_lossy()
+                .into_owned()
+        });
+
+        validate_opengl_strings(version.as_deref(), renderer.as_deref())?;
+
+        const REQUIRED_PROCS: &[(&str, PCSTR)] = &[
+            ("glCreateShader", s!("glCreateShader")),
+            ("glCreateProgram", s!("glCreateProgram")),
+            ("glGenVertexArrays", s!("glGenVertexArrays")),
+            ("glGenFramebuffers", s!("glGenFramebuffers")),
+            ("glBindFramebuffer", s!("glBindFramebuffer")),
+            ("glActiveTexture", s!("glActiveTexture")),
+        ];
+        for (name, proc_name) in REQUIRED_PROCS {
+            let addr = wglGetProcAddress(*proc_name).map_or(0, |f| f as usize);
+            if !is_valid_gl_proc(addr) {
+                return Err(format!("缺少 FemtoVG 必需 OpenGL 入口点: {name}"));
+            }
+        }
+
+        Ok(())
+    }
+}
 
 #[inline]
 fn rgba_to_slint(c: rustpin_core::Rgba) -> Color {
@@ -133,4 +356,27 @@ pub(in crate::settings_ui) fn sync_toolbar_spec(spec: &ToolbarSpec<'_>) {
     spec.set_bar_radius(t.bar_radius);
     spec.set_btn_radius(t.btn_radius);
     spec.set_chip_h(t.chip_h as f32);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::validate_opengl_strings;
+
+    #[test]
+    fn accepts_modern_hardware_opengl_and_rejects_legacy_or_gdi_generic() {
+        assert!(validate_opengl_strings(
+            Some("4.6.0 NVIDIA 560.94"),
+            Some("NVIDIA GeForce RTX 4060/PCIe/SSE2")
+        )
+        .is_ok());
+        assert!(validate_opengl_strings(
+            Some("3.3.0 - Build 27.20.100.8681"),
+            Some("Intel(R) UHD Graphics 630")
+        )
+        .is_ok());
+        assert!(validate_opengl_strings(Some("1.1.0"), Some("GDI Generic")).is_err());
+        assert!(validate_opengl_strings(Some("4.6.0"), Some("Microsoft GDI Generic")).is_err());
+        assert!(validate_opengl_strings(Some("2.1.0"), Some("Legacy GPU")).is_err());
+        assert!(validate_opengl_strings(None, Some("Unknown")).is_err());
+    }
 }

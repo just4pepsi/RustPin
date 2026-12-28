@@ -72,7 +72,7 @@ pub fn render_monitor_incremental(
     // 1: 选区/吸附边框、8 点手柄、尺寸胶囊及圆角/持续刷新按钮层
     let region_target = session.region_frame();
     if let Some((rect, with_handles)) = region_target {
-        let show_pill = session.size_editor.is_none();
+        let show_pill = session.size_editor.is_none() && !session.ocr_overlay.is_ready();
         let with_actions = with_handles && !session.quick_copy_mode;
         let popover_open = with_actions && show_pill && session.corner_radius_popover_open;
         let hovered_top_btn = session
@@ -617,7 +617,7 @@ pub fn render_monitor_incremental(
 
     if redraw[LAYER_REGION] {
         if let Some((rect, with_handles)) = region_target {
-            let show_pill = session.size_editor.is_none();
+            let show_pill = session.size_editor.is_none() && !session.ocr_overlay.is_ready();
             let with_actions = with_handles && !session.quick_copy_mode;
             let show_refresh_tooltip = with_actions
                 && show_pill

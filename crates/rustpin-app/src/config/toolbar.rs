@@ -55,11 +55,14 @@ pub const DEFAULT_TOOLBAR_ORDER: [&str; 16] = [
     "copy",
 ];
 
-/// 录屏工具栏标注排默认按钮顺序（12 个槽位）。
-pub const DEFAULT_RECORD_TOOLBAR_ORDER: [&str; 12] = [
-    "pointer", "pen", "shape", "arrow", "polyline", "text", "step", "mosaic", "eraser", "style",
-    "undo", "clear",
+/// 录屏工具栏标注区默认按钮顺序（11 个槽位；不含调色盘样式按钮）。
+pub const DEFAULT_RECORD_TOOLBAR_ORDER: [&str; 11] = [
+    "pointer", "pen", "shape", "arrow", "text", "undo", "clear", "polyline", "step", "mosaic",
+    "eraser",
 ];
+
+/// 录屏单排工具栏默认隐藏的低频标注按钮，默认仅展示最常用的 7 枚标注工具，保持单排紧凑。
+pub const DEFAULT_RECORD_TOOLBAR_HIDDEN: [&str; 4] = ["polyline", "step", "mosaic", "eraser"];
 
 /// 演示工具栏默认按钮顺序（14 个槽位）。
 pub const DEFAULT_DEMO_TOOLBAR_ORDER: [&str; 14] = [
@@ -205,7 +208,7 @@ pub const TOOLBAR_SLOTS: [ToolbarSlotMeta; 16] = [
     },
 ];
 
-pub const RECORD_TOOLBAR_SLOTS: [ToolbarSlotMeta; 12] = [
+pub const RECORD_TOOLBAR_SLOTS: [ToolbarSlotMeta; 11] = [
     ToolbarSlotMeta {
         key: "pointer",
         label: "操作桌面",
@@ -268,13 +271,6 @@ pub const RECORD_TOOLBAR_SLOTS: [ToolbarSlotMeta; 12] = [
         icon_id: 6,
         group: 1,
         action: Some(ToolbarAction::Tool(ToolKind::Eraser)),
-    },
-    ToolbarSlotMeta {
-        key: "style",
-        label: "画笔样式",
-        icon_id: 18,
-        group: 2,
-        action: None,
     },
     ToolbarSlotMeta {
         key: "undo",
@@ -428,6 +424,13 @@ pub fn default_toolbar_order() -> Vec<String> {
 
 pub fn default_record_toolbar_order() -> Vec<String> {
     default_toolbar_order_for(ToolbarKind::Record)
+}
+
+pub fn default_record_toolbar_hidden() -> Vec<String> {
+    DEFAULT_RECORD_TOOLBAR_HIDDEN
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect()
 }
 
 pub fn default_demo_toolbar_order() -> Vec<String> {
@@ -590,7 +593,10 @@ fn toolbar_lock() -> &'static RwLock<RuntimeToolbarLayouts> {
     ACTIVE_TOOLBARS.get_or_init(|| {
         RwLock::new(RuntimeToolbarLayouts {
             screenshot_actions: TOOLBAR_SLOTS.iter().filter_map(|m| m.action).collect(),
-            record_slots: RECORD_TOOLBAR_SLOTS.to_vec(),
+            record_slots: visible_record_toolbar_slots(
+                &default_record_toolbar_order(),
+                &default_record_toolbar_hidden(),
+            ),
             demo_actions: DEMO_TOOLBAR_SLOTS.iter().filter_map(|m| m.action).collect(),
         })
     })
@@ -624,12 +630,17 @@ pub fn current_toolbar_visible_actions() -> Vec<ToolbarAction> {
         .unwrap_or_else(|_| TOOLBAR_SLOTS.iter().filter_map(|m| m.action).collect())
 }
 
-/// 读取当前生效的录屏工具栏标注排可见按钮列表。
+/// 读取当前生效的录屏工具栏标注区可见按钮列表。
 pub fn current_record_toolbar_visible_slots() -> Vec<ToolbarSlotMeta> {
     toolbar_lock()
         .read()
         .map(|g| g.record_slots.clone())
-        .unwrap_or_else(|_| RECORD_TOOLBAR_SLOTS.to_vec())
+        .unwrap_or_else(|_| {
+            visible_record_toolbar_slots(
+                &default_record_toolbar_order(),
+                &default_record_toolbar_hidden(),
+            )
+        })
 }
 
 /// 读取当前生效的演示画布工具栏可见按钮顺序。

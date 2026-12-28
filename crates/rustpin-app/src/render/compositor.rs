@@ -233,7 +233,7 @@ pub fn render_monitor(
     let mut texts = Vec::with_capacity(5);
 
     if let Some((rect, with_handles)) = session.region_frame() {
-        let show_pill = session.size_editor.is_none();
+        let show_pill = session.size_editor.is_none() && !session.ocr_overlay.is_ready();
         let with_actions = with_handles && !session.quick_copy_mode;
         let show_refresh_tooltip = with_actions
             && show_pill

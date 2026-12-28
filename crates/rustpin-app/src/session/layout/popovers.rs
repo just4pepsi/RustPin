@@ -310,6 +310,7 @@ impl CaptureSession {
             || self.drag != DragMode::Idle
             || self.color_picker.is_some()
             || self.size_editor.is_some()
+            || self.ocr_overlay.is_ready()
         {
             return None;
         }

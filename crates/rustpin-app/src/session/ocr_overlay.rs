@@ -327,7 +327,7 @@ impl OcrOverlayState {
         let w_close = (28.0 * s).round() as i32;
         let total_w = pad_x * 2 + w_src + w_trans + w_copy + w_close + gap * 3;
         let total_h = pad_y * 2 + btn_h;
-        let margin = (8.0 * s).round() as i32;
+        let margin = (12.0 * s).round() as i32;
 
         let x = self
             .selection

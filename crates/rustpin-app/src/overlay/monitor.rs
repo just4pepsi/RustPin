@@ -74,7 +74,7 @@ pub(crate) struct MonitorFrame {
     pub(super) cache: MonitorCache,
     pub(super) render_state: MonitorRenderState,
     last_monitor_bounds: PhysicalRect,
-    last_rendered_epoch: u64,
+    pub(super) last_rendered_epoch: u64,
     last_bg_epoch: u64,
     pub(super) presented_once: bool,
 }

@@ -23,13 +23,28 @@ fn premul_bgra_to_slint_image(w: u32, h: u32, premul_bgra: &[u8]) -> slint::Imag
     slint::Image::from_rgba8_premultiplied(buf)
 }
 
+fn resolve_pin_scale(win: &slint::Window, frame_bounds: rustpin_core::PhysicalRect) -> f32 {
+    #[cfg(target_os = "windows")]
+    if let Some(raw) = native_hwnd(win) {
+        return crate::floating_ui::window_scale_factor(HWND(raw as *mut _)).clamp(1.0, 3.0);
+    }
+    let slint_scale = win.scale_factor();
+    if slint_scale > 1.01 {
+        slint_scale.clamp(1.0, 3.0)
+    } else {
+        crate::floating_ui::scale_factor_for_rect(frame_bounds).clamp(1.0, 3.0)
+    }
+}
+
 fn render_pin_window(win: &PinWindow, st: &crate::pin::PinState, pos: Option<(i32, i32)>) {
     let (img_w, img_h) = st.display_image_size();
     let m = st.metrics();
     let (win_w, win_h, premul) = crate::pin::compose_pin_card_premul(
         &st.frame, img_w, img_h, st.prefs, st.topmost, st.hovered,
     );
-    let scale = win.window().scale_factor().max(1.0);
+    let scale = resolve_pin_scale(win.window(), st.frame.bounds);
+    let lw = win_w.max(1) as f32 / scale;
+    let lh = win_h.max(1) as f32 / scale;
     win.set_card_image(premul_bgra_to_slint_image(
         win_w as u32,
         win_h as u32,
@@ -37,20 +52,52 @@ fn render_pin_window(win: &PinWindow, st: &crate::pin::PinState, pos: Option<(i3
     ));
     win.set_card_opacity(st.effective_opacity());
     win.set_topmost(st.topmost);
+    win.set_win_width(lw);
+    win.set_win_height(lh);
     win.set_card_x(m.shadow_x as f32 / scale);
     win.set_card_y(m.shadow_top as f32 / scale);
     win.set_card_w((img_w + m.mat_pad * 2) as f32 / scale);
     win.set_card_h((img_h + m.mat_pad * 2) as f32 / scale);
-    win.window()
-        .set_size(slint::WindowSize::Physical(slint::PhysicalSize::new(
-            win_w.max(1) as u32,
-            win_h.max(1) as u32,
-        )));
     if let Some((px, py)) = pos {
         win.window().set_position(slint::WindowPosition::Physical(
             slint::PhysicalPosition::new(px, py),
         ));
     }
+    #[cfg(target_os = "windows")]
+    if let Some(raw) = native_hwnd(win.window()) {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            SetWindowPos, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER,
+        };
+        let hwnd = HWND(raw as *mut _);
+        let mut flags = SWP_NOACTIVATE | SWP_NOZORDER;
+        let (x, y) = match pos {
+            Some((px, py)) => (px, py),
+            None => {
+                flags |= SWP_NOMOVE;
+                (0, 0)
+            }
+        };
+        win.window()
+            .set_size(slint::WindowSize::Physical(slint::PhysicalSize::new(
+                win_w.max(1) as u32,
+                win_h.max(1) as u32,
+            )));
+        unsafe {
+            let _ = SetWindowPos(
+                hwnd,
+                HWND::default(),
+                x,
+                y,
+                win_w.max(1),
+                win_h.max(1),
+                flags,
+            );
+        }
+        win.window().request_redraw();
+        return;
+    }
+    win.window()
+        .set_size(slint::WindowSize::Logical(slint::LogicalSize::new(lw, lh)));
 }
 
 fn resize_pin_centered(win: &PinWindow, st: &crate::pin::PinState) {
@@ -79,6 +126,9 @@ pub(in crate::settings_ui) fn native_hwnd(win: &slint::Window) -> Option<isize> 
 
 #[cfg(target_os = "windows")]
 pub(in crate::settings_ui) fn apply_pin_win32_styles(hwnd_raw: isize) {
+    use std::ffi::c_void;
+    use std::mem::size_of;
+    use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWINDOWATTRIBUTE};
     use windows::Win32::UI::WindowsAndMessaging::{
         GetWindowLongW, SetWindowLongW, GWL_EXSTYLE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
     };
@@ -89,7 +139,42 @@ pub(in crate::settings_ui) fn apply_pin_win32_styles(hwnd_raw: isize) {
         if next != ex {
             SetWindowLongW(hwnd, GWL_EXSTYLE, next as i32);
         }
+        // 禁用 Windows 11 DWM 默认圆角裁切（DWMWCP_DONOTROUND = 1），避免与贴图/浮条自绘圆角与投影冲突。
+        let no_round: u32 = 1;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWINDOWATTRIBUTE(33),
+            (&no_round as *const u32).cast::<c_void>(),
+            size_of::<u32>() as u32,
+        );
     }
+}
+
+/// 等待 Slint/winit 创建贴图真实 HWND 后，补齐 Win32 样式并按真实显示器 DPI 锁定 1:1 物理尺寸，
+/// 彻底消除 150%/200% 缩放下底部被裁切导致下两角变直角或热区偏移的问题。
+#[cfg(target_os = "windows")]
+fn schedule_finalize_pin_window(id: u64, init_pos: (i32, i32), attempt: u8) {
+    let delay_ms = if attempt == 0 { 1 } else { 16 };
+    slint::Timer::single_shot(std::time::Duration::from_millis(delay_ms), move || {
+        let done = SLINT_CTX.with(|slot| {
+            let borrow = slot.borrow();
+            let Some(entry) = borrow.as_ref().and_then(|c| c.pin_wins.get(&id)) else {
+                return true;
+            };
+            let Some(win) = entry.win.upgrade() else {
+                return true;
+            };
+            let Some(h) = native_hwnd(win.window()) else {
+                return false;
+            };
+            apply_pin_win32_styles(h);
+            render_pin_window(&win, &entry.state.borrow(), Some(init_pos));
+            true
+        });
+        if !done && attempt < 15 {
+            schedule_finalize_pin_window(id, init_pos, attempt + 1);
+        }
+    });
 }
 
 fn hide_pin_menu_on_slint_thread() {
@@ -514,11 +599,6 @@ pub(in crate::settings_ui) fn spawn_pin_on_slint_thread(
 
     render_pin_window(&win, &state_rc.borrow(), Some((init_x, init_y)));
     let _ = win.show();
-    #[cfg(target_os = "windows")]
-    if let Some(h) = native_hwnd(win.window()) {
-        apply_pin_win32_styles(h);
-    }
-
     let weak = win.as_weak();
     SLINT_CTX.with(|slot| {
         if let Some(ctx) = slot.borrow_mut().as_mut() {
@@ -531,6 +611,13 @@ pub(in crate::settings_ui) fn spawn_pin_on_slint_thread(
             );
         }
     });
+
+    #[cfg(target_os = "windows")]
+    if let Some(h) = native_hwnd(win.window()) {
+        apply_pin_win32_styles(h);
+    } else {
+        schedule_finalize_pin_window(id, (init_x, init_y), 0);
+    }
 }
 
 pub(in crate::settings_ui) fn replace_pin_frame_on_slint_thread(

@@ -42,9 +42,16 @@ fn pin_corner_radius_rounds_outer_border_and_image_corners() {
     assert_eq!(sharp_buf[s_idx + 1], 0xCC);
     assert_eq!(sharp_buf[s_idx + 3], 0xFF);
 
-    // 圆角模式下图片左上角顶角已裁切退让（不再是不透明纯绿像素）
-    let r_idx = (cy * w + cx) * 4;
-    assert_ne!(round_buf[r_idx + 1], 0xCC);
+    // 圆角模式下图片四角顶角均已对称裁切退让（不再是不透明纯绿像素）
+    for (px, py) in [
+        (cx, cy),
+        (cx + img_w as usize - 1, cy),
+        (cx, cy + img_h as usize - 1),
+        (cx + img_w as usize - 1, cy + img_h as usize - 1),
+    ] {
+        let r_idx = (py * w + px) * 4;
+        assert_ne!(round_buf[r_idx + 1], 0xCC);
+    }
     // 中心像素仍为完整不透明纯绿
     let mid_idx = ((cy + 40) * w + (cx + 60)) * 4;
     assert_eq!(round_buf[mid_idx + 1], 0xCC);

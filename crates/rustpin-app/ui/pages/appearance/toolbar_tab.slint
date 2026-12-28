@@ -42,11 +42,11 @@ export component ToolbarAppearanceTab inherits ScrollView {
         + max(1, root.visible-toolbar-items.length) * root.preview-stride
         - ToolbarSpec.gap
         + ToolbarSpec.pad-x;
-    property <length> record-row2-w:
+    property <length> record-annot-w:
         max(1, root.visible-toolbar-items.length) * root.preview-stride - ToolbarSpec.gap;
     property <length> record-preview-w:
         ToolbarSpec.pad-x * 2 + ToolbarSpec.grip-w + ToolbarSpec.gap
-        + max(310px, root.record-row2-w);
+        + 296px + ToolbarSpec.gap * 4 + 2px + root.record-annot-w + ToolbarSpec.btn-size * 2;
 
     VerticalLayout {
         width: parent.width - 14px;
@@ -180,9 +180,9 @@ export component ToolbarAppearanceTab inherits ScrollView {
                     }
                 }
 
-                // 录屏工具栏专属一体双排实时预览
+                // 录屏工具栏专属一体单排实时预览
                 if root.show-preview && root.toolbar-kind-index == 1: Rectangle {
-                    height: ToolbarSpec.bar-h * 2 + 26px;
+                    height: ToolbarSpec.bar-h + 24px;
                     border-radius: 10px;
                     background: Palette.bg-row-subtle;
                     border-width: 1px;
@@ -199,8 +199,8 @@ export component ToolbarAppearanceTab inherits ScrollView {
                         Rectangle {
                             x: max(12px, (parent.width - self.width) / 2);
                             y: (parent.height - self.height) / 2;
-                            width: root.record-preview-w;
-                            height: ToolbarSpec.bar-h * 2 + 1px;
+                            width: record-prev-row.preferred-width;
+                            height: ToolbarSpec.bar-h;
                             border-radius: ToolbarSpec.bar-radius;
                             background: Palette.bg-toolbar;
                             border-width: 1px;
@@ -209,10 +209,11 @@ export component ToolbarAppearanceTab inherits ScrollView {
                             drop-shadow-offset-y: 2px;
                             drop-shadow-color: Palette.dark ? #00000066 : #0f172a20;
 
-                            HorizontalLayout {
+                            record-prev-row := HorizontalLayout {
                                 padding-left: ToolbarSpec.pad-x;
                                 padding-right: ToolbarSpec.pad-x;
                                 spacing: ToolbarSpec.gap;
+                                alignment: start;
 
                                 Rectangle {
                                     width: ToolbarSpec.grip-w;
@@ -230,96 +231,98 @@ export component ToolbarAppearanceTab inherits ScrollView {
                                     }
                                 }
 
-                                VerticalLayout {
-                                    spacing: 0px;
+                                for chip in ["无延迟", "MP4", "60FPS"]: Rectangle {
+                                    y: (parent.height - self.height) / 2;
+                                    height: ToolbarSpec.chip-h;
+                                    width: chip-t.preferred-width + 14px;
+                                    border-radius: ToolbarSpec.btn-radius;
+                                    background: Palette.bg-row-subtle;
 
-                                    Rectangle {
-                                        height: ToolbarSpec.bar-h;
-
-                                        HorizontalLayout {
-                                            spacing: ToolbarSpec.gap;
-                                            alignment: start;
-
-                                            for chip in ["无延迟", "MP4", "60FPS"]: Rectangle {
-                                                y: (parent.height - self.height) / 2;
-                                                height: ToolbarSpec.chip-h;
-                                                width: chip-t.preferred-width + 14px;
-                                                border-radius: ToolbarSpec.btn-radius;
-                                                background: Palette.bg-row-subtle;
-
-                                                chip-t := Text {
-                                                    text: chip;
-                                                    font-size: 11px;
-                                                    font-weight: 600;
-                                                    color: Palette.text-primary;
-                                                    horizontal-alignment: center;
-                                                    vertical-alignment: center;
-                                                }
-                                            }
-
-                                            for ic in [
-                                                @image-url("@/assets/icons/volume-2.svg"),
-                                                @image-url("@/assets/icons/mic-off.svg"),
-                                                @image-url("@/assets/icons/keyboard.svg"),
-                                            ]: Rectangle {
-                                                y: (parent.height - self.height) / 2;
-                                                width: ToolbarSpec.btn-size;
-                                                height: ToolbarSpec.btn-size;
-                                                border-radius: ToolbarSpec.btn-radius;
-
-                                                Image {
-                                                    width: ToolbarSpec.icon-size;
-                                                    height: ToolbarSpec.icon-size;
-                                                    source: ic;
-                                                    colorize: Palette.text-primary;
-                                                    image-fit: contain;
-                                                }
-                                            }
-
-                                            Rectangle {
-                                                y: (parent.height - self.height) / 2;
-                                                width: ToolbarSpec.btn-size;
-                                                height: ToolbarSpec.btn-size;
-                                                border-radius: ToolbarSpec.btn-radius;
-
-                                                Image {
-                                                    width: ToolbarSpec.icon-size;
-                                                    height: ToolbarSpec.icon-size;
-                                                    source: @image-url("@/assets/icons/circle-dot.svg");
-                                                    colorize: Palette.danger;
-                                                    image-fit: contain;
-                                                }
-                                            }
-                                        }
+                                    chip-t := Text {
+                                        text: chip;
+                                        font-size: 11px;
+                                        font-weight: 600;
+                                        color: Palette.text-primary;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
                                     }
+                                }
 
-                                    Rectangle {
-                                        height: 1px;
-                                        background: Palette.border;
+                                for ic in [
+                                    @image-url("@/assets/icons/volume-2.svg"),
+                                    @image-url("@/assets/icons/mic-off.svg"),
+                                    @image-url("@/assets/icons/keyboard.svg"),
+                                ]: Rectangle {
+                                    y: (parent.height - self.height) / 2;
+                                    width: ToolbarSpec.btn-size;
+                                    height: ToolbarSpec.btn-size;
+                                    border-radius: ToolbarSpec.btn-radius;
+
+                                    Image {
+                                        width: ToolbarSpec.icon-size;
+                                        height: ToolbarSpec.icon-size;
+                                        source: ic;
+                                        colorize: Palette.text-primary;
+                                        image-fit: contain;
                                     }
+                                }
 
-                                    Rectangle {
-                                        height: ToolbarSpec.bar-h;
+                                Rectangle {
+                                    width: 1px;
+                                    height: max(8px, ToolbarSpec.bar-h - 18px);
+                                    y: (parent.height - self.height) / 2;
+                                    background: Palette.border;
+                                }
 
-                                        HorizontalLayout {
-                                            spacing: ToolbarSpec.gap;
-                                            alignment: start;
+                                for item[idx] in root.visible-toolbar-items: Rectangle {
+                                    y: (parent.height - self.height) / 2;
+                                    width: ToolbarSpec.btn-size;
+                                    height: ToolbarSpec.btn-size;
+                                    border-radius: ToolbarSpec.btn-radius;
+                                    background: idx == 1 ? Palette.bg-nav-active : transparent;
 
-                                            for item[idx] in root.visible-toolbar-items: Rectangle {
-                                                y: (parent.height - self.height) / 2;
-                                                width: ToolbarSpec.btn-size;
-                                                height: ToolbarSpec.btn-size;
-                                                border-radius: ToolbarSpec.btn-radius;
-                                                background: idx == 1 ? Palette.bg-nav-active : transparent;
+                                    ToolbarSlotIcon {
+                                        width: ToolbarSpec.icon-size;
+                                        height: ToolbarSpec.icon-size;
+                                        icon-id: item.icon-id;
+                                        tint: idx == 1 ? Palette.text-accent : Palette.text-primary;
+                                    }
+                                }
 
-                                                ToolbarSlotIcon {
-                                                    width: ToolbarSpec.icon-size;
-                                                    height: ToolbarSpec.icon-size;
-                                                    icon-id: item.icon-id;
-                                                    tint: idx == 1 ? Palette.text-accent : Palette.text-primary;
-                                                }
-                                            }
-                                        }
+                                Rectangle {
+                                    width: 1px;
+                                    height: max(8px, ToolbarSpec.bar-h - 18px);
+                                    y: (parent.height - self.height) / 2;
+                                    background: Palette.border;
+                                }
+
+                                Rectangle {
+                                    y: (parent.height - self.height) / 2;
+                                    width: ToolbarSpec.btn-size;
+                                    height: ToolbarSpec.btn-size;
+                                    border-radius: ToolbarSpec.btn-radius;
+
+                                    Image {
+                                        width: ToolbarSpec.icon-size;
+                                        height: ToolbarSpec.icon-size;
+                                        source: @image-url("@/assets/icons/circle-dot.svg");
+                                        colorize: Palette.danger;
+                                        image-fit: contain;
+                                    }
+                                }
+
+                                Rectangle {
+                                    y: (parent.height - self.height) / 2;
+                                    width: ToolbarSpec.btn-size;
+                                    height: ToolbarSpec.btn-size;
+                                    border-radius: ToolbarSpec.btn-radius;
+
+                                    Image {
+                                        width: ToolbarSpec.icon-size;
+                                        height: ToolbarSpec.icon-size;
+                                        source: @image-url("@/assets/icons/x.svg");
+                                        colorize: Palette.text-secondary;
+                                        image-fit: contain;
                                     }
                                 }
                             }

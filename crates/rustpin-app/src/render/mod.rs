@@ -19,6 +19,7 @@ pub use compositor::MonitorRenderState;
 pub(in crate::render) use dirty_rects::{push_clamped, shadow_bounds};
 pub use incremental::render_monitor_incremental;
 pub(crate) use overlays::{compute_corner_radius_popover_layout, compute_top_badge_layout};
+#[cfg(target_os = "windows")]
 pub(crate) use record_annot::render_record_annot_transparent;
 pub(crate) use surface::Surface;
 

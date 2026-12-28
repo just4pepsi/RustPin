@@ -1,5 +1,6 @@
-//! Slint 录屏双排悬浮控制条与选项弹层宿主（含错峰预热与跨窗口同步揭示）。
+//! Slint 录屏单排悬浮控制条与选项弹层宿主（含错峰预热与跨窗口同步揭示）。
 
+#[cfg(target_os = "windows")]
 use super::stitch_bar::report_stitch_bar_hwnds;
 use crate::settings_ui::bridge::*;
 #[cfg(target_os = "windows")]
@@ -311,6 +312,46 @@ pub(super) fn reveal_synced_session_visuals() {
     });
 }
 
+/// 将无边框悬浮工具栏窗口同步到精确的逻辑/物理尺寸，避免 150%/200% DPI 下底部或右侧被裁切。
+pub(super) fn sync_floating_bar_size(
+    win: &slint::Window,
+    logical_w: f32,
+    logical_h: f32,
+    #[cfg_attr(not(target_os = "windows"), allow(unused_variables))] hwnd_opt: Option<isize>,
+    pos: Option<(i32, i32)>,
+    show: bool,
+) {
+    let lw = logical_w.max(64.0);
+    let lh = logical_h.max(36.0);
+    win.set_size(slint::WindowSize::Logical(slint::LogicalSize::new(lw, lh)));
+    #[cfg(target_os = "windows")]
+    if let Some(h_raw) = hwnd_opt {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            SetWindowPos, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_SHOWWINDOW,
+        };
+        let hwnd = HWND(h_raw as *mut _);
+        let scale = crate::floating_ui::window_scale_factor(hwnd).clamp(1.0, 3.0);
+        let pw = (lw * scale).ceil().max(1.0) as i32;
+        let ph = (lh * scale).ceil().max(1.0) as i32;
+        let mut flags = SWP_NOACTIVATE;
+        if show {
+            flags |= SWP_SHOWWINDOW;
+        }
+        let (x, y) = match pos {
+            Some((px, py)) => (px, py),
+            None => {
+                flags |= SWP_NOMOVE;
+                (0, 0)
+            }
+        };
+        unsafe {
+            let _ = SetWindowPos(hwnd, HWND_TOPMOST, x, y, pw, ph, flags);
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = (pos, show);
+}
+
 /// 冷启动路径：等待 Slint/winit 创建真实 HWND 并提交首帧后，缓存句柄、补齐样式并同帧解除蓝框与缩略图遮蔽。
 #[cfg(target_os = "windows")]
 pub(super) fn schedule_cold_bar_reveal(is_record: bool, attempt: u8) {
@@ -321,36 +362,55 @@ pub(super) fn schedule_cold_bar_reveal(is_record: bool, attempt: u8) {
             let Some(ctx) = borrow.as_mut() else {
                 return true;
             };
-            let (shown, h_raw) = if is_record {
-                let h = ctx
-                    .record_bar_win
-                    .as_ref()
-                    .and_then(|w| w.upgrade())
-                    .and_then(|w| native_hwnd(w.window()));
-                (ctx.record_bar_shown, h)
-            } else {
-                let h = ctx
-                    .stitch_bar_win
-                    .as_ref()
-                    .and_then(|w| w.upgrade())
-                    .and_then(|w| native_hwnd(w.window()));
-                (ctx.stitch_bar_shown, h)
-            };
-            if !shown {
-                return true;
-            }
-            let Some(raw) = h_raw else {
-                return false;
-            };
-            let hwnd = HWND(raw as *mut _);
-            hollow_frame::disable_window_transitions(hwnd);
-            apply_pin_win32_styles(raw);
             if is_record {
+                if !ctx.record_bar_shown {
+                    return true;
+                }
+                let Some(bar) = ctx.record_bar_win.as_ref().and_then(|w| w.upgrade()) else {
+                    return true;
+                };
+                let Some(raw) = native_hwnd(bar.window()) else {
+                    return false;
+                };
+                let hwnd = HWND(raw as *mut _);
+                hollow_frame::disable_window_transitions(hwnd);
+                apply_pin_win32_styles(raw);
                 ctx.record_bar_hwnd = Some(raw);
+                sync_floating_bar_size(
+                    bar.window(),
+                    bar.get_total_w(),
+                    bar.get_total_h(),
+                    Some(raw),
+                    None,
+                    false,
+                );
+                bar.window().request_redraw();
+                true
             } else {
+                if !ctx.stitch_bar_shown {
+                    return true;
+                }
+                let Some(bar) = ctx.stitch_bar_win.as_ref().and_then(|w| w.upgrade()) else {
+                    return true;
+                };
+                let Some(raw) = native_hwnd(bar.window()) else {
+                    return false;
+                };
+                let hwnd = HWND(raw as *mut _);
+                hollow_frame::disable_window_transitions(hwnd);
+                apply_pin_win32_styles(raw);
                 ctx.stitch_bar_hwnd = Some(raw);
+                sync_floating_bar_size(
+                    bar.window(),
+                    bar.get_total_w(),
+                    bar.get_total_h(),
+                    Some(raw),
+                    None,
+                    false,
+                );
+                bar.window().request_redraw();
+                true
             }
-            true
         });
 
         if ready || attempt >= 30 {
@@ -456,7 +516,7 @@ pub(super) fn present_popup_window(
 pub(in crate::settings_ui) fn show_record_bar_on_slint_thread(
     snap: crate::record_ui::RecordBarSnapshot,
 ) {
-    let (was_shown, cached_hwnd) = SLINT_CTX.with(|slot| {
+    let (was_shown, _cached_hwnd) = SLINT_CTX.with(|slot| {
         let mut borrow = slot.borrow_mut();
         if let Some(ctx) = borrow.as_mut() {
             ctx.popup_owner_stitch = false;
@@ -489,7 +549,6 @@ pub(in crate::settings_ui) fn show_record_bar_on_slint_thread(
     for (idx, meta) in visible_slots.iter().enumerate() {
         let divider_before = idx > 0 && visible_slots[idx - 1].group != meta.group;
         let action = match meta.key {
-            "style" => "toggle_style_bar",
             "undo" => "annot_undo",
             "clear" => "annot_clear",
             "pointer" => "tool_pointer",
@@ -514,6 +573,9 @@ pub(in crate::settings_ui) fn show_record_bar_on_slint_thread(
     bar.set_timer_text(snap.timer_text.into());
     bar.set_active_popup(snap.active_popup);
 
+    let total_w = bar.get_total_w();
+    let total_h = bar.get_total_h();
+
     if let Some((px, py)) = snap.pos {
         bar.window().set_position(slint::WindowPosition::Physical(
             slint::PhysicalPosition::new(px, py),
@@ -529,7 +591,7 @@ pub(in crate::settings_ui) fn show_record_bar_on_slint_thread(
         });
         #[cfg(target_os = "windows")]
         {
-            let hwnd_opt = cached_hwnd.or_else(|| native_hwnd(bar.window()));
+            let hwnd_opt = _cached_hwnd.or_else(|| native_hwnd(bar.window()));
             if let Some(h_raw) = hwnd_opt {
                 SLINT_CTX.with(|slot| {
                     if let Some(ctx) = slot.borrow_mut().as_mut() {
@@ -539,25 +601,12 @@ pub(in crate::settings_ui) fn show_record_bar_on_slint_thread(
                 let hwnd = HWND(h_raw as *mut _);
                 hollow_frame::disable_window_transitions(hwnd);
                 apply_pin_win32_styles(h_raw);
-                unsafe {
-                    use windows::Win32::UI::WindowsAndMessaging::{
-                        SetWindowPos, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-                        SWP_SHOWWINDOW,
-                    };
-                    let (flags, x, y) = match snap.pos {
-                        Some((px, py)) => (SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW, px, py),
-                        None => (
-                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
-                            0,
-                            0,
-                        ),
-                    };
-                    let _ = SetWindowPos(hwnd, HWND_TOPMOST, x, y, 0, 0, flags);
-                }
+                sync_floating_bar_size(bar.window(), total_w, total_h, Some(h_raw), snap.pos, true);
                 bar.window().request_redraw();
                 reveal_synced_session_visuals();
                 schedule_deferred_popup_prewarm();
             } else {
+                sync_floating_bar_size(bar.window(), total_w, total_h, None, snap.pos, false);
                 let _ = bar.show();
                 bar.window().request_redraw();
                 schedule_cold_bar_reveal(true, 0);
@@ -565,10 +614,17 @@ pub(in crate::settings_ui) fn show_record_bar_on_slint_thread(
         }
         #[cfg(not(target_os = "windows"))]
         {
+            sync_floating_bar_size(bar.window(), total_w, total_h, None, snap.pos, false);
             let _ = bar.show();
             bar.window().request_redraw();
             let _ = ensure_record_popup_window();
         }
+    } else {
+        #[cfg(target_os = "windows")]
+        let hwnd_opt = _cached_hwnd.or_else(|| native_hwnd(bar.window()));
+        #[cfg(not(target_os = "windows"))]
+        let hwnd_opt = None;
+        sync_floating_bar_size(bar.window(), total_w, total_h, hwnd_opt, None, false);
     }
 
     if !need_present && snap.annotating {

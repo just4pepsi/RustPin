@@ -150,6 +150,8 @@ export component StitchBarWindow inherits Window {
     property <length> press-x: 0px;
     property <length> press-y: 0px;
     property <length> card-w: content-row.preferred-width;
+    out property <length> total-w: self.card-w + 12px;
+    out property <length> total-h: ToolbarSpec.bar-h + 10px;
 
     FocusScope {
         width: root.width;

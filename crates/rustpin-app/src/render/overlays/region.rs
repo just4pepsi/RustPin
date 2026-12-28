@@ -57,7 +57,7 @@ pub(crate) fn compute_top_badge_layout(
         let val = corner_radius.to_string();
         btn_w
             + measure_text_width(&val, TextStyle::UiSemibold, scale).ceil() as i32
-            + (4.0 * scale).round() as i32
+            + (8.0 * scale).round() as i32
     } else {
         btn_w
     };
@@ -526,14 +526,15 @@ pub(in crate::render) fn draw_region_frame(
                     TEXT_PRIMARY
                 };
                 if corner_radius > 0 {
-                    let icx = cr.x as f32 + cr.height as f32 * 0.5;
+                    let btn_w = cr.height as i32;
+                    let icx = cr.x as f32 + btn_w as f32 * 0.46;
                     let icy = cr.y as f32 + cr.height as f32 * 0.5;
                     draw_corner_radius_icon(surface, icx, icy, scale, icon_col);
-                    let tx = cr.x + (cr.height as i32) - (4.0 * scale).round() as i32;
+                    let tx = cr.x + btn_w - (1.0 * scale).round() as i32;
                     texts.push(TextRun {
                         x: tx,
                         y: cr.y,
-                        width: (cr.right() - tx - (4.0 * scale).round() as i32).max(8),
+                        width: (cr.right() - tx - (4.0 * scale).round() as i32).max(10),
                         height: cr.height as i32,
                         text: corner_radius.to_string(),
                         style: TextStyle::UiSemibold,

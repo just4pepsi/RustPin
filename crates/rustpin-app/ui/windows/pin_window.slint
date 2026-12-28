@@ -6,8 +6,12 @@ export component PinWindow inherits Window {
     no-frame: true;
     always-on-top: root.topmost;
     background: transparent;
+    width: root.win-width;
+    height: root.win-height;
 
     in-out property <string> win-title: "RustPin.Pin";
+    in-out property <length> win-width: 120px;
+    in-out property <length> win-height: 120px;
     in-out property <bool> topmost: true;
     in-out property <image> card-image;
     in-out property <float> card-opacity: 1.0;

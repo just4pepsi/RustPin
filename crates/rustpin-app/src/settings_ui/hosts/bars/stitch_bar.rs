@@ -7,6 +7,7 @@ use crate::settings_ui::hosts::pin::{apply_pin_win32_styles, native_hwnd};
 use super::record_bar::{
     dismiss_popup_window_fast, ensure_record_popup_window, present_popup_window,
     reveal_synced_session_visuals, schedule_cold_bar_reveal, schedule_deferred_popup_prewarm,
+    sync_floating_bar_size,
 };
 #[cfg(target_os = "windows")]
 use super::stitch_preview::WinStitchPreview;
@@ -133,7 +134,7 @@ fn ensure_stitch_bar_window() -> Option<StitchBarWindow> {
 pub(in crate::settings_ui) fn show_stitch_bar_on_slint_thread(
     snap: crate::stitch_ui::StitchBarSnapshot,
 ) {
-    let (was_shown, cached_hwnd) = SLINT_CTX.with(|slot| {
+    let (was_shown, _cached_hwnd) = SLINT_CTX.with(|slot| {
         let mut borrow = slot.borrow_mut();
         if let Some(ctx) = borrow.as_mut() {
             ctx.popup_owner_stitch = true;
@@ -153,6 +154,9 @@ pub(in crate::settings_ui) fn show_stitch_bar_on_slint_thread(
     bar.set_auto_scrolling(snap.auto_scrolling);
     bar.set_popup_open(snap.popup_open);
 
+    let total_w = bar.get_total_w();
+    let total_h = bar.get_total_h();
+
     if let Some((px, py)) = snap.pos {
         bar.window().set_position(slint::WindowPosition::Physical(
             slint::PhysicalPosition::new(px, py),
@@ -168,7 +172,7 @@ pub(in crate::settings_ui) fn show_stitch_bar_on_slint_thread(
         });
         #[cfg(target_os = "windows")]
         {
-            let hwnd_opt = cached_hwnd.or_else(|| native_hwnd(bar.window()));
+            let hwnd_opt = _cached_hwnd.or_else(|| native_hwnd(bar.window()));
             if let Some(h_raw) = hwnd_opt {
                 SLINT_CTX.with(|slot| {
                     if let Some(ctx) = slot.borrow_mut().as_mut() {
@@ -178,25 +182,12 @@ pub(in crate::settings_ui) fn show_stitch_bar_on_slint_thread(
                 let hwnd = HWND(h_raw as *mut _);
                 hollow_frame::disable_window_transitions(hwnd);
                 apply_pin_win32_styles(h_raw);
-                unsafe {
-                    use windows::Win32::UI::WindowsAndMessaging::{
-                        SetWindowPos, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-                        SWP_SHOWWINDOW,
-                    };
-                    let (flags, x, y) = match snap.pos {
-                        Some((px, py)) => (SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW, px, py),
-                        None => (
-                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
-                            0,
-                            0,
-                        ),
-                    };
-                    let _ = SetWindowPos(hwnd, HWND_TOPMOST, x, y, 0, 0, flags);
-                }
+                sync_floating_bar_size(bar.window(), total_w, total_h, Some(h_raw), snap.pos, true);
                 bar.window().request_redraw();
                 reveal_synced_session_visuals();
                 schedule_deferred_popup_prewarm();
             } else {
+                sync_floating_bar_size(bar.window(), total_w, total_h, None, snap.pos, false);
                 let _ = bar.show();
                 bar.window().request_redraw();
                 schedule_cold_bar_reveal(false, 0);
@@ -204,10 +195,17 @@ pub(in crate::settings_ui) fn show_stitch_bar_on_slint_thread(
         }
         #[cfg(not(target_os = "windows"))]
         {
+            sync_floating_bar_size(bar.window(), total_w, total_h, None, snap.pos, false);
             let _ = bar.show();
             bar.window().request_redraw();
             let _ = ensure_record_popup_window();
         }
+    } else {
+        #[cfg(target_os = "windows")]
+        let hwnd_opt = _cached_hwnd.or_else(|| native_hwnd(bar.window()));
+        #[cfg(not(target_os = "windows"))]
+        let hwnd_opt = None;
+        sync_floating_bar_size(bar.window(), total_w, total_h, hwnd_opt, None, false);
     }
 
     if snap.popup_open {

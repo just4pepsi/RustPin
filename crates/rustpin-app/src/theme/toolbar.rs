@@ -153,16 +153,21 @@ impl ToolbarTheme {
         }
     }
 
-    /// 计算录屏一体双排浮动控制条外框窗口物理尺寸，与 `record_bar.slint` 保持一致。
+    /// 计算录屏一体单排浮动控制条外框窗口物理尺寸，与 `record_bar.slint` 保持一致。
     pub fn record_bar_initial_size(&self) -> (i32, i32) {
         let s = self.scale;
-        // 第二排标注排包含：指针 + 8 个标注工具 + 样式/撤销/清空（共 12 枚按钮与 2 条竖分隔线）
-        let annot_row_w = self.btn_size * 12 + self.gap * 13 + 2;
+        let annot_count = crate::config::current_record_toolbar_visible_slots().len() as i32;
         let chips_w = (168.0 * s).round() as i32;
-        let ctrl_row_w = chips_w + self.btn_size * 5 + 1 + self.gap * 8;
-        let content_w = self.pad_x * 2 + self.grip_w + self.gap + annot_row_w.max(ctrl_row_w);
+        // 左侧参数与音频/键鼠 + 标注常用按钮区 + 右侧开始/取消
+        let annot_w = if annot_count > 0 {
+            1 + self.gap * 2 + self.btn_size * annot_count + self.gap * annot_count + 2
+        } else {
+            0
+        };
+        let ctrl_w = chips_w + self.btn_size * 5 + 1 + self.gap * 8;
+        let content_w = self.pad_x * 2 + self.grip_w + self.gap + ctrl_w + annot_w;
         let win_w = content_w + (TOOLBAR_SHADOW_PAD_X * 2.0 * s).round() as i32;
-        let win_h = self.bar_h * 2 + 1 + (TOOLBAR_SHADOW_PAD_Y * 2.0 * s).round() as i32;
+        let win_h = self.bar_h + (TOOLBAR_SHADOW_PAD_Y * 2.0 * s).round() as i32;
         (win_w, win_h)
     }
 

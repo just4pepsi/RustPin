@@ -11,6 +11,7 @@ use windows::Win32::Foundation::HWND;
 
 use crate::theme;
 
+#[cfg(target_os = "windows")]
 use super::hollow_frame;
 #[cfg(target_os = "windows")]
 use crate::settings_ui::bridge::native_hwnd;
@@ -21,15 +22,18 @@ use crate::settings_ui::bridge::{
 fn measure_banner_width_logical(text: &str, has_icon: bool) -> f32 {
     let text_w: f32 = text
         .chars()
-        .map(|c| if c.is_ascii() { 7.4 } else { 13.0 })
+        .map(|c| if c.is_ascii() { 8.4 } else { 14.5 })
         .sum();
-    // 预留左右阴影边距（6px * 2）+ 胶囊内边距 + 图标与间距
-    let extra = if has_icon { 66.0 } else { 42.0 };
-    (text_w + extra).clamp(136.0, 440.0)
+    // 预留左右阴影边距（6px * 2）+ 胶囊内边距 + 图标与间距，确保 150%/200% DPI 下不裁切文字
+    let extra = if has_icon { 82.0 } else { 58.0 };
+    (text_w + extra).clamp(156.0, 480.0)
 }
 
 #[cfg(target_os = "windows")]
 fn style_banner_hwnd(win: &slint::Window) -> Option<HWND> {
+    use std::ffi::c_void;
+    use std::mem::size_of;
+    use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWINDOWATTRIBUTE};
     use windows::Win32::UI::WindowsAndMessaging::{
         GetWindowLongPtrW, SetWindowLongPtrW, GWL_EXSTYLE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
         WS_EX_TOPMOST, WS_EX_TRANSPARENT,
@@ -45,12 +49,19 @@ fn style_banner_hwnd(win: &slint::Window) -> Option<HWND> {
         if want != ex {
             SetWindowLongPtrW(hwnd, GWL_EXSTYLE, want);
         }
+        let no_round: u32 = 1;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWINDOWATTRIBUTE(33),
+            (&no_round as *const u32).cast::<c_void>(),
+            size_of::<u32>() as u32,
+        );
     }
     Some(hwnd)
 }
 
 #[cfg(target_os = "windows")]
-fn position_banner_top_center(hwnd: HWND, logical_w: f32, logical_h: f32) {
+fn position_banner_top_center(banner: &TopBanner, hwnd: HWND, logical_w: f32, logical_h: f32) {
     use windows::Win32::Foundation::POINT;
     use windows::Win32::Graphics::Gdi::{
         GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST,
@@ -80,10 +91,15 @@ fn position_banner_top_center(hwnd: HWND, logical_w: f32, logical_h: f32) {
         }
     };
     let scale = crate::floating_ui::window_scale_factor(hwnd).clamp(1.0, 3.0);
-    let pw = (logical_w * scale).round() as i32;
-    let ph = (logical_h * scale).round() as i32;
+    let pw = (logical_w * scale).ceil() as i32;
+    let ph = (logical_h * scale).ceil() as i32;
     let x = work.left + ((work.right - work.left) - pw) / 2;
     let y = work.top + (34.0 * scale).round() as i32;
+    banner
+        .window()
+        .set_size(slint::WindowSize::Logical(slint::LogicalSize::new(
+            logical_w, logical_h,
+        )));
     hollow_frame::set_window_cloaked(hwnd, false);
     unsafe {
         let _ = SetWindowPos(
@@ -96,6 +112,7 @@ fn position_banner_top_center(hwnd: HWND, logical_w: f32, logical_h: f32) {
             SWP_NOACTIVATE | SWP_SHOWWINDOW,
         );
     }
+    banner.window().request_redraw();
 }
 
 #[cfg(target_os = "windows")]
@@ -130,8 +147,7 @@ fn position_banner_top_center_fallback(banner: &TopBanner, logical_w: f32, logic
     };
     let cursor_rect = PhysicalRect::new(pt.x, pt.y, 1, 1);
     let scale = crate::floating_ui::scale_factor_for_rect(cursor_rect).clamp(1.0, 3.0);
-    let pw = (logical_w * scale).round() as i32;
-    let ph = (logical_h * scale).round() as i32;
+    let pw = (logical_w * scale).ceil() as i32;
     let x = work.left + ((work.right - work.left) - pw) / 2;
     let y = work.top + (34.0 * scale).round() as i32;
     banner
@@ -141,8 +157,8 @@ fn position_banner_top_center_fallback(banner: &TopBanner, logical_w: f32, logic
         ));
     banner
         .window()
-        .set_size(slint::WindowSize::Physical(slint::PhysicalSize::new(
-            pw as u32, ph as u32,
+        .set_size(slint::WindowSize::Logical(slint::LogicalSize::new(
+            logical_w, logical_h,
         )));
 }
 
@@ -167,14 +183,14 @@ fn schedule_finalize_banner_hwnd(attempt: u8) {
             } else {
                 None
             };
-            Some((hwnd, size))
+            Some((banner, hwnd, size))
         });
-        let Some((hwnd_opt, (logical_w, logical_h))) = state else {
+        let Some((banner, hwnd_opt, (logical_w, logical_h))) = state else {
             return;
         };
         if let Some(hwnd) = hwnd_opt {
             if BANNER_VISIBLE.load(Ordering::SeqCst) {
-                position_banner_top_center(hwnd, logical_w, logical_h);
+                position_banner_top_center(&banner, hwnd, logical_w, logical_h);
             } else {
                 hollow_frame::set_window_cloaked(hwnd, true);
                 unsafe {
@@ -233,7 +249,7 @@ pub(in crate::settings_ui) fn apply_banner_request(req: BannerRequest) {
         } => {
             let has_icon = loading || is_success || is_error;
             let lw = measure_banner_width_logical(&text, has_icon);
-            let lh = 48.0;
+            let lh = 50.0;
             banner.set_mode(0);
             banner.set_text(text.into());
             banner.set_loading(loading);
@@ -250,7 +266,7 @@ pub(in crate::settings_ui) fn apply_banner_request(req: BannerRequest) {
                 text
             };
             let lw = measure_banner_width_logical(&label, true);
-            let lh = 48.0;
+            let lh = 50.0;
             banner.set_mode(1);
             banner.set_text(label.into());
             banner.set_loading(false);
@@ -324,7 +340,7 @@ pub(in crate::settings_ui) fn apply_banner_request(req: BannerRequest) {
                     ctx.banner_hwnd = Some(hwnd.0 as isize);
                 }
             });
-            position_banner_top_center(hwnd, logical_w, logical_h);
+            position_banner_top_center(&banner, hwnd, logical_w, logical_h);
         } else {
             // Slint/winit 首次 show() 将 HWND 创建推迟至 about_to_wait，待其就绪后立即补齐样式与顶部居中坐标。
             schedule_finalize_banner_hwnd(0);
@@ -335,7 +351,7 @@ pub(in crate::settings_ui) fn apply_banner_request(req: BannerRequest) {
             let hwnd = HWND(r as *mut _);
             hollow_frame::set_window_cloaked(hwnd, true);
             let _ = banner.show();
-            position_banner_top_center(hwnd, logical_w, logical_h);
+            position_banner_top_center(&banner, hwnd, logical_w, logical_h);
         } else {
             let _ = banner.show();
         }
