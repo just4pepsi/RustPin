@@ -2,7 +2,6 @@
 
 use std::fs;
 use std::io::Write;
-use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -12,10 +11,6 @@ use windows::Win32::Storage::FileSystem::{
     MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
 };
 use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
-
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-const RUN_REG_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
-const RUN_VALUE_NAME: &str = "RustPin";
 
 /// 默认配置与数据根目录（`%APPDATA%\RustPin`）。
 pub fn default_app_data_dir() -> PathBuf {
@@ -48,37 +43,6 @@ pub fn system_prefers_dark() -> bool {
         )
     };
     status.is_ok() && value == 0
-}
-
-/// 同步当前用户开机自启注册表项。
-pub fn set_auto_start(enabled: bool) -> std::io::Result<()> {
-    if enabled {
-        let exe = std::env::current_exe()?;
-        let exe_str = format!("\"{}\"", exe.display());
-        let status = Command::new("reg")
-            .args([
-                "add",
-                RUN_REG_KEY,
-                "/v",
-                RUN_VALUE_NAME,
-                "/t",
-                "REG_SZ",
-                "/d",
-                &exe_str,
-                "/f",
-            ])
-            .creation_flags(CREATE_NO_WINDOW)
-            .status()?;
-        if !status.success() {
-            return Err(std::io::Error::other("reg add failed"));
-        }
-    } else {
-        let _ = Command::new("reg")
-            .args(["delete", RUN_REG_KEY, "/v", RUN_VALUE_NAME, "/f"])
-            .creation_flags(CREATE_NO_WINDOW)
-            .status();
-    }
-    Ok(())
 }
 
 /// 在 Windows 资源管理器中打开文件所在目录并选中目标文件。
@@ -123,4 +87,32 @@ pub fn atomic_write_file(path: &Path, data: &[u8]) -> std::io::Result<()> {
 /// 调用 `DwmFlush` 等待 DWM 完成当前帧合成，确保隐藏浮层后再抓屏无残影。
 pub fn wait_compositor_frame() {
     let _ = unsafe { DwmFlush() };
+}
+
+/// 计算当前系统本地时间相对 UTC 的秒数偏移（例如东八区返回 `+28800`）。
+pub fn local_time_offset_secs() -> i64 {
+    use windows::Win32::System::SystemInformation::{GetLocalTime, GetSystemTime};
+    let local = unsafe { GetLocalTime() };
+    let utc = unsafe { GetSystemTime() };
+    let local_s = systemtime_to_pseudo_secs(&local);
+    let utc_s = systemtime_to_pseudo_secs(&utc);
+    // 按分钟取整避免两次调用恰巧跨秒产生 ±1s 抖动。
+    ((local_s - utc_s) as f64 / 60.0).round() as i64 * 60
+}
+
+fn systemtime_to_pseudo_secs(t: &windows::Win32::Foundation::SYSTEMTIME) -> i64 {
+    let days = days_from_civil(i64::from(t.wYear), u32::from(t.wMonth), u32::from(t.wDay));
+    days * 86_400 + i64::from(t.wHour) * 3_600 + i64::from(t.wMinute) * 60 + i64::from(t.wSecond)
+}
+
+/// Howard Hinnant 公历日期转 Unix epoch 天数。
+fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
+    let y = y - i64::from(m <= 2);
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = (y - era * 400) as u64;
+    let m = u64::from(m);
+    let d = u64::from(d);
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe as i64 - 719_468
 }

@@ -8,8 +8,9 @@ use windows::Win32::Graphics::Gdi::{
     BITMAPINFOHEADER, BITMAPV5HEADER, BI_BITFIELDS, BI_RGB, LCS_GM_IMAGES,
 };
 use windows::Win32::System::DataExchange::{
-    CloseClipboard, EmptyClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard,
-    RegisterClipboardFormatW, SetClipboardData,
+    AddClipboardFormatListener, CloseClipboard, EmptyClipboard, GetClipboardData,
+    IsClipboardFormatAvailable, OpenClipboard, RegisterClipboardFormatW,
+    RemoveClipboardFormatListener, SetClipboardData,
 };
 use windows::Win32::System::Memory::{
     GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE,
@@ -97,6 +98,21 @@ pub fn read_clipboard_content() -> Result<Option<ClipboardContent>, PlatformErro
     }
 
     Ok(None)
+}
+
+/// 注册系统剪贴板变更监听，后续变化会向 `owner` 投递 `WM_CLIPBOARDUPDATE`。
+pub fn start_clipboard_listener(owner: HWND) -> Result<(), PlatformError> {
+    unsafe {
+        AddClipboardFormatListener(owner)
+            .map_err(|e| PlatformError::Clipboard(format!("AddClipboardFormatListener: {e}")))
+    }
+}
+
+/// 注销系统剪贴板变更监听。
+pub fn stop_clipboard_listener(owner: HWND) {
+    unsafe {
+        let _ = RemoveClipboardFormatListener(owner);
+    }
 }
 
 fn read_unicode_text() -> Option<String> {

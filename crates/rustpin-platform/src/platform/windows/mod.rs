@@ -1,12 +1,15 @@
 //! Windows 平台具体实现（Win32 / DWM / UIA / Shell）。
 
+mod autostart;
 mod clipboard;
 mod dpi;
 mod hotkey;
+mod image_decode;
 mod instance;
 mod memory;
 mod monitor;
 mod save;
+mod selection;
 mod system;
 mod tray;
 mod window;
@@ -19,17 +22,18 @@ use windows::Win32::Foundation::HWND;
 
 use crate::error::PlatformError;
 use crate::traits::{
-    ClipboardContent, ClipboardService, DialogService, DisplayService, Platform, SnapWindow,
-    SystemService, WindowHandle, WindowService,
+    AutoStartMode, ClipboardContent, ClipboardService, DialogService, DisplayService, Platform,
+    SnapWindow, SystemService, WindowHandle, WindowService,
 };
 
-pub use hotkey::WinHotKey;
+pub use hotkey::{HotkeyCaptureEvent, HotkeyCaptureGuard, WinHotKey};
 pub use instance::SingleInstance as WinInstance;
 pub use tray::{
     TrayIcon as WinTrayIcon, CAPTURE_DELAY_SECONDS, CMD_CAPTURE, CMD_DELAYED_CAPTURE_BASE,
-    CMD_DISABLE_UPDATE_NOTIFY, CMD_EXIT, CMD_HISTORY, CMD_IGNORE_UPDATE, CMD_PIN_CLIPBOARD,
-    CMD_RECENT_COLOR_BASE, CMD_RESTORE_PIN, CMD_SETTINGS, CMD_TOGGLE_PINS, CMD_UNTHRU_PINS,
-    CMD_UPDATE, WM_TRAY_ICON,
+    CMD_DEMO_CANVAS, CMD_DISABLE_UPDATE_NOTIFY, CMD_EXIT, CMD_FULLSCREEN_CAPTURE, CMD_HISTORY,
+    CMD_IGNORE_UPDATE, CMD_IMAGE_EDITOR, CMD_OPEN_SAVE_DIR, CMD_PIN_CLIPBOARD,
+    CMD_QUICK_COPY_CAPTURE, CMD_RECENT_COLOR_BASE, CMD_RECORD_SCREEN, CMD_RESTORE_PIN,
+    CMD_SETTINGS, CMD_TOGGLE_PINS, CMD_UPDATE, WM_TRAY_ICON,
 };
 
 /// 将平台无关的 [`WindowHandle`] 还原为 Win32 `HWND`。
@@ -53,6 +57,18 @@ impl ClipboardService for WindowsPlatform {
 
     fn read_content(&self) -> Result<Option<ClipboardContent>, PlatformError> {
         clipboard::read_clipboard_content()
+    }
+
+    fn start_clipboard_listener(&self, owner: WindowHandle) -> Result<(), PlatformError> {
+        clipboard::start_clipboard_listener(to_hwnd(owner))
+    }
+
+    fn stop_clipboard_listener(&self, owner: WindowHandle) {
+        clipboard::stop_clipboard_listener(to_hwnd(owner));
+    }
+
+    fn capture_selected_text(&self) -> Option<String> {
+        selection::capture_selected_text()
     }
 }
 
@@ -102,6 +118,10 @@ impl DialogService for WindowsPlatform {
             initial_dir,
         )
     }
+
+    fn decode_image_file(&self, path: &Path) -> Result<CapturedFrame, PlatformError> {
+        image_decode::decode_image_file(path)
+    }
 }
 
 impl DisplayService for WindowsPlatform {
@@ -137,6 +157,10 @@ impl SystemService for WindowsPlatform {
         save::local_datetime_stamp()
     }
 
+    fn local_time_offset_secs(&self) -> i64 {
+        system::local_time_offset_secs()
+    }
+
     fn default_app_data_dir(&self) -> PathBuf {
         system::default_app_data_dir()
     }
@@ -149,8 +173,24 @@ impl SystemService for WindowsPlatform {
         system::system_prefers_dark()
     }
 
-    fn set_auto_start(&self, enabled: bool) -> std::io::Result<()> {
-        system::set_auto_start(enabled)
+    fn set_auto_start(&self, mode: AutoStartMode) -> std::io::Result<()> {
+        autostart::set_auto_start(mode)
+    }
+
+    fn auto_start_needs_sync(&self, expected_mode: AutoStartMode, recorded_exe: &str) -> bool {
+        autostart::auto_start_needs_sync(expected_mode, recorded_exe)
+    }
+
+    fn is_process_elevated(&self) -> bool {
+        autostart::is_process_elevated()
+    }
+
+    fn is_builtin_admin_account(&self) -> bool {
+        autostart::is_builtin_admin_account()
+    }
+
+    fn spawn_elevated(&self, args: &str) -> std::io::Result<bool> {
+        autostart::spawn_elevated(args)
     }
 
     fn reveal_in_file_manager(&self, path: &Path) -> std::io::Result<()> {

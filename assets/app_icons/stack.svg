@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256" fill="none">
+  <defs>
+    
+    <linearGradient id="bgGrad" x1="20%" y1="0%" x2="80%" y2="100%">
+      <stop offset="0%" stop-color="#4B83FF" />
+      <stop offset="52%" stop-color="#4D5AE8" />
+      <stop offset="100%" stop-color="#4B31D6" />
+    </linearGradient>
+
+    
+    <linearGradient id="backCardGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#8CE3FF" />
+      <stop offset="100%" stop-color="#78D2FF" />
+    </linearGradient>
+
+    
+    <linearGradient id="bracketGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#4E55E8" />
+      <stop offset="100%" stop-color="#4B37D6" />
+    </linearGradient>
+  </defs>
+
+  
+  <rect x="8" y="8" width="240" height="240" rx="58" fill="url(#bgGrad)" />
+
+  
+  <rect x="58" y="60" width="112" height="124" rx="22" fill="url(#backCardGrad)" transform="rotate(-13 114 122)" />
+
+  
+  <rect x="84" y="86" width="120" height="120" rx="26" fill="#FFFFFF" />
+
+  
+  <path d="M 111 141 V 123 A 10 10 0 0 1 121 113 H 139" stroke="url(#bracketGrad)" stroke-width="12" stroke-linecap="round" stroke-linejoin="round" />
+  <path d="M 177 151 V 169 A 10 10 0 0 1 167 179 H 149" stroke="url(#bracketGrad)" stroke-width="12" stroke-linecap="round" stroke-linejoin="round" />
+</svg>

@@ -4,11 +4,17 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 fn main() {
-    slint_build::compile("ui/settings.slint").expect("编译 ui/settings.slint 失败");
+    let manifest_dir = std::path::PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
+    let repository_root = manifest_dir.join("../..");
+    // 空库名让 Slint 将 `@/assets/...` 解析到仓库根目录
+    let config = slint_build::CompilerConfiguration::new().with_library_paths(
+        std::collections::HashMap::from([("".into(), repository_root)]),
+    );
+    slint_build::compile_with_config("ui/settings.slint", config)
+        .expect("编译 ui/settings.slint 失败");
 
     #[cfg(target_os = "windows")]
     {
-        let manifest_dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
         let assets_dir = manifest_dir.join("../../assets");
         let manifest = assets_dir.join("app.manifest");
         let rc_file = assets_dir.join("app.rc");

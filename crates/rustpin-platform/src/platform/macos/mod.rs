@@ -19,16 +19,17 @@ use rustpin_core::{CapturedFrame, MonitorInfo, PhysicalRect};
 
 use crate::error::PlatformError;
 use crate::traits::{
-    ClipboardContent, ClipboardService, DialogService, DisplayService, Platform, SnapWindow,
-    SystemService, WindowHandle, WindowService,
+    AutoStartMode, ClipboardContent, ClipboardService, DialogService, DisplayService, Platform,
+    SnapWindow, SystemService, WindowHandle, WindowService,
 };
 
 pub use hotkey::MacosHotKey;
 pub use instance::MacosInstance;
 pub use tray::{
-    MacosTray, CAPTURE_DELAY_SECONDS, CMD_CAPTURE, CMD_DELAYED_CAPTURE_BASE,
-    CMD_DISABLE_UPDATE_NOTIFY, CMD_EXIT, CMD_HISTORY, CMD_IGNORE_UPDATE, CMD_PIN_CLIPBOARD,
-    CMD_RECENT_COLOR_BASE, CMD_RESTORE_PIN, CMD_SETTINGS, CMD_TOGGLE_PINS, CMD_UNTHRU_PINS,
+    MacosTray, CAPTURE_DELAY_SECONDS, CMD_CAPTURE, CMD_DELAYED_CAPTURE_BASE, CMD_DEMO_CANVAS,
+    CMD_DISABLE_UPDATE_NOTIFY, CMD_EXIT, CMD_FULLSCREEN_CAPTURE, CMD_HISTORY, CMD_IGNORE_UPDATE,
+    CMD_IMAGE_EDITOR, CMD_OPEN_SAVE_DIR, CMD_PIN_CLIPBOARD, CMD_QUICK_COPY_CAPTURE,
+    CMD_RECENT_COLOR_BASE, CMD_RECORD_SCREEN, CMD_RESTORE_PIN, CMD_SETTINGS, CMD_TOGGLE_PINS,
     CMD_UPDATE, WM_TRAY_ICON,
 };
 
@@ -50,6 +51,13 @@ impl ClipboardService for MacosPlatform {
     fn read_content(&self) -> Result<Option<ClipboardContent>, PlatformError> {
         clipboard::read_content()
     }
+
+    fn start_clipboard_listener(&self, _owner: WindowHandle) -> Result<(), PlatformError> {
+        // 后续 macOS 通过 NSPasteboard changeCount 轮询接入。
+        Err(PlatformError::Unsupported("clipboard listener"))
+    }
+
+    fn stop_clipboard_listener(&self, _owner: WindowHandle) {}
 }
 
 impl DialogService for MacosPlatform {
@@ -129,6 +137,10 @@ impl SystemService for MacosPlatform {
         unix_utc_stamp()
     }
 
+    fn local_time_offset_secs(&self) -> i64 {
+        0
+    }
+
     fn default_app_data_dir(&self) -> PathBuf {
         if let Some(home) = std::env::var_os("HOME") {
             return PathBuf::from(home)
@@ -158,7 +170,8 @@ impl SystemService for MacosPlatform {
             .unwrap_or(false)
     }
 
-    fn set_auto_start(&self, enabled: bool) -> std::io::Result<()> {
+    fn set_auto_start(&self, mode: AutoStartMode) -> std::io::Result<()> {
+        let enabled = mode != AutoStartMode::Disabled;
         let Some(home) = std::env::var_os("HOME") else {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::NotFound,
@@ -181,6 +194,7 @@ impl SystemService for MacosPlatform {
     <key>ProgramArguments</key>
     <array>
         <string>{}</string>
+        <string>--auto-start</string>
     </array>
     <key>RunAtLoad</key>
     <true/>

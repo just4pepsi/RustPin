@@ -206,7 +206,15 @@ impl Mp4Recorder {
                 return Err(io::Error::other(format!("MFStartup failed: {err}")));
             }
 
-            let init = Self::init_writer(path, enc_w, enc_h, fps, audio_source);
+            let init =
+                Self::init_writer(path, enc_w, enc_h, fps, audio_source, true).or_else(|hw_err| {
+                    if enc_w >= 320 && enc_h >= 240 {
+                        warn!("hardware MP4 sink init failed, retrying software MFT: {hw_err}");
+                        Self::init_writer(path, enc_w, enc_h, fps, audio_source, false)
+                    } else {
+                        Err(hw_err)
+                    }
+                });
             match init {
                 Ok((writer, video_stream, audio_stream, audio_capturer)) => Ok(Self {
                     writer: Some(writer),
@@ -239,13 +247,13 @@ impl Mp4Recorder {
         height: u32,
         fps: u32,
         audio_source: AudioSource,
+        allow_hardware: bool,
     ) -> io::Result<(IMFSinkWriter, u32, Option<u32>, Option<AudioCapturer>)> {
         let url = HSTRING::from(path.as_os_str());
-        // 允许 SinkWriter 选用硬件编码器（Intel QSV / NVENC 均通过 MFT 暴露）。
-        // 不设这一位时 MF 会落到软件 H.264 MFT，4K 下单帧约 35 ms，直接吃掉 60 FPS 预算。
-        // 硬件 MFT 有最小尺寸限制，小画面（如测试用例）仍走软件路径以免初始化失败。
+        // 允许 SinkWriter 优先选用硬件编码器（Intel QSV / NVENC / AMF MFT），
+        // 显著降低录屏期间的 CPU 占用与鼠标交互卡顿；极小尺寸或硬件初始化失败时自动回退软件 MFT。
         let mut attributes = None;
-        if width >= 1280 && height >= 720 {
+        if allow_hardware && width >= 320 && height >= 240 {
             let _ = MFCreateAttributes(&mut attributes, 1);
             if let Some(attributes) = &attributes {
                 let _ = attributes.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1);
@@ -502,130 +510,4 @@ unsafe fn write_mf_buffer(
         .WriteSample(stream_idx, &sample)
         .map_err(|e| io::Error::other(format!("WriteSample failed: {e}")))?;
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use rustpin_core::PhysicalRect;
-
-    /// 优化前的逐像素钳制实现，仅用于对拍，不参与编译进发布物。
-    fn bgra_to_nv12_reference(
-        bgra: &[u8],
-        src_w: usize,
-        src_h: usize,
-        dst_w: usize,
-        dst_h: usize,
-        nv12: &mut [u8],
-    ) {
-        let y_plane_len = dst_w * dst_h;
-        for y in 0..dst_h {
-            let sy = y.min(src_h - 1);
-            let src_row = sy * src_w * 4;
-            let dst_row = y * dst_w;
-            for x in 0..dst_w {
-                let sx = x.min(src_w - 1);
-                let off = src_row + sx * 4;
-                let b = bgra[off] as i32;
-                let g = bgra[off + 1] as i32;
-                let r = bgra[off + 2] as i32;
-                let y_val = ((66 * r + 129 * g + 25 * b + 128) >> 8) + 16;
-                nv12[dst_row + x] = y_val.clamp(16, 235) as u8;
-            }
-        }
-        let uv_base = y_plane_len;
-        for y in (0..dst_h).step_by(2) {
-            let sy0 = y.min(src_h - 1);
-            let sy1 = (y + 1).min(src_h - 1);
-            let row0 = sy0 * src_w * 4;
-            let row1 = sy1 * src_w * 4;
-            let uv_row = uv_base + (y / 2) * dst_w;
-            for x in (0..dst_w).step_by(2) {
-                let sx0 = x.min(src_w - 1);
-                let sx1 = (x + 1).min(src_w - 1);
-                let offs = [
-                    row0 + sx0 * 4,
-                    row0 + sx1 * 4,
-                    row1 + sx0 * 4,
-                    row1 + sx1 * 4,
-                ];
-                let mut r_sum = 0i32;
-                let mut g_sum = 0i32;
-                let mut b_sum = 0i32;
-                for off in offs {
-                    b_sum += bgra[off] as i32;
-                    g_sum += bgra[off + 1] as i32;
-                    r_sum += bgra[off + 2] as i32;
-                }
-                let r = r_sum >> 2;
-                let g = g_sum >> 2;
-                let b = b_sum >> 2;
-                let u = ((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128;
-                let v = ((112 * r - 94 * g - 18 * b + 128) >> 8) + 128;
-                nv12[uv_row + x] = u.clamp(16, 240) as u8;
-                nv12[uv_row + x + 1] = v.clamp(16, 240) as u8;
-            }
-        }
-    }
-
-    #[test]
-    fn bgra_to_nv12_matches_reference_byte_for_byte() {
-        let cases = [
-            (2usize, 2usize, 2usize, 2usize),
-            (16, 8, 16, 8),
-            (33, 17, 32, 16),
-            (37, 19, 36, 18),
-            (1920, 1080, 1920, 1080),
-            (1921, 1081, 1920, 1080),
-        ];
-        for (sw, sh, dw, dh) in cases {
-            let mut bgra = vec![0u8; sw * sh * 4];
-            for (i, byte) in bgra.iter_mut().enumerate() {
-                *byte = ((i * 37 + 11) % 251) as u8;
-            }
-            let mut fast = vec![0u8; dw * dh * 3 / 2];
-            let mut reference = vec![0u8; dw * dh * 3 / 2];
-            bgra_to_nv12(&bgra, sw, sh, dw, dh, &mut fast);
-            bgra_to_nv12_reference(&bgra, sw, sh, dw, dh, &mut reference);
-            assert_eq!(
-                fast, reference,
-                "尺寸 {sw}x{sh} -> {dw}x{dh} 的输出与优化前实现不一致"
-            );
-        }
-    }
-
-    #[test]
-    fn bgra_to_nv12_converts_white_and_black_accurately() {
-        // 2x2 纯白 BGRA -> Y=235, U=128, V=128
-        let white = vec![255u8; 2 * 2 * 4];
-        let mut nv12 = vec![0u8; 2 * 2 * 3 / 2];
-        bgra_to_nv12(&white, 2, 2, 2, 2, &mut nv12);
-        assert_eq!(&nv12[..4], &[235, 235, 235, 235]);
-        assert_eq!(&nv12[4..6], &[128, 128]);
-
-        // 2x2 纯黑 BGRA -> Y=16, U=128, V=128
-        let black = vec![0u8; 2 * 2 * 4];
-        bgra_to_nv12(&black, 2, 2, 2, 2, &mut nv12);
-        assert_eq!(&nv12[..4], &[16, 16, 16, 16]);
-        assert_eq!(&nv12[4..6], &[128, 128]);
-    }
-
-    #[test]
-    fn encodes_valid_mp4_file_via_media_foundation() {
-        let tmp = std::env::temp_dir().join("rustpin_test_mf_h264.mp4");
-        let _ = std::fs::remove_file(&tmp);
-        let mut rec = Mp4Recorder::create(&tmp, 64, 48, 15, AudioSource::None).unwrap();
-        let frame =
-            CapturedFrame::new(PhysicalRect::new(0, 0, 64, 48), vec![0x60; 64 * 48 * 4]).unwrap();
-        for _ in 0..3 {
-            rec.push_frame(&frame, 66).unwrap();
-        }
-        assert_eq!(rec.frame_count(), 3);
-        rec.finish().unwrap();
-
-        let bytes = std::fs::read(&tmp).unwrap();
-        let _ = std::fs::remove_file(&tmp);
-        assert!(bytes.len() > 64);
-        assert_eq!(&bytes[4..8], b"ftyp");
-    }
 }

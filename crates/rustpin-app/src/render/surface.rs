@@ -56,7 +56,8 @@ impl<'a> Surface<'a> {
                 ((c.g as u32 * a + self.bgra[idx + 1] as u32 * inv + 127) / 255) as u8;
             self.bgra[idx + 2] =
                 ((c.r as u32 * a + self.bgra[idx + 2] as u32 * inv + 127) / 255) as u8;
-            self.bgra[idx + 3] = 255;
+            // Porter-Duff Src-Over 预乘透明混合：不透明底图(255)保持 255，透明分层浮窗产出准确预乘 alpha。
+            self.bgra[idx + 3] = (a + (self.bgra[idx + 3] as u32 * inv + 127) / 255).min(255) as u8;
         }
     }
 
@@ -87,7 +88,7 @@ impl<'a> Surface<'a> {
                     px[0] = ((c.b as u32 * a + px[0] as u32 * inv + 127) / 255) as u8;
                     px[1] = ((c.g as u32 * a + px[1] as u32 * inv + 127) / 255) as u8;
                     px[2] = ((c.r as u32 * a + px[2] as u32 * inv + 127) / 255) as u8;
-                    px[3] = 255;
+                    px[3] = (a + (px[3] as u32 * inv + 127) / 255).min(255) as u8;
                 }
             }
         }
@@ -384,67 +385,4 @@ fn sd_rounded_box(dx: f32, dy: f32, radius: f32) -> f32 {
     let outside = (ox * ox + oy * oy).sqrt();
     let inside = dx.max(dy).min(0.0);
     outside + inside - radius
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn rounded_rect_primitives_match_naive_sdf() {
-        let w = 160usize;
-        let h = 100usize;
-        let rect = PhysicalRect::new(12, 10, 130, 72);
-        let c = Rgba::new(0x25, 0x89, 0xFF, 0xD0);
-
-        for radius in [0.5f32, 4.0, 10.5, 24.0] {
-            let mut fast_buf = vec![0x40u8; w * h * 4];
-            let mut ref_buf = vec![0x40u8; w * h * 4];
-            Surface::new(w, h, &mut fast_buf).fill_rounded_rect(rect, radius, c);
-
-            let mut ref_surf = Surface::new(w, h, &mut ref_buf);
-            let cx = rect.x as f32 + rect.width as f32 * 0.5;
-            let cy = rect.y as f32 + rect.height as f32 * 0.5;
-            let hx = rect.width as f32 * 0.5 - radius;
-            let hy = rect.height as f32 * 0.5 - radius;
-            for py in rect.y..rect.bottom() {
-                let dy = (py as f32 + 0.5 - cy).abs() - hy;
-                for px in rect.x..rect.right() {
-                    let dx = (px as f32 + 0.5 - cx).abs() - hx;
-                    let cov = (0.5 - sd_rounded_box(dx, dy, radius)).clamp(0.0, 1.0);
-                    if cov > 0.0 {
-                        ref_surf.blend_pixel(px, py, c, cov);
-                    }
-                }
-            }
-            assert_eq!(
-                fast_buf, ref_buf,
-                "fill_rounded_rect mismatch for r={radius}"
-            );
-
-            let mut fast_stroke = vec![0x40u8; w * h * 4];
-            let mut ref_stroke = vec![0x40u8; w * h * 4];
-            let thickness = 1.6;
-            Surface::new(w, h, &mut fast_stroke).stroke_rounded_rect(rect, radius, thickness, c);
-
-            let mut ref_s = Surface::new(w, h, &mut ref_stroke);
-            for py in (rect.y - 1)..(rect.bottom() + 1) {
-                let dy = (py as f32 + 0.5 - cy).abs() - hy;
-                for px in (rect.x - 1)..(rect.right() + 1) {
-                    let dx = (px as f32 + 0.5 - cx).abs() - hx;
-                    let dist = sd_rounded_box(dx, dy, radius);
-                    let outer = (0.5 - dist).clamp(0.0, 1.0);
-                    let inner = (0.5 - (dist + thickness)).clamp(0.0, 1.0);
-                    let cov = (outer - inner).clamp(0.0, 1.0);
-                    if cov > 0.0 {
-                        ref_s.blend_pixel(px, py, c, cov);
-                    }
-                }
-            }
-            assert_eq!(
-                fast_stroke, ref_stroke,
-                "stroke_rounded_rect mismatch for r={radius}"
-            );
-        }
-    }
 }

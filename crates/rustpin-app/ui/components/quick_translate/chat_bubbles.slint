@@ -1,0 +1,252 @@
+import { Palette } from "../../theme.slint";
+import { PlainTextButton, Tag } from "../common.slint";
+import { ChatIconBtn, TranslateChatItem } from "types.slint";
+
+// 单轮翻译对话行（右侧原文气泡 + 左侧译文气泡）
+export component ChatMessageRow inherits VerticalLayout {
+    in property <TranslateChatItem> item;
+    in property <length> main-w: 480px;
+
+    callback copy-source(string);
+    callback copy-result(string);
+    callback reuse-source(string);
+    callback retry(string);
+    callback delete(string);
+    callback open-settings();
+
+    spacing: 8px;
+
+    // 1) 用户原文气泡（靠右对齐，蓝色浅底）
+    HorizontalLayout {
+        spacing: 0px;
+
+        Rectangle {
+            min-width: 40px;
+            horizontal-stretch: 1;
+        }
+
+        Rectangle {
+            property <length> max-bubble-w: max(180px, (root.main-w - 36px) * 0.84);
+            horizontal-stretch: 0;
+            width: min(max(148px, src-line-measure.preferred-width + 26px), self.max-bubble-w);
+            border-top-left-radius: 12px;
+            border-bottom-left-radius: 12px;
+            border-bottom-right-radius: 12px;
+            border-top-right-radius: 4px;
+            background: Palette.dark ? #1c3554 : #e8f3ff;
+            border-width: 1px;
+            border-color: Palette.accent.with-alpha(Palette.dark ? 0.35 : 0.22);
+
+            src-line-measure := Text {
+                visible: false;
+                x: 0px;
+                y: 0px;
+                text: root.item.source-text;
+                font-size: 13px;
+            }
+
+            src-wrap-measure := Text {
+                visible: false;
+                x: 0px;
+                y: 0px;
+                width: max(60px, parent.width - 22px);
+                text: root.item.source-text;
+                font-size: 13px;
+                wrap: word-wrap;
+            }
+
+            VerticalLayout {
+                padding-left: 12px;
+                padding-right: 10px;
+                padding-top: 8px;
+                padding-bottom: 6px;
+                spacing: 4px;
+
+                TextInput {
+                    height: max(20px, src-wrap-measure.preferred-height + 2px);
+                    text: root.item.source-text;
+                    read-only: true;
+                    single-line: false;
+                    wrap: word-wrap;
+                    font-size: 13px;
+                    color: Palette.text-primary;
+                    selection-background-color: Palette.accent.with-alpha(0.32);
+                    selection-foreground-color: Palette.text-primary;
+                }
+
+                HorizontalLayout {
+                    spacing: 4px;
+                    height: 22px;
+
+                    Text {
+                        text: root.item.time-text;
+                        font-size: 11px;
+                        color: Palette.text-muted;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                    }
+
+                    VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 0;
+                        ChatIconBtn {
+                            icon-src: @image-url("@/assets/icons/pencil.svg");
+                            clicked => { root.reuse-source(root.item.id); }
+                        }
+                    }
+
+                    VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 0;
+                        ChatIconBtn {
+                            icon-src: @image-url("@/assets/icons/copy.svg");
+                            clicked => { root.copy-source(root.item.id); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 2) 翻译结果气泡（靠左对齐，卡片底色）
+    HorizontalLayout {
+        spacing: 0px;
+
+        Rectangle {
+            horizontal-stretch: 0;
+            width: min(max(210px, (root.main-w - 36px) * 0.88), max(210px, root.main-w - 56px));
+            border-top-right-radius: 12px;
+            border-bottom-left-radius: 12px;
+            border-bottom-right-radius: 12px;
+            border-top-left-radius: 4px;
+            background: Palette.bg-card;
+            border-width: 1px;
+            border-color: root.item.is-error
+                ? Palette.danger.with-alpha(0.55)
+                : Palette.border;
+
+            res-wrap-measure := Text {
+                visible: false;
+                x: 0px;
+                y: 0px;
+                width: max(120px, parent.width - 22px);
+                text: root.item.result-text;
+                font-size: 13.5px;
+                wrap: word-wrap;
+            }
+
+            VerticalLayout {
+                padding-left: 12px;
+                padding-right: 10px;
+                padding-top: 7px;
+                padding-bottom: 9px;
+                spacing: 6px;
+
+                HorizontalLayout {
+                    spacing: 6px;
+                    height: 24px;
+
+                    VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 0;
+                        Tag {
+                            text: root.item.provider-text;
+                            bg: Palette.bg-tag;
+                            fg: Palette.text-secondary;
+                            font-px: 10px;
+                            pad-x: 7px;
+                        }
+                    }
+
+                    Text {
+                        text: root.item.lang-pair-text;
+                        font-size: 11px;
+                        color: Palette.text-muted;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        horizontal-stretch: 1;
+                    }
+
+                    if root.item.loading: VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 0;
+                        Image {
+                            width: 13px;
+                            height: 13px;
+                            source: @image-url("@/assets/icons/refresh-cw.svg");
+                            transform-rotation: mod(animation-tick(), 1s) / 1s * 360deg;
+                            colorize: Palette.text-accent;
+                            image-fit: contain;
+                        }
+                    }
+
+                    if !root.item.loading && root.item.not-configured: VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 0;
+                        PlainTextButton {
+                            text: "去配置";
+                            text-color: Palette.text-accent;
+                            clicked => { root.open-settings(); }
+                        }
+                    }
+
+                    if !root.item.loading && !root.item.is-error: VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 0;
+                        ChatIconBtn {
+                            icon-src: @image-url("@/assets/icons/copy.svg");
+                            clicked => { root.copy-result(root.item.id); }
+                        }
+                    }
+
+                    if !root.item.loading: VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 0;
+                        ChatIconBtn {
+                            icon-src: @image-url("@/assets/icons/refresh-cw.svg");
+                            clicked => { root.retry(root.item.id); }
+                        }
+                    }
+
+                    if !root.item.loading: VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 0;
+                        ChatIconBtn {
+                            icon-src: @image-url("@/assets/icons/trash-2.svg");
+                            danger: true;
+                            clicked => { root.delete(root.item.id); }
+                        }
+                    }
+                }
+
+                Rectangle {
+                    height: 1px;
+                    background: Palette.border.with-alpha(0.65);
+                }
+
+                if root.item.loading: Text {
+                    text: "正在翻译…";
+                    font-size: 13.5px;
+                    color: Palette.text-muted;
+                    wrap: word-wrap;
+                }
+
+                if !root.item.loading: TextInput {
+                    height: max(20px, res-wrap-measure.preferred-height + 2px);
+                    text: root.item.result-text;
+                    read-only: true;
+                    single-line: false;
+                    wrap: word-wrap;
+                    font-size: 13.5px;
+                    color: root.item.is-error ? Palette.danger : Palette.text-primary;
+                    selection-background-color: Palette.accent.with-alpha(0.32);
+                    selection-foreground-color: Palette.text-primary;
+                }
+            }
+        }
+
+        Rectangle {
+            horizontal-stretch: 1;
+        }
+    }
+}

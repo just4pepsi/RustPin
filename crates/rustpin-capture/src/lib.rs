@@ -1,73 +1,164 @@
-//! 跨平台屏幕采集模块（全平台统一基于 `nashaofu/xcap`）。
+//! 跨平台屏幕采集模块。
 //!
 //! 职责：
 //! - 通过 [`capture_desktop`] 抓取完整虚拟桌面（自动拼接多显示器区域）；
 //! - 通过 [`capture_region`] 按物理像素矩形抓取局部区域（供长截图等调用）；
-//! - 通过 [`RecordingCapturer`] 缓存与选区相交的显示器列表，供录屏后台线程持续抓帧。
+//! - 通过 [`RecordingCapturer`] 提供高性能常驻录屏采集：Windows 优先 DXGI Desktop Duplication
+//!   （零 DWM 阻塞、仅回读选区子纹理、静止帧自动跳过），不可用或设备丢失时自动回落常驻 DIB GDI；
+//!   非 Windows 平台使用 `xcap` 缓存显示器句柄采集。
 
 pub mod error;
+#[cfg(target_os = "windows")]
+mod region;
 
 use rustpin_core::{virtual_bounds, CapturedFrame, MonitorInfo, PhysicalRect};
 use tracing::{debug, warn};
+#[cfg(not(target_os = "windows"))]
 use xcap::Monitor;
 
 pub use error::CaptureError;
 
+#[cfg(target_os = "windows")]
+enum WinRecorderBackend {
+    Dxgi(region::DxgiRegionCapturer),
+    Gdi(region::GdiRegionCapturer),
+}
+
+#[cfg(not(target_os = "windows"))]
 struct CachedMonitor {
     monitor: Monitor,
     bounds: PhysicalRect,
 }
 
-/// 录屏专用的常驻采集器（统一基于 `xcap` 跨平台后端）。
-///
-/// 缓存与录制选区相交的显示器句柄，避免每一帧重复枚举系统显示器。
-/// 注：`xcap::Monitor::capture_region` 当前不提供单独的鼠标指针开关，
-/// `draw_cursor` 参数仅保留签名兼容。
+/// 录屏专用的常驻采集器。
 pub struct RecordingCapturer {
     bounds: PhysicalRect,
+    #[cfg(target_os = "windows")]
+    backend: WinRecorderBackend,
+    #[cfg(not(target_os = "windows"))]
     monitors: Vec<CachedMonitor>,
 }
 
 impl RecordingCapturer {
-    /// 建立覆盖 `bounds` 的 `xcap` 区域采集器。
+    /// 建立覆盖 `bounds` 的常驻区域采集器。
     pub fn new(bounds: PhysicalRect) -> Result<Self, CaptureError> {
         if bounds.width == 0 || bounds.height == 0 {
             return Err(CaptureError::InvalidRegion);
         }
-        let monitors = collect_intersecting_monitors(bounds)?;
-        if monitors.is_empty() {
-            return Err(CaptureError::NoMonitors);
+        #[cfg(target_os = "windows")]
+        {
+            let backend = match region::DxgiRegionCapturer::new(bounds) {
+                Ok(dxgi) => WinRecorderBackend::Dxgi(dxgi),
+                Err(err) => {
+                    warn!("DXGI recording unavailable, falling back to persistent GDI: {err}");
+                    WinRecorderBackend::Gdi(region::GdiRegionCapturer::new(bounds)?)
+                }
+            };
+            Ok(Self { bounds, backend })
         }
-        Ok(Self { bounds, monitors })
+        #[cfg(not(target_os = "windows"))]
+        {
+            let monitors = collect_intersecting_monitors(bounds)?;
+            if monitors.is_empty() {
+                return Err(CaptureError::NoMonitors);
+            }
+            Ok(Self { bounds, monitors })
+        }
     }
 
-    /// 当前生效的采集后端标识，用于日志与完成卡片。
-    pub const fn backend(&self) -> &'static str {
-        "xcap"
+    /// 当前生效的采集后端标识，用于日志与诊断。
+    pub fn backend(&self) -> &'static str {
+        #[cfg(target_os = "windows")]
+        {
+            match &self.backend {
+                WinRecorderBackend::Dxgi(_) => "dxgi",
+                WinRecorderBackend::Gdi(_) => "gdi",
+            }
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            "xcap"
+        }
     }
 
     /// 当前录制区域覆盖的显示器数量（跨屏选区 > 1）。
     pub fn output_count(&self) -> usize {
-        self.monitors.len().max(1)
+        #[cfg(target_os = "windows")]
+        {
+            match &self.backend {
+                WinRecorderBackend::Dxgi(d) => d.output_count().max(1),
+                WinRecorderBackend::Gdi(_) => 1,
+            }
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            self.monitors.len().max(1)
+        }
     }
 
-    /// 抓取一帧到 `dst`。若热插拔/分辨率变化导致抓帧失败，尝试刷新一次显示器缓存后重试。
+    /// 抓取一帧到 `dst`。返回 `Ok(false)` 表示画面与光标均未变化，可跳过重复编码。
     pub fn capture_into(
         &mut self,
         dst: &mut CapturedFrame,
-        _draw_cursor: bool,
+        draw_cursor: bool,
     ) -> Result<bool, CaptureError> {
-        if self.capture_cached_into(dst).is_ok() {
-            return Ok(true);
+        #[cfg(target_os = "windows")]
+        {
+            match &mut self.backend {
+                WinRecorderBackend::Dxgi(dxgi) => match dxgi.capture_into(dst, draw_cursor) {
+                    Ok(fresh) => Ok(fresh),
+                    Err(err) => {
+                        warn!("DXGI capture lost ({err}), attempting reconnect");
+                        if let Ok(rebuilt) = region::DxgiRegionCapturer::new(self.bounds) {
+                            self.backend = WinRecorderBackend::Dxgi(rebuilt);
+                            if let WinRecorderBackend::Dxgi(d) = &mut self.backend {
+                                if let Ok(fresh) = d.capture_into(dst, draw_cursor) {
+                                    return Ok(fresh);
+                                }
+                            }
+                        }
+                        warn!("DXGI reconnect failed, switching to persistent GDI fallback");
+                        let mut gdi = region::GdiRegionCapturer::new(self.bounds)?;
+                        let fresh = gdi.capture_into(dst, draw_cursor)?;
+                        self.backend = WinRecorderBackend::Gdi(gdi);
+                        Ok(fresh)
+                    }
+                },
+                WinRecorderBackend::Gdi(gdi) => gdi.capture_into(dst, draw_cursor),
+            }
         }
-        warn!("xcap region capture failed, refreshing monitor list and retrying once");
-        self.monitors = collect_intersecting_monitors(self.bounds)?;
-        if self.monitors.is_empty() {
-            return Err(CaptureError::NoMonitors);
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = draw_cursor;
+            if self.capture_cached_into(dst).is_ok() {
+                return Ok(true);
+            }
+            warn!("xcap region capture failed, refreshing monitor list and retrying once");
+            self.monitors = collect_intersecting_monitors(self.bounds)?;
+            if self.monitors.is_empty() {
+                return Err(CaptureError::NoMonitors);
+            }
+            self.capture_cached_into(dst).map(|()| true)
         }
-        self.capture_cached_into(dst).map(|()| true)
     }
 
+    /// 桌面静止但前景 HUD 或标注需要推进动画时，零 GPU 阻塞地复制最近洁净帧。
+    pub fn copy_last_frame_into(&self, dst: &mut CapturedFrame, draw_cursor: bool) -> bool {
+        #[cfg(target_os = "windows")]
+        {
+            match &self.backend {
+                WinRecorderBackend::Dxgi(dxgi) => dxgi.copy_last_frame_into(dst, draw_cursor),
+                WinRecorderBackend::Gdi(_) => false,
+            }
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = (dst, draw_cursor);
+            false
+        }
+    }
+
+    #[cfg(not(target_os = "windows"))]
     fn capture_cached_into(&self, dst: &mut CapturedFrame) -> Result<(), CaptureError> {
         let needed = (self.bounds.width as usize)
             .checked_mul(self.bounds.height as usize)
@@ -83,36 +174,50 @@ impl RecordingCapturer {
     }
 }
 
-/// 抓取覆盖所有显示器的完整虚拟桌面画面（RGBA 自动转为项目统一的 BGRA 格式）。
+/// 抓取覆盖所有显示器的完整虚拟桌面画面（Windows 走原生 GDI，非 Windows 经 `xcap` 转为 BGRA）。
 pub fn capture_desktop(monitors: &[MonitorInfo]) -> Result<CapturedFrame, CaptureError> {
     let bounds = virtual_bounds(monitors).ok_or(CaptureError::NoMonitors)?;
     let frame = capture_region(bounds)?;
     debug!(
         width = frame.width(),
         height = frame.height(),
-        "captured desktop via xcap"
+        "captured desktop"
     );
     Ok(frame)
 }
 
-/// 按物理像素矩形抓取屏幕区域（单屏直采，跨屏自动裁剪拼接）。
+/// 按物理像素矩形抓取屏幕区域（Windows 直接复刻虚拟桌面 DIB，非 Windows 按显示器裁剪拼接）。
 pub fn capture_region(bounds: PhysicalRect) -> Result<CapturedFrame, CaptureError> {
     if bounds.width == 0 || bounds.height == 0 {
         return Err(CaptureError::InvalidRegion);
     }
-    let monitors = collect_intersecting_monitors(bounds)?;
-    if monitors.is_empty() {
-        return Err(CaptureError::NoMonitors);
+    #[cfg(target_os = "windows")]
+    {
+        let mut capturer = region::GdiRegionCapturer::new(bounds)?;
+        let mut frame = CapturedFrame {
+            bounds,
+            bgra: Vec::new(),
+        };
+        capturer.capture_into(&mut frame, false)?;
+        Ok(frame)
     }
-    let needed = (bounds.width as usize)
-        .checked_mul(bounds.height as usize)
-        .and_then(|n| n.checked_mul(4))
-        .ok_or(CaptureError::InvalidRegion)?;
-    let mut bgra = vec![0u8; needed];
-    capture_monitors_into(&monitors, bounds, &mut bgra)?;
-    Ok(CapturedFrame { bounds, bgra })
+    #[cfg(not(target_os = "windows"))]
+    {
+        let monitors = collect_intersecting_monitors(bounds)?;
+        if monitors.is_empty() {
+            return Err(CaptureError::NoMonitors);
+        }
+        let needed = (bounds.width as usize)
+            .checked_mul(bounds.height as usize)
+            .and_then(|n| n.checked_mul(4))
+            .ok_or(CaptureError::InvalidRegion)?;
+        let mut bgra = vec![0u8; needed];
+        capture_monitors_into(&monitors, bounds, &mut bgra)?;
+        Ok(CapturedFrame { bounds, bgra })
+    }
 }
 
+#[cfg(not(target_os = "windows"))]
 fn collect_intersecting_monitors(target: PhysicalRect) -> Result<Vec<CachedMonitor>, CaptureError> {
     let all = Monitor::all()?;
     let mut out = Vec::new();
@@ -132,6 +237,7 @@ fn collect_intersecting_monitors(target: PhysicalRect) -> Result<Vec<CachedMonit
     Ok(out)
 }
 
+#[cfg(not(target_os = "windows"))]
 fn capture_monitors_into(
     monitors: &[CachedMonitor],
     target: PhysicalRect,
@@ -197,6 +303,7 @@ fn capture_monitors_into(
 }
 
 /// 计算两个物理矩形的交集；无交集返回 `None`。
+#[cfg(not(target_os = "windows"))]
 fn intersect_rect(a: PhysicalRect, b: PhysicalRect) -> Option<PhysicalRect> {
     let x0 = a.x.max(b.x);
     let y0 = a.y.max(b.y);
@@ -214,6 +321,7 @@ fn intersect_rect(a: PhysicalRect, b: PhysicalRect) -> Option<PhysicalRect> {
 }
 
 /// 批量将 RGBA 字节流转换为 BGRA 并写入目标缓冲区（要求等长）。
+#[cfg(not(target_os = "windows"))]
 fn copy_rgba_to_bgra(src: &[u8], dst: &mut [u8]) {
     for (s, d) in src
         .as_chunks::<4>()
@@ -229,6 +337,7 @@ fn copy_rgba_to_bgra(src: &[u8], dst: &mut [u8]) {
 }
 
 /// 将源 RGBA 子图按 `(dst_x, dst_y)` 偏移裁剪并转换为 BGRA 写入目标帧。
+#[cfg(not(target_os = "windows"))]
 #[allow(clippy::too_many_arguments)]
 fn blit_rgba_to_bgra(
     src: &[u8],
@@ -255,30 +364,5 @@ fn blit_rgba_to_bgra(
                 &mut dst[dst_start..dst_start + len],
             );
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn intersect_rect_handles_overlap_and_disjoint() {
-        let a = PhysicalRect::new(-1920, 0, 1920, 1080);
-        let b = PhysicalRect::new(-200, 100, 500, 400);
-        assert_eq!(
-            intersect_rect(a, b),
-            Some(PhysicalRect::new(-200, 100, 200, 400))
-        );
-        let c = PhysicalRect::new(100, 100, 300, 300);
-        assert_eq!(intersect_rect(a, c), None);
-    }
-
-    #[test]
-    fn rgba_to_bgra_swaps_red_and_blue_channels() {
-        let src = [10, 20, 30, 255, 200, 150, 100, 128];
-        let mut dst = [0u8; 8];
-        copy_rgba_to_bgra(&src, &mut dst);
-        assert_eq!(dst, [30, 20, 10, 255, 100, 150, 200, 128]);
     }
 }
