@@ -180,7 +180,14 @@ pub(in crate::settings_ui::settings) fn bind_shortcuts_and_update_callbacks(
             if UPDATE_BUSY.swap(true, Ordering::SeqCst) {
                 return;
             }
-            if let Some(AvailableUpdate { latest, source, .. }) = cached_available_update() {
+            if let Some(AvailableUpdate {
+                latest,
+                source,
+                download_url,
+                sha256,
+                ..
+            }) = cached_available_update()
+            {
                 if let Some(w) = win_weak.upgrade() {
                     w.set_update_busy(true);
                     w.set_update_downloading(true);
@@ -191,9 +198,15 @@ pub(in crate::settings_ui::settings) fn bind_shortcuts_and_update_callbacks(
                     w.set_update_status_color(Color::from_rgb_u8(0x25, 0x89, 0xFF));
                 }
                 thread::spawn(move || {
-                    let res = download_and_install(&latest, source, &mut |progress| {
-                        send_ui_cmd(UiCmd::UpdateDownloadProgress(progress));
-                    });
+                    let res = download_and_install(
+                        &latest,
+                        source,
+                        download_url.as_deref(),
+                        sha256.as_deref(),
+                        &mut |progress| {
+                            send_ui_cmd(UiCmd::UpdateDownloadProgress(progress));
+                        },
+                    );
                     send_ui_cmd(UiCmd::UpdateInstallDone(res));
                 });
                 return;

@@ -228,6 +228,27 @@ jobs:
     needs: [prepare, build-windows]
     runs-on: ubuntu-latest
     steps:
+      - name: Checkout main for latest.json
+        if: needs.prepare.outputs.is_prerelease != 'true'
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 1
+
+      - name: Download Windows release artifact
+        if: needs.prepare.outputs.is_prerelease != 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.prepare.outputs.artifact_name }}
+          path: dist
+
+      - name: Download release notes
+        if: needs.prepare.outputs.is_prerelease != 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: release-notes
+          path: dist
+
       - name: Publish draft GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -249,6 +270,25 @@ jobs:
               --prerelease=false \
               --latest
           fi
+
+      - name: Update and push latest.json on main
+        if: needs.prepare.outputs.is_prerelease != 'true'
+        shell: pwsh
+        run: |
+          ./scripts/update_latest_json.ps1 `
+            -Tag "${{ needs.prepare.outputs.tag }}" `
+            -Sha256Path "dist/${{ needs.prepare.outputs.exe_name }}.sha256" `
+            -ExeName "${{ needs.prepare.outputs.exe_name }}" `
+            -NotesPath "dist/RELEASE_NOTES.md" `
+            -OutputPath "latest.json"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add latest.json
+          git diff --cached --quiet
+          if ($LASTEXITCODE -ne 0) {
+            git commit -m "chore(release): 更新 latest.json 至 ${{ needs.prepare.outputs.tag }} [skip ci]"
+            git push origin HEAD:main
+          }
 
   sync-cnb:
     name: Sync Tag & Release to CNB

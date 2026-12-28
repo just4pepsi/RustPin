@@ -6,8 +6,8 @@ pub(crate) mod schedule;
 
 use download::build_agent;
 pub use download::{cleanup_stale_update_files, download_and_install, download_url_to_file};
-use json::{extract_json_bool, is_safe_tag};
-pub use json::{extract_json_string, is_newer_version, parse_semver};
+use json::parse_latest_manifest;
+pub use json::{is_newer_version, parse_semver};
 
 use std::io::Read;
 use std::sync::atomic::AtomicBool;
@@ -19,11 +19,10 @@ pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const AFTER_UPDATE_ARG: &str = "--after-update";
 
 const CNB_HOST: &str = "cnb.cool";
-const CNB_API_HOST: &str = "api.cnb.cool";
 const CNB_REPO: &str = "rustpin.cnb/RustPin";
 
 const GITHUB_HOST: &str = "github.com";
-const GITHUB_API_HOST: &str = "api.github.com";
+const GITHUB_RAW_HOST: &str = "raw.githubusercontent.com";
 const GITHUB_REPO: &str = "just4pepsi/RustPin";
 
 #[cfg(target_os = "windows")]
@@ -58,6 +57,10 @@ pub struct AvailableUpdate {
     pub latest: String,
     pub url: String,
     pub source: UpdateSource,
+    /// 来自 `latest.json` 且已校验域名与产物名的直链（缺失时回退默认 Release 地址）。
+    pub download_url: Option<String>,
+    /// 来自 `latest.json` 且与 `download_url` 匹配的 SHA-256 摘要（缺失时回退 `.sha256` 文件）。
+    pub sha256: Option<String>,
 }
 
 pub fn cached_available_update() -> Option<AvailableUpdate> {
@@ -77,11 +80,15 @@ pub fn sync_cached_from_check_result(res: &UpdateCheckResult) {
             latest,
             url,
             source,
+            download_url,
+            sha256,
             ..
         } => set_cached_available_update(Some(AvailableUpdate {
             latest: latest.clone(),
             url: url.clone(),
             source: *source,
+            download_url: download_url.clone(),
+            sha256: sha256.clone(),
         })),
         UpdateCheckResult::UpToDate { .. } | UpdateCheckResult::NoReleasePublished { .. } => {
             set_cached_available_update(None);
@@ -118,6 +125,13 @@ impl UpdateSource {
             Self::GitHub => {
                 format!("https://{GITHUB_HOST}/{GITHUB_REPO}/releases/download/{tag}/{name}")
             }
+        }
+    }
+
+    const fn download_host(self) -> &'static str {
+        match self {
+            Self::Cnb => CNB_HOST,
+            Self::GitHub => GITHUB_HOST,
         }
     }
 }
@@ -158,6 +172,8 @@ pub enum UpdateCheckResult {
         latest: String,
         url: String,
         source: UpdateSource,
+        download_url: Option<String>,
+        sha256: Option<String>,
     },
     NoReleasePublished {
         current: String,
@@ -197,19 +213,12 @@ pub fn check_latest_release(pref: UpdateSourcePref) -> ReleaseCheck {
 /// 在后台线程发起跨平台 HTTPS 请求；检查只读取 Release 清单，不触发下载安装。
 pub fn check_latest_release_cached(pref: UpdateSourcePref, etag: &str) -> ReleaseCheck {
     let source = pref.sources()[0];
-    let (host, path, accept) = match source {
-        UpdateSource::Cnb => (
-            CNB_API_HOST,
-            format!("/{CNB_REPO}/-/releases/latest"),
-            "application/vnd.cnb.api+json",
-        ),
-        UpdateSource::GitHub => (
-            GITHUB_API_HOST,
-            format!("/repos/{GITHUB_REPO}/releases/latest"),
-            "application/vnd.github+json",
-        ),
+    // 统一读取仓库根目录 `latest.json`：CNB 与 GitHub 均支持免登录直读且自带 ETag。
+    let (host, path) = match source {
+        UpdateSource::Cnb => (CNB_HOST, format!("/{CNB_REPO}/-/git/raw/main/latest.json")),
+        UpdateSource::GitHub => (GITHUB_RAW_HOST, format!("/{GITHUB_REPO}/main/latest.json")),
     };
-    let mut headers = vec![("Accept", accept)];
+    let mut headers = vec![("Accept", "application/json")];
     if valid_etag(etag) {
         headers.push(("If-None-Match", etag));
     }
@@ -218,16 +227,21 @@ pub fn check_latest_release_cached(pref: UpdateSourcePref, etag: &str) -> Releas
         Ok((status, body, received_etag)) => {
             let result = match status {
                 304 if valid_etag(etag) => UpdateCheckResult::NotModified,
-                200 => match extract_json_string(&body, "tag_name") {
-                    Some(tag) if is_safe_tag(&tag) && parse_semver(&tag).is_some() => {
-                        let is_prerelease = tag.contains('-')
-                            || extract_json_bool(&body, "prerelease") == Some(true);
-                        if !is_prerelease && is_newer_version(CURRENT_VERSION, &tag) {
+                200 => match parse_latest_manifest(&body) {
+                    Some(manifest) => {
+                        if is_newer_version(CURRENT_VERSION, &manifest.tag) {
+                            let (download_url, sha256) = manifest.download_override(
+                                source == UpdateSource::Cnb,
+                                source.download_host(),
+                                ASSET_NAME,
+                            );
                             UpdateCheckResult::UpdateAvailable {
                                 current: CURRENT_VERSION.into(),
-                                url: source.release_page_url(&tag),
-                                latest: tag,
+                                url: source.release_page_url(&manifest.tag),
+                                latest: manifest.tag,
                                 source,
+                                download_url,
+                                sha256,
                             }
                         } else {
                             UpdateCheckResult::UpToDate {
@@ -236,7 +250,7 @@ pub fn check_latest_release_cached(pref: UpdateSourcePref, etag: &str) -> Releas
                             }
                         }
                     }
-                    _ => {
+                    None => {
                         UpdateCheckResult::Failed(format!("{} 返回的版本格式异常", source.label()))
                     }
                 },

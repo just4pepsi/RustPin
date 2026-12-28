@@ -1,0 +1,75 @@
+﻿# 根据本次正式版构建产物生成仓库根目录 `latest.json` 更新清单。
+param(
+    [Parameter(Mandatory = $true)]
+    [string]$Tag,
+    [string]$Sha256Path = "dist/rustpin.exe.sha256",
+    [string]$ExeName = "rustpin.exe",
+    [string]$NotesPath = "dist/RELEASE_NOTES.md",
+    [string]$OutputPath = "latest.json",
+    [string]$CnbRepo = "rustpin.cnb/RustPin",
+    [string]$GitHubRepo = "just4pepsi/RustPin"
+)
+
+$ErrorActionPreference = "Stop"
+
+$cleanTag = $Tag.Trim()
+if ($cleanTag.Contains("-")) {
+    throw "预发布标签 ($cleanTag) 不应更新正式版 latest.json"
+}
+$version = $cleanTag.TrimStart("v", "V")
+if ($version -notmatch '^\d+\.\d+\.\d+$') {
+    throw "非法的语义化版本号标签: $cleanTag"
+}
+
+if (-not (Test-Path -LiteralPath $Sha256Path)) {
+    throw "未找到校验文件: $Sha256Path"
+}
+$shaText = Get-Content -LiteralPath $Sha256Path -Raw -Encoding utf8
+if ($shaText -notmatch '(?i)([0-9a-f]{64})') {
+    throw "校验文件格式异常: $Sha256Path"
+}
+$sha256 = $Matches[1].ToLowerInvariant()
+
+$pubDate = (Get-Date).ToUniversalTime().ToString("yyyy-MM-dd")
+$notes = ""
+if (-not [string]::IsNullOrWhiteSpace($NotesPath) -and (Test-Path -LiteralPath $NotesPath)) {
+    $rawLines = Get-Content -LiteralPath $NotesPath -Encoding utf8
+    $picked = New-Object System.Collections.Generic.List[string]
+    foreach ($line in $rawLines) {
+        $t = $line.Trim()
+        if ($t -match '^-\s+(.+)$') {
+            $item = $Matches[1] -replace '\*\*', '' -replace '`', ''
+            $picked.Add("$($picked.Count + 1). $item")
+            if ($picked.Count -ge 6) {
+                break
+            }
+        }
+    }
+    if ($picked.Count -gt 0) {
+        $notes = $picked -join "`n"
+    }
+}
+if ([string]::IsNullOrWhiteSpace($notes)) {
+    $notes = "RustPin $cleanTag 正式版发布。"
+}
+
+$manifest = [ordered]@{
+    version  = $version
+    pub_date = $pubDate
+    notes    = $notes
+    sha256   = $sha256
+    urls     = [ordered]@{
+        cnb    = "https://cnb.cool/$CnbRepo/-/releases/download/$cleanTag/$ExeName"
+        github = "https://github.com/$GitHubRepo/releases/download/$cleanTag/$ExeName"
+    }
+}
+
+$json = ($manifest | ConvertTo-Json -Depth 4) + "`n"
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+$targetPath = if ([System.IO.Path]::IsPathRooted($OutputPath)) {
+    $OutputPath
+} else {
+    Join-Path (Get-Location) $OutputPath
+}
+[System.IO.File]::WriteAllText($targetPath, $json, $utf8NoBom)
+Write-Host "已生成 $OutputPath (version=$version, sha256=$sha256)" -ForegroundColor Green

@@ -1,0 +1,10 @@
+{
+  "version": "1.0.0",
+  "pub_date": "2026-12-28",
+  "notes": "1. 新增外观自定义中心、SVG 矢量应用图标与三套工具栏自由编排\n2. 新增 Alt+C 对话式快捷翻译、Alt+V 全局剪贴板与 F4 快速复制截图\n3. 升级录屏倒计时、双排标注工具栏与二维码自动识别\n4. 修复高分屏裁切、副屏长截图偏移及多项稳定性问题",
+  "sha256": "2c1b2439c1ec90718e7b58f81d5ce88cbd77159ebefce506d0394420313ab5c0",
+  "urls": {
+    "cnb": "https://cnb.cool/rustpin.cnb/RustPin/-/releases/download/v1.0.0/rustpin.exe",
+    "github": "https://github.com/just4pepsi/RustPin/releases/download/v1.0.0/rustpin.exe"
+  }
+}

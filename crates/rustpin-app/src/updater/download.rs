@@ -18,6 +18,8 @@ use super::{
 pub fn download_and_install(
     tag: &str,
     primary: UpdateSource,
+    manifest_url: Option<&str>,
+    manifest_sha256: Option<&str>,
     progress: &mut dyn FnMut(DownloadProgress),
 ) -> Result<(), String> {
     if !is_safe_tag(tag) {
@@ -26,7 +28,7 @@ pub fn download_and_install(
     if INSTALL_IN_PROGRESS.swap(true, Ordering::SeqCst) {
         return Err("已有更新任务正在进行".into());
     }
-    let result = download_and_install_inner(tag, primary, progress);
+    let result = download_and_install_inner(tag, primary, manifest_url, manifest_sha256, progress);
     if result.is_err() {
         INSTALL_IN_PROGRESS.store(false, Ordering::SeqCst);
     }
@@ -36,12 +38,21 @@ pub fn download_and_install(
 fn download_and_install_inner(
     tag: &str,
     primary: UpdateSource,
+    manifest_url: Option<&str>,
+    manifest_sha256: Option<&str>,
     progress: &mut dyn FnMut(DownloadProgress),
 ) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| format!("无法定位当前程序路径 ({e})"))?;
     let staged = sibling_path(&exe, "new")?;
 
-    if let Err(err) = download_verified(primary, tag, &staged, progress) {
+    if let Err(err) = download_verified(
+        primary,
+        tag,
+        manifest_url,
+        manifest_sha256,
+        &staged,
+        progress,
+    ) {
         let _ = fs::remove_file(&staged);
         return Err(format!("{}: {err}", primary.label()));
     }
@@ -49,16 +60,20 @@ fn download_and_install_inner(
     install_staged(&exe, &staged)
 }
 
-/// 从指定源下载安装包到 `dest`，并以发布方提供的 `.sha256` 校验完整性。
+/// 从指定源下载安装包到 `dest`，并以 `latest.json` 或发布方 `.sha256` 校验完整性。
 fn download_verified(
     source: UpdateSource,
     tag: &str,
+    manifest_url: Option<&str>,
+    manifest_sha256: Option<&str>,
     dest: &Path,
     progress: &mut dyn FnMut(DownloadProgress),
 ) -> Result<(), String> {
-    // 1. 先取校验文件（体积极小），缺失则拒绝更新，杜绝未校验的二进制落盘替换
-    let sum_url = source.asset_url(tag, CHECKSUM_ASSET_NAME);
-    let expected = {
+    // 1. 优先复用 `latest.json` 中的 sha256，缺失时回退拉取 `.sha256` 文件；无校验摘要则拒绝更新。
+    let expected = if let Some(hash) = manifest_sha256.and_then(parse_sha256_text) {
+        hash
+    } else {
+        let sum_url = source.asset_url(tag, CHECKSUM_ASSET_NAME);
         let resp = https_get_url(&sum_url, 10_000)?;
         match resp.status {
             200 => parse_sha256_text(&resp.body).ok_or("校验文件格式异常")?,
@@ -68,8 +83,9 @@ fn download_verified(
     };
 
     // 2. 流式下载并边下边算 SHA-256
-    let exe_url = source.asset_url(tag, ASSET_NAME);
-    let actual = download_to_file(&exe_url, dest, progress)?;
+    let default_exe_url = source.asset_url(tag, ASSET_NAME);
+    let exe_url = manifest_url.unwrap_or(&default_exe_url);
+    let actual = download_to_file(exe_url, dest, progress)?;
 
     // 3. 摘要比对（防运营商劫持、CDN 脏缓存、断流残包）
     if actual != expected {
