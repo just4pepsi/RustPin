@@ -226,6 +226,43 @@ pub enum ToolbarAction {
     Cancel,
 }
 
+impl ToolbarAction {
+    /// 返回主工具栏按钮的悬浮提示文案与快捷键角标。
+    pub const fn tooltip(self) -> Option<(&'static str, &'static [&'static str])> {
+        match self {
+            Self::Tool(ToolKind::Pen) => Some(("画笔", &[])),
+            Self::Tool(ToolKind::Arrow) => Some(("箭头", &[])),
+            Self::Tool(ToolKind::Polyline) => Some(("折线", &[])),
+            Self::Tool(ToolKind::Shape) => Some(("图形", &[])),
+            Self::Tool(ToolKind::Mosaic) => Some(("马赛克", &[])),
+            Self::Tool(ToolKind::Eraser) => Some(("橡皮擦", &[])),
+            Self::Tool(ToolKind::Text) => Some(("文本", &[])),
+            Self::Tool(ToolKind::Watermark) => Some(("水印", &[])),
+            Self::Tool(ToolKind::Step) => Some(("序号", &[])),
+            Self::ToggleArrowMenu => Some(("切换箭头 / 折线", &[])),
+            Self::ToggleTextMenu => Some(("切换文本 / 水印", &[])),
+            Self::Undo => Some(("撤销", &["Ctrl", "Z"])),
+            Self::ToggleWhiteboard => Some(("白板模式", &[])),
+            Self::ClearCanvas => Some(("清空标注", &[])),
+            Self::LongScreenshot => Some(("长截图", &[])),
+            Self::RecordScreen => Some(("屏幕录制", &[])),
+            Self::CopyText => Some(("复制可识别的文字", &[])),
+            Self::Translate => Some(("截图翻译", &[])),
+            Self::QrCode => Some(("二维码", &[])),
+            Self::Pin => Some(("贴图", &[])),
+            Self::Save => Some(("保存", &["Ctrl", "S"])),
+            Self::Copy => Some(("复制", &["Ctrl", "C"])),
+            Self::Cancel => Some(("取消", &["Esc"])),
+            Self::SelectArrowGroupTool(_)
+            | Self::SelectTextGroupTool(_)
+            | Self::QrCopy
+            | Self::QrOpenUrl
+            | Self::QrPrev
+            | Self::QrNext => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ToolbarButton {
     pub action: ToolbarAction,
@@ -274,6 +311,7 @@ pub enum StyleWidget {
     WatermarkOpacityBtn,
     WatermarkAnglePill,
     WatermarkSpacingBtn,
+    WatermarkClearBtn,
     StepPreview,
     StepInc,
     StepDec,
@@ -303,6 +341,7 @@ impl StyleWidget {
             Self::TextItalic => Some("斜体"),
             Self::TextOutline => Some("文字描边"),
             Self::WatermarkAnglePill => Some("旋转角度"),
+            Self::WatermarkClearBtn => Some("关闭并移除水印"),
             Self::StepInc => Some("增大序号"),
             Self::StepDec => Some("减小序号"),
             Self::StepFormatPill => Some("序号格式"),

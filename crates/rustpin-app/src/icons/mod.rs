@@ -476,6 +476,24 @@ pub(crate) fn draw_spacing_icon(
     );
 }
 
+/// 二级样式条：删除 / 关闭水印垃圾桶图标。
+pub(crate) fn draw_trash_icon(
+    surface: &mut Surface<'_>,
+    cx: f32,
+    cy: f32,
+    scale: f32,
+    color: Rgba,
+) {
+    draw_lucide(
+        surface,
+        LucideIcon::Trash2,
+        cx,
+        cy,
+        ui_icon_box_px(scale),
+        color,
+    );
+}
+
 /// 二级样式条：矩形框选模式图标。
 pub(crate) fn draw_mode_rect_icon(
     surface: &mut Surface<'_>,

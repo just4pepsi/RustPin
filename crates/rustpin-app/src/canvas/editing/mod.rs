@@ -105,6 +105,28 @@ impl AnnotationCanvas {
         }
     }
 
+    /// 移除画布上所有水印标注并保留撤销历史（支持 `Ctrl+Z` 恢复）。
+    pub fn remove_watermark(&mut self) -> bool {
+        self.editing_watermark = false;
+        let has_wm = self
+            .items
+            .iter()
+            .any(|item| matches!(item, Annotation::Watermark { .. }));
+        if !has_wm {
+            return false;
+        }
+        self.history_undo.push(super::types::UndoOp::ReplaceItems {
+            items: self.items.clone(),
+            next_step: self.next_step,
+        });
+        self.history_redo.clear();
+        self.redo_stack.clear();
+        self.items
+            .retain(|item| !matches!(item, Annotation::Watermark { .. }));
+        self.last_drawn_index = None;
+        true
+    }
+
     pub fn active_display_color(&self) -> Rgba {
         if self.active_tool == Some(ToolKind::Watermark) {
             self.watermark_color

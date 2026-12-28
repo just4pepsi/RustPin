@@ -130,6 +130,8 @@ impl CaptureSession {
                 )));
                 specs.push(None);
                 push_colors(&mut specs);
+                specs.push(None);
+                specs.push(Some((StyleWidget::WatermarkClearBtn, sq)));
             }
             ToolKind::Step => {
                 specs.push(Some((StyleWidget::StepPreview, sq)));
@@ -432,6 +434,11 @@ impl CaptureSession {
                     &mut self.style_popover,
                     StylePopover::Slider(SliderTarget::WatermarkSpacing),
                 ),
+                StyleWidget::WatermarkClearBtn => {
+                    self.canvas.remove_watermark();
+                    self.canvas.active_tool = None;
+                    self.style_popover = StylePopover::None;
+                }
                 StyleWidget::StepInc => self.canvas.adjust_next_step(1),
                 StyleWidget::StepDec => self.canvas.adjust_next_step(-1),
                 StyleWidget::StepFormatPill => {

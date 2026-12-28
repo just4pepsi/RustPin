@@ -146,7 +146,7 @@ impl ToolbarTheme {
             icon_scale: s,
             tooltip_h: (28.0 * s).round() as i32,
             tooltip_radius: 8.0 * s,
-            tooltip_gap: (7.0 * s).round() as i32,
+            tooltip_gap: (2.0 * s).round() as i32,
             tooltip_pad_x: (9.0 * s).round() as i32,
             tooltip_key_h: (19.0 * s).round() as i32,
             tooltip_key_radius: 5.0 * s,

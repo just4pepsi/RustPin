@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use crate::config::AppConfig;
+#[cfg(target_os = "windows")]
 use crate::settings_ui::hosts::bars::WinStitchPreview;
 use crate::settings_ui::hosts::clipboard_popup::ClipboardPopupState;
 use crate::settings_ui::hosts::feedback::hollow_frame::HollowFrameSlot;

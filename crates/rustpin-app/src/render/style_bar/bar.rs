@@ -8,6 +8,7 @@ use crate::icons::{
     draw_checkmark_icon, draw_corner_radius_icon, draw_mode_brush_icon, draw_mode_rect_icon,
     draw_opacity_icon, draw_shape_ellipse_icon, draw_shape_rect_icon, draw_spacing_icon,
     draw_text_bold_icon, draw_text_italic_icon, draw_text_outline_icon, draw_thickness_icon,
+    draw_trash_icon,
 };
 use crate::session::{CaptureSession, SliderTarget, StylePopover, StyleWidget};
 use crate::text::{TextAlign, TextRun, TextStyle};
@@ -675,6 +676,18 @@ pub(in crate::render) fn draw_style_bar(
             }
             StyleWidget::InlineMosaicSlider => {
                 draw_slider_track(surface, local, scale, 4, 48, session.canvas.mosaic_strength);
+            }
+            StyleWidget::WatermarkClearBtn => {
+                if is_hovered {
+                    surface.fill_rounded_rect(local, 6.0 * scale, crate::theme::palette().hover);
+                }
+                draw_trash_icon(
+                    surface,
+                    local.x as f32 + local.width as f32 * 0.5,
+                    cy,
+                    scale,
+                    DANGER,
+                );
             }
             StyleWidget::ClearAllBtn => {
                 if is_hovered {

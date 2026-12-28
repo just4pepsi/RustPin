@@ -50,7 +50,7 @@ fn round_trips_appearance_fields_and_clamps_bounds() {
     assert_eq!(clamped.theme_accent, crate::theme::DEFAULT_ACCENT_HEX);
 
     let custom_tb = AppConfig {
-        app_icon: "emerald".into(),
+        app_icon: "stack".into(),
         pin_border_color: "#F43F5E".into(),
         pin_border_width: 3,
         pin_corner_radius: 45,
@@ -63,7 +63,7 @@ fn round_trips_appearance_fields_and_clamps_bounds() {
         ..AppConfig::default()
     };
     let parsed_tb = AppConfig::from_toml_str(&custom_tb.to_toml_string());
-    assert_eq!(parsed_tb.app_icon, "emerald");
+    assert_eq!(parsed_tb.app_icon, "stack");
     assert_eq!(parsed_tb.pin_border_color, "#F43F5E");
     assert_eq!(parsed_tb.pin_border_width, 3);
     assert_eq!(parsed_tb.pin_corner_radius, 45);

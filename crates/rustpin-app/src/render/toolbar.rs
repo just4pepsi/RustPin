@@ -5,6 +5,7 @@
 
 use rustpin_core::{PhysicalRect, Rgba};
 
+use crate::floating_ui::{draw_tooltip_card, measure_tooltip};
 use crate::icons::{
     draw_checkmark_icon, draw_chevron_icon, draw_external_link_icon, draw_toolbar_icon,
 };
@@ -15,6 +16,68 @@ use crate::theme::{ToolbarTheme, SUCCESS_GREEN, SUCCESS_SOFT};
 use super::primitives::draw_toolbar_grip;
 use super::surface::Surface;
 use super::{push_clamped, shadow_bounds};
+
+/// 查找当前悬停主工具栏按钮的提示文案与按钮本地矩形。
+fn hovered_toolbar_tooltip(
+    session: &CaptureSession,
+    layout: &crate::session::ToolbarLayout,
+    mb: PhysicalRect,
+) -> Option<((&'static str, &'static [&'static str]), PhysicalRect)> {
+    if session.toolbar_menu != ToolbarMenu::None {
+        return None;
+    }
+    let hovered = session.hovered_action?;
+    let tip = hovered.tooltip()?;
+    let rect = match hovered {
+        ToolbarAction::QrCode => layout.qr_button?,
+        ToolbarAction::ToggleArrowMenu => layout.arrow_chevron_rect?,
+        ToolbarAction::ToggleTextMenu => layout.text_chevron_rect?,
+        _ => layout.buttons.iter().find(|b| b.action == hovered)?.rect,
+    };
+    if rect.is_empty() {
+        return None;
+    }
+    Some((
+        tip,
+        PhysicalRect::new(rect.x - mb.x, rect.y - mb.y, rect.width, rect.height),
+    ))
+}
+
+/// 计算主工具栏悬浮提示气泡位置：优先避开二级样式条一侧弹出，触边自动翻转。
+fn compute_toolbar_tooltip_rect(
+    session: &CaptureSession,
+    layout: &crate::session::ToolbarLayout,
+    bar_local: PhysicalRect,
+    item_local: PhysicalRect,
+    mb: PhysicalRect,
+    scale: f32,
+    tip_size: (i32, i32),
+) -> PhysicalRect {
+    let (tip_w, tip_h) = tip_size;
+    let theme = ToolbarTheme::for_scale(scale);
+    let tip_x = (item_local.x + item_local.width as i32 / 2 - tip_w / 2)
+        .clamp(8, (mb.width as i32 - tip_w - 8).max(8));
+    let tip_gap = theme.tooltip_gap;
+    let style_below = session
+        .style_bar_layout()
+        .is_some_and(|sb| sb.bar_rect.y >= layout.bar_rect.bottom());
+    let below_y = bar_local.bottom() + tip_gap;
+    let above_y = bar_local.y - tip_gap - tip_h;
+    let tip_y = if style_below {
+        if above_y >= 4 {
+            above_y
+        } else {
+            below_y.min((mb.height as i32 - tip_h - 4).max(4))
+        }
+    } else if below_y + tip_h <= mb.height as i32 - 4 {
+        below_y
+    } else if above_y >= 4 {
+        above_y
+    } else {
+        below_y.min((mb.height as i32 - tip_h - 4).max(4))
+    };
+    PhysicalRect::new(tip_x, tip_y, tip_w as u32, tip_h as u32)
+}
 
 pub(super) fn collect_toolbar_bounds(
     session: &CaptureSession,
@@ -61,6 +124,25 @@ pub(super) fn collect_toolbar_bounds(
         push_clamped(
             out,
             shadow_bounds(menu_local, (3.5 * scale).round() as i32),
+            mon_local,
+        );
+        return;
+    }
+
+    if let Some(((label, keys), item_local)) = hovered_toolbar_tooltip(session, layout, mb) {
+        let (tip_w, tip_h, _, _) = measure_tooltip(label, keys, scale);
+        let tip_rect = compute_toolbar_tooltip_rect(
+            session,
+            layout,
+            bar_local,
+            item_local,
+            mb,
+            scale,
+            (tip_w, tip_h),
+        );
+        push_clamped(
+            out,
+            shadow_bounds(tip_rect, (2.5 * scale).round() as i32),
             mon_local,
         );
     }
@@ -486,6 +568,20 @@ pub(super) fn draw_toolbar(
                 });
             }
         }
+    }
+
+    if let Some(((label, keys), item_local)) = hovered_toolbar_tooltip(session, &layout, mb) {
+        let (tip_w, tip_h, _, _) = measure_tooltip(label, keys, scale);
+        let tip_rect = compute_toolbar_tooltip_rect(
+            session,
+            &layout,
+            bar_local,
+            item_local,
+            mb,
+            scale,
+            (tip_w, tip_h),
+        );
+        draw_tooltip_card(surface, tip_rect, label, keys, scale, true, texts);
     }
 }
 

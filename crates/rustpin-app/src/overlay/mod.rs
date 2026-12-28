@@ -5,8 +5,10 @@ mod input;
 mod monitor;
 mod shared;
 
+#[cfg(target_os = "windows")]
+pub(crate) use monitor::MonitorDirtyBlit;
+pub(crate) use monitor::MonitorFrame;
 pub use monitor::PinViewport;
-pub(crate) use monitor::{MonitorDirtyBlit, MonitorFrame};
 use shared::{current_cursor_pos, set_cursor_pos, OverlayCore};
 pub(crate) use shared::{notify_controller_done, OverlayShared};
 
