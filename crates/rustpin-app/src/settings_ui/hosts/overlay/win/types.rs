@@ -205,6 +205,8 @@ pub(in crate::settings_ui) struct OverlaySlot {
     pub(super) refresh_active: bool,
     pub(super) pending_high_surrogate: Option<u16>,
     pub(super) suppress_next_ime_history_char: bool,
+    /// 本次截图翻译浮层期间贴出的对比原图窗口 ID 列表，点击蒙层时保持其悬浮于蒙层之上。
+    pub(super) overlay_pinned_ids: Vec<u64>,
 }
 
 impl Drop for OverlaySlot {

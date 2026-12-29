@@ -443,6 +443,7 @@ pub enum CaptureOutcome {
     CopyImage(PhysicalRect),
     SaveImage(PhysicalRect),
     PinImage(PhysicalRect),
+    PinTranslatedImage(PhysicalRect),
     CopyText(PhysicalRect),
     TranslateImage(PhysicalRect),
     LongScreenshot(PhysicalRect),

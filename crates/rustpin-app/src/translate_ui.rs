@@ -1,61 +1,25 @@
-//! 截图文字识别与翻译窗口模块（已迁移至 Slint 跨平台声明式 UI）。
+//! 截图文字识别与翻译窗口模块（Slint 跨平台声明式 UI）。
 //!
-//! 视图与事件循环由 `ui/translate_window.slint` 与 `settings_ui` 常驻 Slint 线程驱动；
-//! 本模块保留纯跨平台的选区几何、词/译文覆盖框计算、剪贴板拼接逻辑与对外接口。
+//! 视图与事件循环由 `ui/windows/translate_window.slint` 与 `settings_ui` 常驻 Slint 线程驱动；
+//! 本模块复用 [`crate::ocr_layout`] 的流式逐字划选与无边框可滚动译文画布引擎，保留纯跨平台状态管理与对外接口。
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use rustpin_core::{CapturedFrame, PhysicalRect};
-use rustpin_ocr::{translate_with_config, OcrConfig, OcrLine, OcrResult, TranslationConfig};
+use rustpin_core::{CapturedFrame, PhysicalPoint, PhysicalRect};
+use rustpin_ocr::{translate_with_config, OcrConfig, OcrResult, TranslationConfig};
 use rustpin_platform::PlatformError;
+
+use crate::ocr_layout::{OcrTextFlow, TransCanvasLayout};
 
 static NEXT_TRANSLATE_ID: AtomicU64 = AtomicU64::new(1);
 
-/// 归一化矩形（相对原图宽高 `0.0..=1.0`），确保在任意缩放比例与窗口尺寸下精确贴合原图。
+/// 归一化矩形（相对原图宽高，纵向在长译文滚动内容中可大于 `1.0`），确保在任意缩放比例下精确对齐。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct NormRect {
     pub x: f32,
     pub y: f32,
     pub w: f32,
     pub h: f32,
-}
-
-impl NormRect {
-    pub(crate) fn from_points(ax: f32, ay: f32, bx: f32, by: f32) -> Self {
-        let x0 = ax.min(bx).clamp(0.0, 1.0);
-        let y0 = ay.min(by).clamp(0.0, 1.0);
-        let x1 = ax.max(bx).clamp(0.0, 1.0);
-        let y1 = ay.max(by).clamp(0.0, 1.0);
-        Self {
-            x: x0,
-            y: y0,
-            w: (x1 - x0).max(0.0),
-            h: (y1 - y0).max(0.0),
-        }
-    }
-
-    pub(crate) fn contains(&self, px: f32, py: f32) -> bool {
-        px >= self.x && px <= self.x + self.w && py >= self.y && py <= self.y + self.h
-    }
-
-    pub(crate) fn intersects(&self, other: &Self) -> bool {
-        self.x < other.x + other.w
-            && self.x + self.w > other.x
-            && self.y < other.y + other.h
-            && self.y + self.h > other.y
-    }
-}
-
-pub(crate) struct SelectableWord {
-    pub line_idx: usize,
-    pub text: String,
-    pub norm_bounds: NormRect,
-}
-
-pub(crate) struct OverlayBox {
-    pub norm_bounds: NormRect,
-    pub text: String,
-    pub multiline: bool,
 }
 
 pub(crate) struct TranslationOutput {
@@ -65,6 +29,7 @@ pub(crate) struct TranslationOutput {
 
 /// 单个识别/翻译窗口的纯跨平台业务状态（零 Win32 / Slint 依赖）。
 pub(crate) struct TranslateState {
+    pub original_frame: CapturedFrame,
     pub frame_w: u32,
     pub frame_h: u32,
     pub translate_config: TranslationConfig,
@@ -74,26 +39,30 @@ pub(crate) struct TranslateState {
     pub trans_failed: bool,
     pub loading_frame: u8,
     pub ocr_error: Option<String>,
-    pub lines: Vec<OcrLine>,
-    pub words: Vec<SelectableWord>,
-    pub selected_words: Vec<bool>,
-    pub selected_trans_lines: Vec<bool>,
-    pub drag_anchor: Option<(f32, f32)>,
-    pub drag_current: Option<(f32, f32)>,
+    /// 原文流式逐字划选状态机（坐标空间为图片局部像素 `0..frame_w, 0..frame_h`）。
+    pub flow: OcrTextFlow,
+    /// 严格受限于原图宽度的无边框可滚动译文布局。
+    pub trans_layout: Option<TransCanvasLayout>,
+    /// 预渲染的完整高度无边框译文帧（供 Slint 窗口 `ScrollView` 内 1:1 像素对齐展示与划选）。
+    pub translated_frame: Option<CapturedFrame>,
+    /// 译文模式下的流式逐字划选状态机（与原文 OCR 保持一致的逐字选择复制体验）。
+    pub trans_flow: OcrTextFlow,
     pub show_compare_pane: bool,
     pub show_translation_pane: bool,
     pub show_translation_overlay: bool,
-    pub source_full_text: String,
     pub full_translated: String,
     pub line_translations: Vec<String>,
     pub toast: Option<&'static str>,
 }
 
 impl TranslateState {
-    pub(crate) fn new(frame_w: u32, frame_h: u32, translate_config: TranslationConfig) -> Self {
+    pub(crate) fn new(frame: CapturedFrame, translate_config: TranslationConfig) -> Self {
+        let frame_w = frame.width().max(1);
+        let frame_h = frame.height().max(1);
         Self {
-            frame_w: frame_w.max(1),
-            frame_h: frame_h.max(1),
+            original_frame: frame,
+            frame_w,
+            frame_h,
             translate_config,
             provider: String::new(),
             ocr_loading: true,
@@ -101,30 +70,46 @@ impl TranslateState {
             trans_failed: false,
             loading_frame: 0,
             ocr_error: None,
-            lines: Vec::new(),
-            words: Vec::new(),
-            selected_words: Vec::new(),
-            selected_trans_lines: Vec::new(),
-            drag_anchor: None,
-            drag_current: None,
+            flow: OcrTextFlow::default(),
+            trans_layout: None,
+            translated_frame: None,
+            trans_flow: OcrTextFlow::default(),
             show_compare_pane: true,
             show_translation_pane: false,
             show_translation_overlay: false,
-            source_full_text: String::new(),
             full_translated: String::new(),
             line_translations: Vec::new(),
             toast: None,
         }
     }
 
+    pub(crate) fn source_full_text(&self) -> &str {
+        &self.flow.full_text
+    }
+
+    fn local_frame_view(&self) -> CapturedFrame {
+        CapturedFrame {
+            bounds: PhysicalRect::new(0, 0, self.frame_w, self.frame_h),
+            bgra: self.original_frame.bgra.clone(),
+        }
+    }
+
     pub(crate) fn norm_rect(&self, r: PhysicalRect) -> NormRect {
         let fw = self.frame_w.max(1) as f32;
         let fh = self.frame_h.max(1) as f32;
-        let x = (r.x as f32 / fw).clamp(0.0, 1.0);
-        let y = (r.y as f32 / fh).clamp(0.0, 1.0);
-        let w = (r.width as f32 / fw).clamp(0.0, 1.0 - x);
-        let h = (r.height as f32 / fh).clamp(0.0, 1.0 - y);
-        NormRect { x, y, w, h }
+        NormRect {
+            x: (r.x as f32 / fw).max(0.0),
+            y: (r.y as f32 / fh).max(0.0),
+            w: (r.width as f32 / fw).max(0.0),
+            h: (r.height as f32 / fh).max(0.0),
+        }
+    }
+
+    fn pixel_point_from_norm(&self, nx: f32, ny: f32) -> PhysicalPoint {
+        PhysicalPoint::new(
+            (nx * self.frame_w.max(1) as f32).round() as i32,
+            (ny * self.frame_h.max(1) as f32).round() as i32,
+        )
     }
 
     pub(crate) fn apply_ocr_result(&mut self, provider: String, result: Result<OcrResult, String>) {
@@ -132,27 +117,7 @@ impl TranslateState {
         self.provider = provider;
         match result {
             Ok(res) => {
-                self.words.clear();
-                for (line_idx, line) in res.lines.iter().enumerate() {
-                    if !line.words.is_empty() {
-                        for w_item in &line.words {
-                            self.words.push(SelectableWord {
-                                line_idx,
-                                text: w_item.text.clone(),
-                                norm_bounds: self.norm_rect(w_item.bounds),
-                            });
-                        }
-                    } else if line.bounds.width > 0 && line.bounds.height > 0 {
-                        self.words.push(SelectableWord {
-                            line_idx,
-                            text: line.text.clone(),
-                            norm_bounds: self.norm_rect(line.bounds),
-                        });
-                    }
-                }
-                self.selected_words = vec![false; self.words.len()];
-                self.source_full_text = res.full_text();
-                self.lines = res.lines;
+                self.flow = OcrTextFlow::from_ocr_result(&res, PhysicalPoint::default());
                 self.ocr_error = None;
             }
             Err(err) => {
@@ -168,162 +133,103 @@ impl TranslateState {
                 self.trans_failed = false;
                 self.full_translated = out.full_translated;
                 self.line_translations = out.line_translations;
+                let line_bounds: Vec<PhysicalRect> =
+                    self.flow.lines.iter().map(|l| l.bounds).collect();
+                let local_frame = self.local_frame_view();
+                let img_rect = PhysicalRect::new(0, 0, self.frame_w, self.frame_h);
+                let layout = TransCanvasLayout::build(
+                    img_rect,
+                    &line_bounds,
+                    &self.line_translations,
+                    &self.full_translated,
+                    Some(&local_frame),
+                    1.0,
+                );
+                self.translated_frame = layout.as_ref().map(|l| l.render_full_image(&local_frame));
+                self.trans_flow = layout
+                    .as_ref()
+                    .map(OcrTextFlow::from_trans_canvas)
+                    .unwrap_or_default();
+                self.trans_layout = layout;
             }
             Err(err) => {
                 self.trans_failed = true;
                 self.full_translated = format!("翻译失败：{err}");
                 self.line_translations.clear();
+                self.trans_layout = None;
+                self.translated_frame = None;
+                self.trans_flow = OcrTextFlow::default();
             }
         }
-        let box_count = self.overlay_trans_boxes().len();
-        self.selected_trans_lines = vec![false; box_count];
     }
 
     pub(crate) fn needs_translation(&self) -> bool {
         !self.trans_loading
             && self.full_translated.is_empty()
-            && !self.source_full_text.trim().is_empty()
+            && !self.flow.full_text.trim().is_empty()
     }
 
     pub(crate) fn has_words(&self) -> bool {
-        !self.words.is_empty() || !self.source_full_text.trim().is_empty()
+        self.flow.has_positioned_lines() || !self.flow.full_text.trim().is_empty()
     }
 
     pub(crate) fn trans_overlay_active(&self) -> bool {
         self.show_translation_overlay
             && !self.trans_failed
             && !self.full_translated.trim().is_empty()
+            && self.translated_frame.is_some()
     }
 
-    pub(crate) fn overlay_trans_boxes(&self) -> Vec<OverlayBox> {
-        if !self.trans_overlay_active() {
-            return Vec::new();
-        }
-        let has_line_boxes = self
-            .lines
-            .iter()
-            .any(|l| l.bounds.width > 0 && l.bounds.height > 0);
-        if has_line_boxes && self.line_translations.len() == self.lines.len() {
-            let pad_x = 3.0 / self.frame_w.max(1) as f32;
-            let pad_y = 2.0 / self.frame_h.max(1) as f32;
-            self.lines
-                .iter()
-                .zip(&self.line_translations)
-                .map(|(line, trans)| {
-                    let nr = self.norm_rect(line.bounds);
-                    let x = (nr.x - pad_x).max(0.0);
-                    let y = (nr.y - pad_y).max(0.0);
-                    let w = (nr.w + pad_x * 2.0).min(1.0 - x);
-                    let h = (nr.h + pad_y * 2.0).min(1.0 - y);
-                    OverlayBox {
-                        norm_bounds: NormRect { x, y, w, h },
-                        text: trans.clone(),
-                        multiline: false,
-                    }
-                })
-                .collect()
-        } else {
-            let mut min_x = 1.0f32;
-            let mut min_y = 1.0f32;
-            let mut max_x = 0.0f32;
-            let mut max_y = 0.0f32;
-            for line in &self.lines {
-                if line.bounds.width > 0 && line.bounds.height > 0 {
-                    let nr = self.norm_rect(line.bounds);
-                    min_x = min_x.min(nr.x);
-                    min_y = min_y.min(nr.y);
-                    max_x = max_x.max(nr.x + nr.w);
-                    max_y = max_y.max(nr.y + nr.h);
-                }
-            }
-            let norm_bounds = if min_x < max_x && min_y < max_y {
-                NormRect::from_points(min_x - 0.01, min_y - 0.01, max_x + 0.01, max_y + 0.01)
-            } else {
-                NormRect {
-                    x: 0.04,
-                    y: 0.04,
-                    w: 0.92,
-                    h: 0.92,
-                }
-            };
-            let multiline = self.full_translated.contains('\n');
-            vec![OverlayBox {
-                norm_bounds,
-                text: self.full_translated.clone(),
-                multiline,
-            }]
-        }
-    }
-
-    fn hit_word(&self, nx: f32, ny: f32) -> Option<usize> {
-        let pad_x = 2.0 / self.frame_w.max(1) as f32;
-        let pad_y = 2.0 / self.frame_h.max(1) as f32;
-        self.words.iter().enumerate().find_map(|(i, w)| {
-            let padded = NormRect {
-                x: (w.norm_bounds.x - pad_x).max(0.0),
-                y: (w.norm_bounds.y - pad_y).max(0.0),
-                w: (w.norm_bounds.w + pad_x * 2.0).min(1.0),
-                h: (w.norm_bounds.h + pad_y * 2.0).min(1.0),
-            };
-            padded.contains(nx, ny).then_some(i)
+    /// 译文内容相对原图高度的比例（`>= 1.0`），供 Slint 在原图框内部的 `ScrollView` 中滚动查看。
+    pub(crate) fn trans_content_ratio(&self) -> f32 {
+        self.translated_frame.as_ref().map_or(1.0, |f| {
+            (f.height() as f32 / self.frame_h.max(1) as f32).max(1.0)
         })
     }
 
-    fn hit_trans_line(&self, nx: f32, ny: f32) -> Option<usize> {
-        self.overlay_trans_boxes()
-            .iter()
-            .enumerate()
-            .find_map(|(i, b)| b.norm_bounds.contains(nx, ny).then_some(i))
+    fn active_flow(&self) -> &OcrTextFlow {
+        if self.trans_overlay_active() {
+            &self.trans_flow
+        } else {
+            &self.flow
+        }
+    }
+
+    fn active_flow_mut(&mut self) -> &mut OcrTextFlow {
+        if self.trans_overlay_active() {
+            &mut self.trans_flow
+        } else {
+            &mut self.flow
+        }
+    }
+
+    pub(crate) fn selection_highlight_rects(&self) -> Vec<NormRect> {
+        self.active_flow()
+            .selection_rects()
+            .into_iter()
+            .map(|r| self.norm_rect(r))
+            .collect()
+    }
+
+    pub(crate) fn caret_norm_rect(&self) -> Option<NormRect> {
+        self.active_flow().caret_rect().map(|r| self.norm_rect(r))
+    }
+
+    pub(crate) fn hovered_line_norm_rect(&self) -> Option<NormRect> {
+        let flow = self.active_flow();
+        if flow.dragging {
+            return None;
+        }
+        let line = flow.lines.get(flow.hovered_line?)?;
+        (line.bounds.width > 0 && line.bounds.height > 0).then(|| self.norm_rect(line.bounds))
     }
 
     pub(crate) fn has_selection(&self) -> bool {
-        if self.trans_overlay_active() {
-            self.selected_trans_lines.iter().any(|&s| s)
-        } else {
-            self.selected_words.iter().any(|&s| s)
-        }
+        self.active_flow().has_selection()
     }
 
     pub(crate) fn selected_text(&self) -> String {
-        if self.trans_overlay_active() {
-            let boxes = self.overlay_trans_boxes();
-            if boxes.is_empty() || !self.selected_trans_lines.iter().any(|&s| s) {
-                return self.full_translated.clone();
-            }
-            return boxes
-                .iter()
-                .enumerate()
-                .filter(|(i, _)| self.selected_trans_lines.get(*i).copied().unwrap_or(false))
-                .map(|(_, b)| b.text.as_str())
-                .collect::<Vec<_>>()
-                .join("\n");
-        }
-        if self.words.is_empty() {
-            return self.source_full_text.clone();
-        }
-        let any_sel = self.selected_words.iter().any(|&s| s);
-        let mut out = String::new();
-        let mut last_line: Option<usize> = None;
-        let mut last_ascii = false;
-        for (i, w) in self.words.iter().enumerate() {
-            if any_sel && !self.selected_words.get(i).copied().unwrap_or(false) {
-                continue;
-            }
-            if let Some(prev) = last_line {
-                if prev != w.line_idx {
-                    out.push('\n');
-                } else {
-                    let cur_ascii = w.text.chars().next().is_some_and(|c| c.is_ascii());
-                    if last_ascii && cur_ascii {
-                        out.push(' ');
-                    }
-                }
-            }
-            out.push_str(&w.text);
-            last_line = Some(w.line_idx);
-            last_ascii = w.text.chars().last().is_some_and(|c| c.is_ascii());
-        }
-        out
+        self.active_flow().selected_text()
     }
 
     pub(crate) fn copy_toast_label(&self) -> &'static str {
@@ -350,102 +256,40 @@ impl TranslateState {
         }
     }
 
+    pub(crate) fn hover_at(&mut self, nx: f32, ny: f32) -> bool {
+        let pt = self.pixel_point_from_norm(nx, ny);
+        self.active_flow_mut().update_hover(pt)
+    }
+
     pub(crate) fn begin_drag(&mut self, nx: f32, ny: f32) {
         self.toast = None;
-        if self.trans_overlay_active() {
-            self.selected_trans_lines.fill(false);
-        } else {
-            self.selected_words.fill(false);
-        }
-        self.drag_anchor = Some((nx, ny));
-        self.drag_current = Some((nx, ny));
-        self.update_drag_selection();
+        let pt = self.pixel_point_from_norm(nx, ny);
+        self.active_flow_mut().begin_drag(pt);
     }
 
     pub(crate) fn move_drag(&mut self, nx: f32, ny: f32) {
-        if self.drag_anchor.is_some() {
-            self.drag_current = Some((nx, ny));
-            self.update_drag_selection();
-        }
+        let pt = self.pixel_point_from_norm(nx, ny);
+        self.active_flow_mut().update_drag(pt);
     }
 
     pub(crate) fn end_drag(&mut self) {
-        self.drag_anchor = None;
-        self.drag_current = None;
-    }
-
-    pub(crate) fn drag_rect(&self) -> Option<NormRect> {
-        let (a, b) = (self.drag_anchor?, self.drag_current?);
-        let rc = NormRect::from_points(a.0, a.1, b.0, b.1);
-        (rc.w > 0.005 || rc.h > 0.005).then_some(rc)
-    }
-
-    fn update_drag_selection(&mut self) {
-        let (Some(a), Some(b)) = (self.drag_anchor, self.drag_current) else {
-            return;
-        };
-        let drag_rc = NormRect::from_points(a.0, a.1, b.0, b.1);
-        if self.trans_overlay_active() {
-            let boxes = self.overlay_trans_boxes();
-            let start_idx = boxes
-                .iter()
-                .position(|bx| bx.norm_bounds.contains(a.0, a.1));
-            let end_idx = boxes
-                .iter()
-                .position(|bx| bx.norm_bounds.contains(b.0, b.1));
-            let range = match (start_idx, end_idx) {
-                (Some(i), Some(j)) => Some(i.min(j)..=i.max(j)),
-                _ => None,
-            };
-            if self.selected_trans_lines.len() != boxes.len() {
-                self.selected_trans_lines.resize(boxes.len(), false);
-            }
-            for (i, bx) in boxes.iter().enumerate() {
-                let in_range = range.as_ref().is_some_and(|r| r.contains(&i));
-                let in_box = bx.norm_bounds.intersects(&drag_rc);
-                self.selected_trans_lines[i] = in_range || in_box;
-            }
-            return;
-        }
-        let start_idx = self.hit_word(a.0, a.1);
-        let end_idx = self.hit_word(b.0, b.1);
-        let range = match (start_idx, end_idx) {
-            (Some(i), Some(j)) => Some(i.min(j)..=i.max(j)),
-            _ => None,
-        };
-        for (i, sel) in self.selected_words.iter_mut().enumerate() {
-            let in_range = range.as_ref().is_some_and(|r| r.contains(&i));
-            let in_box = self.words[i].norm_bounds.intersects(&drag_rc);
-            *sel = in_range || in_box;
-        }
+        self.active_flow_mut().end_drag();
     }
 
     pub(crate) fn select_line_at(&mut self, nx: f32, ny: f32) {
-        if self.trans_overlay_active() {
-            if let Some(ti) = self.hit_trans_line(nx, ny) {
-                let count = self.overlay_trans_boxes().len();
-                self.selected_trans_lines = vec![false; count];
-                if let Some(slot) = self.selected_trans_lines.get_mut(ti) {
-                    *slot = true;
-                }
-                self.toast = None;
-            }
-        } else if let Some(wi) = self.hit_word(nx, ny) {
-            let line_idx = self.words[wi].line_idx;
-            for (i, sel) in self.selected_words.iter_mut().enumerate() {
-                *sel = self.words[i].line_idx == line_idx;
-            }
+        let pt = self.pixel_point_from_norm(nx, ny);
+        if self.active_flow_mut().double_click(pt) {
             self.toast = None;
         }
     }
 
     pub(crate) fn select_all(&mut self) {
-        if self.trans_overlay_active() {
-            let count = self.overlay_trans_boxes().len();
-            self.selected_trans_lines = vec![true; count];
-        } else {
-            self.selected_words.fill(true);
-        }
+        self.active_flow_mut().select_all();
+    }
+
+    /// 导出可贴图的原始截图帧。
+    pub(crate) fn pin_original_frame(&self) -> CapturedFrame {
+        self.original_frame.clone()
     }
 
     pub(crate) fn source_display_text(&self) -> String {
@@ -455,10 +299,10 @@ impl TranslateState {
             format!(
                 "识别失败：{err}\n\n排查建议：\n1. 打开托盘「设置中心 → 文字识别」\n2. 勾选「自动回退至 Windows 原生 OCR」或切换为其他 OCR 引擎"
             )
-        } else if self.source_full_text.trim().is_empty() {
+        } else if self.flow.full_text.trim().is_empty() {
             "未在选区内识别到文字。".to_string()
         } else {
-            self.source_full_text.clone()
+            self.flow.full_text.clone()
         }
     }
 
@@ -469,7 +313,7 @@ impl TranslateState {
             self.full_translated.clone()
         } else if self.ocr_error.is_some() {
             String::new()
-        } else if !self.ocr_loading && self.source_full_text.trim().is_empty() {
+        } else if !self.ocr_loading && self.flow.full_text.trim().is_empty() {
             "请尝试放大选区或选择更清晰的文字区域。".to_string()
         } else {
             "等待翻译...".to_string()
@@ -495,13 +339,19 @@ impl TranslateState {
             )
         } else if let Some(err) = &self.ocr_error {
             (format!("识别失败：{err}"), true)
-        } else if self.lines.is_empty() {
+        } else if self.flow.lines.is_empty() {
             ("未在截图中识别到文字".to_string(), false)
         } else if self.trans_overlay_active() {
-            ("译文已覆盖 · 点击或拖拽译文块即可复制".to_string(), false)
+            (
+                "译文已就绪 · 逐字划选即可复制，超出部分可在框内滚动".to_string(),
+                false,
+            )
         } else {
             (
-                format!("已识别 {} 行 · 拖拽划选原图文字即可复制", self.lines.len()),
+                format!(
+                    "已识别 {} 行 · 像文档一样逐字划选即可复制",
+                    self.flow.lines.len()
+                ),
                 false,
             )
         }
@@ -518,7 +368,7 @@ pub fn active_count() -> usize {
     crate::settings_ui::translate_active_count()
 }
 
-/// 打开「左：原图划选复制 / 右：原文与译文对照栏」Slint 交互窗口。
+/// 打开「左：原图流式划选 / 译文覆盖；右：原文与译文对照栏」Slint 交互窗口。
 pub fn spawn_translate_window(
     frame: CapturedFrame,
     ocr_config: OcrConfig,

@@ -123,7 +123,13 @@ impl OverlayShared {
         let Some(core) = &mut self.core else {
             return;
         };
-        if core.session.ocr_overlay.source_full_text.trim().is_empty() {
+        if core
+            .session
+            .ocr_overlay
+            .source_full_text()
+            .trim()
+            .is_empty()
+        {
             return;
         }
         if core.session.ocr_overlay.switch_to_translated_if_cached() {
@@ -134,7 +140,7 @@ impl OverlayShared {
         let epoch = self.ocr_epoch;
         core.session.ocr_overlay.begin_translate();
         let trans_cfg = self.translate_config.clone();
-        let full_text = core.session.ocr_overlay.source_full_text.clone();
+        let full_text = core.session.ocr_overlay.source_full_text().to_string();
         let pending = Arc::clone(&self.pending_trans);
         let cancel = Arc::clone(&self.snap_cancel);
         let id = self.id;
@@ -228,9 +234,52 @@ impl OverlayShared {
         });
     }
 
+    /// 在当前翻译浮层正上方直接贴出原图，保持翻译页面不关闭以便上下对照。
+    pub(super) fn pin_original_above_overlay(&mut self, monitor_index: usize) {
+        let Some(core) = &self.core else {
+            return;
+        };
+        let sel = core.session.ocr_overlay.selection;
+        if sel.is_empty() {
+            return;
+        }
+        let Some(mut cropped) = core.session.snapshot.crop_global(sel) else {
+            return;
+        };
+        let (mb, scale) = core
+            .session
+            .monitors
+            .get(monitor_index)
+            .or_else(|| core.session.monitors.first())
+            .map(|m| (m.bounds, m.scale_factor()))
+            .unwrap_or((core.session.snapshot.bounds, 1.0));
+        let target = core.session.ocr_overlay.pin_original_rect(mb, scale);
+        cropped.bounds.x = target.x;
+        cropped.bounds.y = target.y;
+        self.pin_frame_request = Some(cropped);
+        crate::toast::show_pill_success("已贴图原图".into());
+    }
+
     pub(super) fn execute_toolbar_action(&mut self, action: ToolbarAction) {
         match action {
             ToolbarAction::Translate => self.toggle_inline_ocr_translate(),
+            ToolbarAction::Pin => {
+                let translated_sel = self.session().and_then(|s| {
+                    (s.ocr_overlay.mode == OcrOverlayMode::Translated
+                        && !s.ocr_overlay.selection.is_empty())
+                    .then_some(s.ocr_overlay.selection)
+                });
+                if let Some(sel) = translated_sel {
+                    self.finish(CaptureOutcome::PinTranslatedImage(sel));
+                } else if let Some(outcome) = self
+                    .session_mut()
+                    .and_then(|s| s.trigger_toolbar(ToolbarAction::Pin))
+                {
+                    self.finish(outcome);
+                } else {
+                    self.mark_dirty();
+                }
+            }
             ToolbarAction::QrCopy => {
                 if let Some(session) = self.session_mut() {
                     if let Some(qr) = session.current_qr() {
@@ -287,6 +336,19 @@ impl OverlayShared {
         );
         if !matches!(outcome, None | Some(CaptureOutcome::Cancelled)) {
             core.session.canvas.composite_onto_frame(&mut snapshot);
+        }
+        if let Some(CaptureOutcome::PinTranslatedImage(sel)) = outcome {
+            if let Some(cropped) = snapshot.crop_global(sel) {
+                if let Some(layout) = &core.session.ocr_overlay.trans_layout {
+                    snapshot = layout.composite_onto_frame(
+                        &cropped,
+                        core.session.ocr_overlay.trans_scroll_y,
+                        core.session.ocr_overlay.trans_scale,
+                    );
+                } else {
+                    snapshot = cropped;
+                }
+            }
         }
         // 将多显示器压暗缓存等大块内存移至后台线程释放，避免按 Esc 退出时主线程被堆释放阻塞。
         if !core.monitors.is_empty() {

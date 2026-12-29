@@ -7,6 +7,7 @@ mod feedback;
 mod history;
 mod icons;
 mod image_editor;
+mod ocr_layout;
 mod overlay;
 mod pin;
 mod record_ui;

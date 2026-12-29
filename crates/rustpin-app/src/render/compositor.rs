@@ -300,7 +300,14 @@ pub fn render_monitor(
         draw_size_editor(&mut surface, editor, mb, &mut texts);
     }
     if session.ocr_overlay.is_active() {
-        draw_ocr_overlay(&mut surface, &session.ocr_overlay, mb, scale, &mut texts);
+        draw_ocr_overlay(
+            &mut surface,
+            &session.ocr_overlay,
+            &session.snapshot,
+            mb,
+            scale,
+            &mut texts,
+        );
     }
 
     texts

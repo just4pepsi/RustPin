@@ -294,8 +294,8 @@ pub fn active_pin_count() -> usize {
     active_pin_ids().lock().map(|set| set.len()).unwrap_or(0)
 }
 
-/// 创建独立 Slint 悬浮贴图窗口。
-pub fn spawn_pin_window(frame: CapturedFrame) -> Result<(), PlatformError> {
+/// 创建独立 Slint 悬浮贴图窗口并返回新贴图 ID（供蒙层内原图对比置顶护航使用）。
+pub fn spawn_pin_window_with_id(frame: CapturedFrame) -> Result<u64, PlatformError> {
     let id = NEXT_PIN_ID.fetch_add(1, Ordering::Relaxed);
     let prefs = current_prefs();
     register_active_pin(id);
@@ -304,7 +304,12 @@ pub fn spawn_pin_window(frame: CapturedFrame) -> Result<(), PlatformError> {
         return Err(err);
     }
     PINS_HIDDEN.store(false, Ordering::Relaxed);
-    Ok(())
+    Ok(id)
+}
+
+/// 创建独立 Slint 悬浮贴图窗口。
+pub fn spawn_pin_window(frame: CapturedFrame) -> Result<(), PlatformError> {
+    spawn_pin_window_with_id(frame).map(|_| ())
 }
 
 /// 将任意纯文本渲染为贴图卡片并悬浮置顶到当前鼠标位置（供历史记录剪贴板文本使用）。

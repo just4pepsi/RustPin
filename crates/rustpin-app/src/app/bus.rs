@@ -45,6 +45,12 @@ pub(crate) enum ControllerMsg {
         category: crate::history::HistoryCategory,
         kind: &'static str,
     },
+    ArchivePreparedImage {
+        prepared: crate::history::PreparedHistoryImage,
+        category: crate::history::HistoryCategory,
+        kind: &'static str,
+    },
+    SaveImageFailed(String),
     ClipboardUpdated,
     BgUpdateDone {
         source_key: String,

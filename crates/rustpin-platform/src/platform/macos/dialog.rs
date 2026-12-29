@@ -8,8 +8,7 @@ use rustpin_core::CapturedFrame;
 use crate::error::PlatformError;
 use crate::filter::parse_file_filter;
 
-pub fn save_png(
-    frame: &CapturedFrame,
+pub fn pick_save_png_path(
     stamp: &str,
     default_dir: Option<&Path>,
 ) -> Result<Option<PathBuf>, PlatformError> {
@@ -19,7 +18,15 @@ pub fn save_png(
     if let Some(dir) = default_dir.filter(|p| p.is_dir()) {
         dialog = dialog.set_directory(dir);
     }
-    let Some(path) = dialog.save_file() else {
+    Ok(dialog.save_file())
+}
+
+pub fn save_png(
+    frame: &CapturedFrame,
+    stamp: &str,
+    default_dir: Option<&Path>,
+) -> Result<Option<PathBuf>, PlatformError> {
+    let Some(path) = pick_save_png_path(stamp, default_dir)? else {
         return Ok(None);
     };
     let png_bytes = frame.encode_png()?;

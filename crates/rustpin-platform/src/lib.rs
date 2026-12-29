@@ -240,6 +240,12 @@ pub fn collect_window_elements(
     native().collect_window_elements(targets, cancel)
 }
 
+/// 仅弹出原生 PNG 保存路径选择对话框，不执行编码或落盘。
+#[inline]
+pub fn pick_save_png_path(owner: WindowHandle) -> Result<Option<PathBuf>, PlatformError> {
+    native().pick_save_png_path(owner)
+}
+
 #[inline]
 pub fn save_png_with_dialog(
     owner: WindowHandle,

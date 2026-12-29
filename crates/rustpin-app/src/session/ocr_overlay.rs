@@ -1,9 +1,11 @@
-//! 截图蒙层内原图文字识别与翻译覆盖状态机（零 Win32 依赖，原图贴字交互）。
+//! 截图蒙层内原图文字识别与翻译叠加状态机（零 Win32 依赖，原图与译文统一流式选字交互）。
 
 use std::time::Instant;
 
-use rustpin_core::{PhysicalPoint, PhysicalRect};
+use rustpin_core::{CapturedFrame, PhysicalPoint, PhysicalRect};
 use rustpin_ocr::OcrResult;
+
+use crate::ocr_layout::{OcrTextFlow, TransCanvasLayout};
 
 /// 原图 OCR / 翻译叠加层模式。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -21,6 +23,7 @@ pub enum OcrChipAction {
     Source,
     Translate,
     Copy,
+    PinOriginal,
     Close,
 }
 
@@ -28,24 +31,10 @@ pub enum OcrChipAction {
 #[derive(Debug, Clone)]
 pub struct OcrChipBarLayout {
     pub bar_rect: PhysicalRect,
-    pub buttons: [(OcrChipAction, &'static str, PhysicalRect); 4],
+    pub buttons: Vec<(OcrChipAction, &'static str, PhysicalRect)>,
 }
 
-/// 已映射到全局桌面坐标系的 OCR 行。
-#[derive(Debug, Clone)]
-pub struct OcrOverlayLine {
-    pub global_bounds: PhysicalRect,
-}
-
-/// 已映射到全局桌面坐标系的可选中词/块。
-#[derive(Debug, Clone)]
-pub struct OcrOverlayWord {
-    pub line_idx: usize,
-    pub text: String,
-    pub global_bounds: PhysicalRect,
-}
-
-/// 截图蒙层原图 OCR / 翻译覆盖完整状态。
+/// 截图蒙层原图 OCR / 翻译叠加完整状态。
 #[derive(Debug, Clone)]
 pub struct OcrOverlayState {
     pub mode: OcrOverlayMode,
@@ -54,18 +43,18 @@ pub struct OcrOverlayState {
     pub anim_phase: f32,
     scan_started: Option<Instant>,
     pub revision: u64,
-    pub lines: Vec<OcrOverlayLine>,
-    pub words: Vec<OcrOverlayWord>,
-    pub source_full_text: String,
+    /// 原文流式逐字划选状态机。
+    pub flow: OcrTextFlow,
     pub full_translated: String,
     pub line_translations: Vec<String>,
-    pub selected_words: Vec<bool>,
-    pub selected_trans: Vec<bool>,
-    pub hovered_word: Option<usize>,
-    pub hovered_trans: Option<usize>,
+    /// 严格受限于选区边界的无边框连续译文布局。
+    pub trans_layout: Option<TransCanvasLayout>,
+    pub trans_scale: f32,
+    /// 译文内容纵向滚动偏移（`0..=max_scroll_y`）。
+    pub trans_scroll_y: i32,
+    /// 译文模式下的流式逐字划选状态机（未滚动内容坐标，与原文 OCR 一致）。
+    pub trans_flow: OcrTextFlow,
     pub hovered_chip: Option<OcrChipAction>,
-    pub drag_anchor: Option<PhysicalPoint>,
-    pub drag_current: Option<PhysicalPoint>,
 }
 
 impl Default for OcrOverlayState {
@@ -76,18 +65,14 @@ impl Default for OcrOverlayState {
             anim_phase: 0.0,
             scan_started: None,
             revision: 0,
-            lines: Vec::new(),
-            words: Vec::new(),
-            source_full_text: String::new(),
+            flow: OcrTextFlow::default(),
             full_translated: String::new(),
             line_translations: Vec::new(),
-            selected_words: Vec::new(),
-            selected_trans: Vec::new(),
-            hovered_word: None,
-            hovered_trans: None,
+            trans_layout: None,
+            trans_scale: 1.0,
+            trans_scroll_y: 0,
+            trans_flow: OcrTextFlow::default(),
             hovered_chip: None,
-            drag_anchor: None,
-            drag_current: None,
         }
     }
 }
@@ -109,6 +94,14 @@ impl OcrOverlayState {
             self.mode,
             OcrOverlayMode::Source | OcrOverlayMode::Translated
         )
+    }
+
+    pub fn is_dragging(&self) -> bool {
+        self.flow.dragging || self.trans_flow.dragging
+    }
+
+    pub fn source_full_text(&self) -> &str {
+        &self.flow.full_text
     }
 
     pub fn reset(&mut self) {
@@ -136,61 +129,18 @@ impl OcrOverlayState {
     }
 
     pub fn apply_ocr_result(&mut self, res: OcrResult) -> bool {
-        let full = res.full_text();
-        if full.trim().is_empty() {
+        let origin = PhysicalPoint::new(self.selection.x, self.selection.y);
+        let flow = OcrTextFlow::from_ocr_result(&res, origin);
+        if flow.is_empty() {
             self.reset();
             return false;
         }
-        let ox = self.selection.x;
-        let oy = self.selection.y;
-        self.lines.clear();
-        self.words.clear();
-        for (line_idx, line) in res.lines.into_iter().enumerate() {
-            let line_bounds = if line.bounds.width > 0 && line.bounds.height > 0 {
-                PhysicalRect::new(
-                    ox + line.bounds.x,
-                    oy + line.bounds.y,
-                    line.bounds.width,
-                    line.bounds.height,
-                )
-            } else {
-                PhysicalRect::default()
-            };
-            if !line.words.is_empty() {
-                for w in &line.words {
-                    if w.bounds.width > 0 && w.bounds.height > 0 {
-                        self.words.push(OcrOverlayWord {
-                            line_idx,
-                            text: w.text.clone(),
-                            global_bounds: PhysicalRect::new(
-                                ox + w.bounds.x,
-                                oy + w.bounds.y,
-                                w.bounds.width,
-                                w.bounds.height,
-                            ),
-                        });
-                    }
-                }
-            } else if line_bounds.width > 0 && line_bounds.height > 0 {
-                self.words.push(OcrOverlayWord {
-                    line_idx,
-                    text: line.text.clone(),
-                    global_bounds: line_bounds,
-                });
-            }
-            self.lines.push(OcrOverlayLine {
-                global_bounds: line_bounds,
-            });
-        }
-        self.source_full_text = full;
+        self.flow = flow;
         self.full_translated.clear();
         self.line_translations.clear();
-        self.selected_words = vec![false; self.words.len()];
-        self.selected_trans.clear();
-        self.hovered_word = None;
-        self.hovered_trans = None;
-        self.drag_anchor = None;
-        self.drag_current = None;
+        self.trans_layout = None;
+        self.trans_scroll_y = 0;
+        self.trans_flow = OcrTextFlow::default();
         self.scan_started = None;
         self.mode = OcrOverlayMode::Source;
         self.bump_revision();
@@ -201,52 +151,94 @@ impl OcrOverlayState {
         self.mode = OcrOverlayMode::LoadingTranslate;
         self.anim_phase = 0.0;
         self.scan_started = Some(Instant::now());
-        self.drag_anchor = None;
-        self.drag_current = None;
-        self.hovered_word = None;
-        self.hovered_trans = None;
+        self.flow.clear_selection();
+        self.flow.hovered_line = None;
+        self.trans_flow.clear_selection();
+        self.trans_scroll_y = 0;
         self.bump_revision();
     }
 
-    pub fn apply_translation(&mut self, full_translated: String, line_translations: Vec<String>) {
+    pub fn apply_translation(
+        &mut self,
+        full_translated: String,
+        line_translations: Vec<String>,
+        snapshot: Option<&CapturedFrame>,
+        scale: f32,
+    ) {
         self.full_translated = full_translated;
         self.line_translations = line_translations;
+        self.trans_scale = scale.clamp(1.0, 3.0);
+        self.trans_scroll_y = 0;
+        let line_bounds: Vec<PhysicalRect> = self.flow.lines.iter().map(|l| l.bounds).collect();
+        self.trans_layout = TransCanvasLayout::build(
+            self.selection,
+            &line_bounds,
+            &self.line_translations,
+            &self.full_translated,
+            snapshot,
+            self.trans_scale,
+        );
+        self.trans_flow = self
+            .trans_layout
+            .as_ref()
+            .map(OcrTextFlow::from_trans_canvas)
+            .unwrap_or_default();
         self.scan_started = None;
         self.mode = OcrOverlayMode::Translated;
-        let box_count = self.trans_boxes().len();
-        self.selected_trans = vec![false; box_count];
-        self.hovered_trans = None;
-        self.drag_anchor = None;
-        self.drag_current = None;
         self.bump_revision();
     }
 
     pub fn switch_to_source(&mut self) {
-        if !self.source_full_text.is_empty() {
+        if !self.flow.is_empty() {
             self.scan_started = None;
             self.mode = OcrOverlayMode::Source;
-            self.drag_anchor = None;
-            self.drag_current = None;
-            self.hovered_trans = None;
+            self.trans_flow.dragging = false;
             self.bump_revision();
         }
     }
 
     pub fn switch_to_translated_if_cached(&mut self) -> bool {
-        if !self.full_translated.trim().is_empty() {
+        if !self.full_translated.trim().is_empty() && self.trans_layout.is_some() {
             self.mode = OcrOverlayMode::Translated;
-            let box_count = self.trans_boxes().len();
-            if self.selected_trans.len() != box_count {
-                self.selected_trans = vec![false; box_count];
-            }
-            self.drag_anchor = None;
-            self.drag_current = None;
-            self.hovered_word = None;
+            self.flow.hovered_line = None;
+            self.flow.dragging = false;
+            self.trans_flow.dragging = false;
             self.bump_revision();
             true
         } else {
             false
         }
+    }
+
+    /// 滚动译文内容（仅在译文超出选区高度时生效）。
+    pub fn scroll_translated(&mut self, delta_y: i32) -> bool {
+        if self.mode != OcrOverlayMode::Translated {
+            return false;
+        }
+        let Some(layout) = &self.trans_layout else {
+            return false;
+        };
+        if layout.max_scroll_y <= 0 || delta_y == 0 {
+            return false;
+        }
+        let next = layout.clamp_scroll(self.trans_scroll_y.saturating_add(delta_y));
+        if next != self.trans_scroll_y {
+            self.trans_scroll_y = next;
+            self.bump_revision();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// 是否在译文模式且指针处于可滚动的选区内部。
+    pub fn can_scroll_translated_at(&self, pt: PhysicalPoint) -> bool {
+        self.mode == OcrOverlayMode::Translated
+            && self.selection.contains(pt)
+            && self
+                .trans_layout
+                .as_ref()
+                .is_some_and(|l| l.max_scroll_y > 0)
     }
 
     /// 按真实墙钟时间推进连续循环滚动扫描动画（不受帧率波动或卡顿影响）。
@@ -260,56 +252,52 @@ impl OcrOverlayState {
         self.bump_revision();
     }
 
-    /// 返回译文覆盖模式下每个卡片的全局矩形与文本；行数不齐时自动回退为联合包围框卡片。
-    pub fn trans_boxes(&self) -> Vec<(PhysicalRect, String)> {
-        if self.full_translated.trim().is_empty() {
+    /// 将屏幕指针转换为当前激活文本流的内容坐标（译文模式下自动补偿滚动偏移）。
+    fn to_flow_point(&self, pt: PhysicalPoint) -> PhysicalPoint {
+        if self.mode == OcrOverlayMode::Translated {
+            PhysicalPoint::new(pt.x, pt.y.saturating_add(self.trans_scroll_y))
+        } else {
+            pt
+        }
+    }
+
+    /// 返回当前译文悬停行（已平移并裁剪到选区正文视口内）。
+    pub fn visible_trans_hover_rect(&self) -> Option<PhysicalRect> {
+        if self.mode != OcrOverlayMode::Translated || self.trans_flow.dragging {
+            return None;
+        }
+        let layout = self.trans_layout.as_ref()?;
+        let line = self.trans_flow.lines.get(self.trans_flow.hovered_line?)?;
+        let shifted = line.bounds.translated(0, -self.trans_scroll_y);
+        shifted.intersect(&layout.inner_rect())
+    }
+
+    /// 返回当前译文逐字选区高亮矩形（已平移并严格裁剪到选区正文视口内）。
+    pub fn visible_trans_selection_rects(&self) -> Vec<PhysicalRect> {
+        if self.mode != OcrOverlayMode::Translated {
             return Vec::new();
         }
-        let has_line_boxes = self
-            .lines
-            .iter()
-            .any(|l| l.global_bounds.width > 0 && l.global_bounds.height > 0);
-        if has_line_boxes && self.line_translations.len() == self.lines.len() {
-            self.lines
-                .iter()
-                .zip(&self.line_translations)
-                .map(|(line, trans)| {
-                    let b = line.global_bounds;
-                    let rc = PhysicalRect::new(
-                        b.x - 3,
-                        b.y - 2,
-                        (b.width + 6).max(40),
-                        (b.height + 4).max(22),
-                    );
-                    (rc, trans.clone())
-                })
-                .collect()
-        } else {
-            let mut min_x = i32::MAX;
-            let mut min_y = i32::MAX;
-            let mut max_x = i32::MIN;
-            let mut max_y = i32::MIN;
-            for line in &self.lines {
-                let b = line.global_bounds;
-                if b.width > 0 && b.height > 0 {
-                    min_x = min_x.min(b.x);
-                    min_y = min_y.min(b.y);
-                    max_x = max_x.max(b.right());
-                    max_y = max_y.max(b.bottom());
-                }
-            }
-            let rc = if min_x < max_x && min_y < max_y {
-                PhysicalRect::new(
-                    min_x - 4,
-                    min_y - 4,
-                    ((max_x - min_x + 8) as u32).max(80),
-                    ((max_y - min_y + 8) as u32).max(28),
-                )
-            } else {
-                self.selection
-            };
-            vec![(rc, self.full_translated.clone())]
+        let Some(layout) = &self.trans_layout else {
+            return Vec::new();
+        };
+        let clip = layout.inner_rect();
+        self.trans_flow
+            .selection_rects()
+            .into_iter()
+            .filter_map(|r| r.translated(0, -self.trans_scroll_y).intersect(&clip))
+            .collect()
+    }
+
+    /// 返回当前译文划选末端竖直光标矩形（已平移并严格裁剪到选区正文视口内）。
+    pub fn visible_trans_caret_rect(&self) -> Option<PhysicalRect> {
+        if self.mode != OcrOverlayMode::Translated {
+            return None;
         }
+        let layout = self.trans_layout.as_ref()?;
+        let caret = self.trans_flow.caret_rect()?;
+        caret
+            .translated(0, -self.trans_scroll_y)
+            .intersect(&layout.inner_rect())
     }
 
     pub fn chip_bar_layout(&self, mb: PhysicalRect, scale: f32) -> Option<OcrChipBarLayout> {
@@ -321,43 +309,96 @@ impl OcrOverlayState {
         let pad_y = (4.0 * s).round() as i32;
         let gap = (4.0 * s).round() as i32;
         let btn_h = (26.0 * s).round() as i32;
-        let w_src = (44.0 * s).round() as i32;
-        let w_trans = (44.0 * s).round() as i32;
-        let w_copy = (44.0 * s).round() as i32;
-        let w_close = (28.0 * s).round() as i32;
-        let total_w = pad_x * 2 + w_src + w_trans + w_copy + w_close + gap * 3;
+        let copy_label = if self.has_selection() {
+            "复制选中"
+        } else {
+            "复制"
+        };
+        let copy_w = if self.has_selection() {
+            (66.0 * s).round() as i32
+        } else {
+            (44.0 * s).round() as i32
+        };
+
+        let mut specs: Vec<(OcrChipAction, &'static str, i32)> = vec![
+            (OcrChipAction::Source, "原文", (44.0 * s).round() as i32),
+            (OcrChipAction::Translate, "译文", (44.0 * s).round() as i32),
+            (OcrChipAction::Copy, copy_label, copy_w),
+        ];
+        if self.mode == OcrOverlayMode::Translated {
+            specs.push((OcrChipAction::PinOriginal, "", btn_h));
+        }
+        specs.push((OcrChipAction::Close, "×", (28.0 * s).round() as i32));
+
+        let buttons_w: i32 = specs.iter().map(|(_, _, w)| *w).sum();
+        let total_w = pad_x * 2 + buttons_w + gap * (specs.len() as i32 - 1);
         let total_h = pad_y * 2 + btn_h;
         let margin = (12.0 * s).round() as i32;
 
+        let top_anchor = self.selection.y;
         let x = self
             .selection
             .x
             .clamp(mb.x + 8, (mb.right() - total_w - 8).max(mb.x + 8));
-        let y = if self.selection.y - margin - total_h >= mb.y + 8 {
-            self.selection.y - margin - total_h
+        let y = if top_anchor - margin - total_h >= mb.y + 8 {
+            top_anchor - margin - total_h
         } else {
-            (self.selection.y + margin).min((mb.bottom() - total_h - 8).max(mb.y + 8))
+            (top_anchor + margin).min((mb.bottom() - total_h - 8).max(mb.y + 8))
         };
 
         let by = y + pad_y;
         let mut cx = x + pad_x;
-        let r_src = PhysicalRect::new(cx, by, w_src as u32, btn_h as u32);
-        cx += w_src + gap;
-        let r_trans = PhysicalRect::new(cx, by, w_trans as u32, btn_h as u32);
-        cx += w_trans + gap;
-        let r_copy = PhysicalRect::new(cx, by, w_copy as u32, btn_h as u32);
-        cx += w_copy + gap;
-        let r_close = PhysicalRect::new(cx, by, w_close as u32, btn_h as u32);
+        let mut buttons = Vec::with_capacity(specs.len());
+        for (act, label, w) in specs {
+            buttons.push((
+                act,
+                label,
+                PhysicalRect::new(cx, by, w as u32, btn_h as u32),
+            ));
+            cx += w + gap;
+        }
 
         Some(OcrChipBarLayout {
             bar_rect: PhysicalRect::new(x, y, total_w as u32, total_h as u32),
-            buttons: [
-                (OcrChipAction::Source, "原文", r_src),
-                (OcrChipAction::Translate, "译文", r_trans),
-                (OcrChipAction::Copy, "复制", r_copy),
-                (OcrChipAction::Close, "×", r_close),
-            ],
+            buttons,
         })
+    }
+
+    /// 计算在当前翻译浮层正上方贴出原图时的目标物理矩形（优先贴在悬浮条上方，触顶时自动避让）。
+    pub fn pin_original_rect(&self, mb: PhysicalRect, scale: f32) -> PhysicalRect {
+        let sel = self.selection;
+        let s = scale.clamp(1.0, 3.0);
+        let gap = (12.0 * s).round() as i32;
+        let w = sel.width as i32;
+        let h = sel.height as i32;
+        let top_anchor = self
+            .chip_bar_layout(mb, s)
+            .map(|l| l.bar_rect.y)
+            .unwrap_or(sel.y);
+        let x_clamped = sel.x.clamp(mb.x + 8, (mb.right() - w - 8).max(mb.x + 8));
+
+        let above_y = top_anchor - gap - h;
+        let (tx, ty) = if above_y >= mb.y + 8 {
+            (x_clamped, above_y)
+        } else {
+            let below_y = sel.bottom() + (64.0 * s).round() as i32;
+            if below_y + h <= mb.bottom() - 8 {
+                (x_clamped, below_y)
+            } else if sel.right() + gap + w <= mb.right() - 8 {
+                (
+                    sel.right() + gap,
+                    sel.y.clamp(mb.y + 8, (mb.bottom() - h - 8).max(mb.y + 8)),
+                )
+            } else if sel.x - gap - w >= mb.x + 8 {
+                (
+                    sel.x - gap - w,
+                    sel.y.clamp(mb.y + 8, (mb.bottom() - h - 8).max(mb.y + 8)),
+                )
+            } else {
+                (x_clamped, mb.y + 8)
+            }
+        };
+        PhysicalRect::new(tx, ty, sel.width, sel.height)
     }
 
     pub fn hit_chip(
@@ -374,20 +415,12 @@ impl OcrOverlayState {
             .map(|(act, _, _)| *act)
     }
 
-    pub fn hit_word(&self, pt: PhysicalPoint) -> Option<usize> {
-        self.words.iter().enumerate().find_map(|(i, w)| {
-            let b = w.global_bounds;
-            PhysicalRect::new(b.x - 2, b.y - 2, b.width + 4, b.height + 4)
-                .contains(pt)
-                .then_some(i)
-        })
-    }
-
-    pub fn hit_trans(&self, pt: PhysicalPoint) -> Option<usize> {
-        self.trans_boxes()
-            .into_iter()
-            .enumerate()
-            .find_map(|(i, (rc, _))| rc.contains(pt).then_some(i))
+    fn active_flow_mut(&mut self) -> &mut OcrTextFlow {
+        if self.mode == OcrOverlayMode::Translated {
+            &mut self.trans_flow
+        } else {
+            &mut self.flow
+        }
     }
 
     pub fn update_hover(&mut self, pt: PhysicalPoint, mb: PhysicalRect, scale: f32) -> bool {
@@ -395,82 +428,94 @@ impl OcrOverlayState {
             return false;
         }
         let next_chip = self.hit_chip(pt, mb, scale);
-        let (next_word, next_trans) = if next_chip.is_some() {
-            (None, None)
+        let mut changed = next_chip != self.hovered_chip;
+        self.hovered_chip = next_chip;
+
+        if next_chip.is_some() {
+            if self.flow.hovered_line.take().is_some() {
+                changed = true;
+            }
+            if self.trans_flow.hovered_line.take().is_some() {
+                changed = true;
+            }
         } else if self.mode == OcrOverlayMode::Translated {
-            (None, self.hit_trans(pt))
+            if self.flow.hovered_line.take().is_some() {
+                changed = true;
+            }
+            let in_view = self
+                .trans_layout
+                .as_ref()
+                .is_some_and(|l| l.inner_rect().contains(pt));
+            let next_changed = if in_view {
+                let fp = self.to_flow_point(pt);
+                self.trans_flow.update_hover(fp)
+            } else {
+                self.trans_flow.hovered_line.take().is_some()
+            };
+            if next_changed {
+                changed = true;
+            }
         } else {
-            (self.hit_word(pt), None)
-        };
-        if next_chip != self.hovered_chip
-            || next_word != self.hovered_word
-            || next_trans != self.hovered_trans
-        {
-            self.hovered_chip = next_chip;
-            self.hovered_word = next_word;
-            self.hovered_trans = next_trans;
-            self.bump_revision();
-            true
-        } else {
-            false
+            if self.trans_flow.hovered_line.take().is_some() {
+                changed = true;
+            }
+            if self.flow.update_hover(pt) {
+                changed = true;
+            }
         }
+
+        if changed {
+            self.bump_revision();
+        }
+        changed
     }
 
     pub fn begin_drag(&mut self, pt: PhysicalPoint) {
         if !self.is_ready() {
             return;
         }
-        if self.mode == OcrOverlayMode::Translated {
-            self.selected_trans.fill(false);
-        } else {
-            self.selected_words.fill(false);
-        }
-        self.drag_anchor = Some(pt);
-        self.drag_current = Some(pt);
-        self.update_drag(pt);
-    }
-
-    pub fn update_drag(&mut self, pt: PhysicalPoint) {
-        let Some(anchor) = self.drag_anchor else {
-            return;
-        };
-        self.drag_current = Some(pt);
-        let drag_rc = PhysicalRect::from_points(anchor, pt);
-        if self.mode == OcrOverlayMode::Translated {
-            let boxes = self.trans_boxes();
-            if self.selected_trans.len() != boxes.len() {
-                self.selected_trans.resize(boxes.len(), false);
-            }
-            let s_idx = boxes.iter().position(|(rc, _)| rc.contains(anchor));
-            let e_idx = boxes.iter().position(|(rc, _)| rc.contains(pt));
-            let range = match (s_idx, e_idx) {
-                (Some(i), Some(j)) => Some(i.min(j)..=i.max(j)),
-                _ => None,
-            };
-            for (i, (rc, _)) in boxes.iter().enumerate() {
-                let in_range = range.as_ref().is_some_and(|r| r.contains(&i));
-                let in_box = rc.intersect(&drag_rc).is_some();
-                self.selected_trans[i] = in_range || in_box;
-            }
-        } else {
-            let s_idx = self.hit_word(anchor);
-            let e_idx = self.hit_word(pt);
-            let range = match (s_idx, e_idx) {
-                (Some(i), Some(j)) => Some(i.min(j)..=i.max(j)),
-                _ => None,
-            };
-            for (i, sel) in self.selected_words.iter_mut().enumerate() {
-                let in_range = range.as_ref().is_some_and(|r| r.contains(&i));
-                let in_box = self.words[i].global_bounds.intersect(&drag_rc).is_some();
-                *sel = in_range || in_box;
-            }
-        }
+        let fp = self.to_flow_point(pt);
+        self.active_flow_mut().begin_drag(fp);
         self.bump_revision();
     }
 
+    pub fn update_drag(&mut self, pt: PhysicalPoint) {
+        if !self.is_dragging() {
+            return;
+        }
+        let mut changed = false;
+        if self.mode == OcrOverlayMode::Translated {
+            if let Some(layout) = &self.trans_layout {
+                if layout.max_scroll_y > 0 {
+                    let clip = layout.inner_rect();
+                    let delta = if pt.y > clip.bottom() {
+                        (pt.y - clip.bottom()).clamp(4, 24)
+                    } else if pt.y < clip.y {
+                        (pt.y - clip.y).clamp(-24, -4)
+                    } else {
+                        0
+                    };
+                    if delta != 0 {
+                        let next = layout.clamp_scroll(self.trans_scroll_y.saturating_add(delta));
+                        if next != self.trans_scroll_y {
+                            self.trans_scroll_y = next;
+                            changed = true;
+                        }
+                    }
+                }
+            }
+        }
+        let fp = self.to_flow_point(pt);
+        if self.active_flow_mut().update_drag(fp) {
+            changed = true;
+        }
+        if changed {
+            self.bump_revision();
+        }
+    }
+
     pub fn end_drag(&mut self) -> bool {
-        if self.drag_anchor.take().is_some() {
-            self.drag_current = None;
+        if self.active_flow_mut().end_drag() {
             self.bump_revision();
             true
         } else {
@@ -479,94 +524,39 @@ impl OcrOverlayState {
     }
 
     pub fn double_click(&mut self, pt: PhysicalPoint) -> bool {
-        if self.mode == OcrOverlayMode::Translated {
-            if let Some(ti) = self.hit_trans(pt) {
-                let count = self.trans_boxes().len();
-                self.selected_trans = vec![false; count];
-                if let Some(slot) = self.selected_trans.get_mut(ti) {
-                    *slot = true;
-                }
-                self.bump_revision();
-                return true;
-            }
-        } else if self.mode == OcrOverlayMode::Source {
-            if let Some(wi) = self.hit_word(pt) {
-                let line_idx = self.words[wi].line_idx;
-                for (i, sel) in self.selected_words.iter_mut().enumerate() {
-                    *sel = self.words[i].line_idx == line_idx;
-                }
-                self.bump_revision();
-                return true;
-            }
+        if !self.is_ready() {
+            return false;
+        }
+        let fp = self.to_flow_point(pt);
+        if self.active_flow_mut().double_click(fp) {
+            self.bump_revision();
+            return true;
         }
         false
     }
 
     pub fn select_all(&mut self) -> bool {
-        match self.mode {
-            OcrOverlayMode::Source => {
-                self.selected_words.fill(true);
-                self.bump_revision();
-                true
-            }
-            OcrOverlayMode::Translated => {
-                let count = self.trans_boxes().len();
-                self.selected_trans = vec![true; count];
-                self.bump_revision();
-                true
-            }
-            _ => false,
+        if self.is_ready() && self.active_flow_mut().select_all() {
+            self.bump_revision();
+            true
+        } else {
+            false
         }
     }
 
     pub fn has_selection(&self) -> bool {
         match self.mode {
-            OcrOverlayMode::Translated => self.selected_trans.iter().any(|&s| s),
-            OcrOverlayMode::Source => self.selected_words.iter().any(|&s| s),
+            OcrOverlayMode::Translated => self.trans_flow.has_selection(),
+            OcrOverlayMode::Source => self.flow.has_selection(),
             _ => false,
         }
     }
 
     pub fn selected_text(&self) -> String {
         if self.mode == OcrOverlayMode::Translated {
-            let boxes = self.trans_boxes();
-            if boxes.is_empty() || !self.selected_trans.iter().any(|&s| s) {
-                return self.full_translated.clone();
-            }
-            let picked: Vec<&str> = boxes
-                .iter()
-                .enumerate()
-                .filter(|(i, _)| self.selected_trans.get(*i).copied().unwrap_or(false))
-                .map(|(_, (_, t))| t.as_str())
-                .collect();
-            return picked.join("\n");
+            return self.trans_flow.selected_text();
         }
-        if self.words.is_empty() {
-            return self.source_full_text.clone();
-        }
-        let any_sel = self.selected_words.iter().any(|&s| s);
-        let mut out = String::new();
-        let mut last_line: Option<usize> = None;
-        let mut last_ascii = false;
-        for (i, w) in self.words.iter().enumerate() {
-            if any_sel && !self.selected_words.get(i).copied().unwrap_or(false) {
-                continue;
-            }
-            if let Some(prev) = last_line {
-                if prev != w.line_idx {
-                    out.push('\n');
-                } else {
-                    let cur_ascii = w.text.chars().next().is_some_and(|c| c.is_ascii());
-                    if last_ascii && cur_ascii {
-                        out.push(' ');
-                    }
-                }
-            }
-            out.push_str(&w.text);
-            last_line = Some(w.line_idx);
-            last_ascii = w.text.chars().last().is_some_and(|c| c.is_ascii());
-        }
-        out
+        self.flow.selected_text()
     }
 
     pub fn copy_toast_label(&self) -> &'static str {

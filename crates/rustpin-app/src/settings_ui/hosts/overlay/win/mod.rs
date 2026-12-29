@@ -17,8 +17,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     SetForegroundWindow, SetWindowDisplayAffinity, SetWindowPos, ShowWindow, HWND_TOPMOST,
-    SWP_HIDEWINDOW, SWP_NOACTIVATE, SW_HIDE, SW_SHOW, SW_SHOWNOACTIVATE, WDA_EXCLUDEFROMCAPTURE,
-    WDA_NONE,
+    SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_HIDE, SW_SHOW, SW_SHOWNOACTIVATE,
+    WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
 };
 
 use self::refresh::{start_live_refresh, stop_live_refresh};
@@ -190,9 +190,68 @@ fn update_ocr_anim_timer(id: u64, active: bool) {
     });
 }
 
+/// 将本次翻译蒙层期间贴出的原图窗口保持在蒙层之上（不抢占键盘焦点），便于对照查看。
+fn raise_overlay_pins_above(id: u64) {
+    let hwnds: Vec<HWND> = SLINT_CTX.with(|ctx_slot| {
+        let mut borrow = ctx_slot.borrow_mut();
+        let Some(ctx) = borrow.as_mut() else {
+            return Vec::new();
+        };
+        let Some(slot) = ctx.overlay_slot.as_mut() else {
+            return Vec::new();
+        };
+        if !slot.shared.lock().is_ok_and(|g| g.id == id) {
+            return Vec::new();
+        }
+        slot.overlay_pinned_ids
+            .retain(|pid| ctx.pin_wins.contains_key(pid));
+        slot.overlay_pinned_ids
+            .iter()
+            .filter_map(|pid| {
+                ctx.pin_wins
+                    .get(pid)
+                    .and_then(|p| p.win.upgrade())
+                    .and_then(|w| crate::settings_ui::hosts::pin::native_hwnd(w.window()))
+                    .map(|raw| HWND(raw as *mut _))
+            })
+            .collect()
+    });
+    for hwnd in hwnds {
+        unsafe {
+            let _ = SetWindowPos(
+                hwnd,
+                HWND_TOPMOST,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            );
+        }
+    }
+}
+
 pub(super) fn apply_overlay_effects(id: u64, effects: OverlayEffects) {
     if let Some(url) = effects.open_url {
         open_url(&url);
+    }
+    if let Some(frame) = effects.pin_frame {
+        if let Ok(pin_id) = crate::pin::spawn_pin_window_with_id(frame) {
+            SLINT_CTX.with(|ctx_slot| {
+                if let Some(slot) = ctx_slot
+                    .borrow_mut()
+                    .as_mut()
+                    .and_then(|c| c.overlay_slot.as_mut())
+                {
+                    if slot.shared.lock().is_ok_and(|g| g.id == id) {
+                        slot.overlay_pinned_ids.push(pin_id);
+                    }
+                }
+            });
+            slint::Timer::single_shot(Duration::from_millis(30), move || {
+                raise_overlay_pins_above(id);
+            });
+        }
     }
     if effects.finish {
         finish_overlay_on_slint_thread(id);
@@ -204,6 +263,7 @@ pub(super) fn apply_overlay_effects(id: u64, effects: OverlayEffects) {
         stop_live_refresh(id);
     }
     invalidate_overlay_windows(id);
+    raise_overlay_pins_above(id);
 }
 
 pub(super) fn finish_overlay_on_slint_thread(id: u64) {
@@ -416,6 +476,7 @@ pub(in crate::settings_ui) fn open_overlay_on_slint_thread(shared: Arc<Mutex<Ove
                 refresh_active: false,
                 pending_high_surrogate: None,
                 suppress_next_ime_history_char: false,
+                overlay_pinned_ids: Vec::new(),
             });
         }
     });

@@ -20,10 +20,8 @@ use windows::Win32::UI::Shell::{
 
 use crate::error::PlatformError;
 
-pub fn save_png_with_dialog(
-    owner: HWND,
-    frame: &CapturedFrame,
-) -> Result<Option<PathBuf>, PlatformError> {
+/// 仅弹出 Windows 原生 PNG 保存对话框并返回用户选定路径（不阻塞在图像编码或写盘上）。
+pub fn pick_save_png_path(owner: HWND) -> Result<Option<PathBuf>, PlatformError> {
     let default_name = default_filename();
     let mut file_buf = vec![0u16; 1024];
     let encoded_name: Vec<u16> = default_name.encode_utf16().collect();
@@ -64,7 +62,18 @@ pub fn save_png_with_dialog(
         .iter()
         .position(|&c| c == 0)
         .unwrap_or(file_buf.len());
-    let path = PathBuf::from(String::from_utf16_lossy(&file_buf[..len]));
+    Ok(Some(PathBuf::from(String::from_utf16_lossy(
+        &file_buf[..len],
+    ))))
+}
+
+pub fn save_png_with_dialog(
+    owner: HWND,
+    frame: &CapturedFrame,
+) -> Result<Option<PathBuf>, PlatformError> {
+    let Some(path) = pick_save_png_path(owner)? else {
+        return Ok(None);
+    };
     let png_bytes = frame.encode_png()?;
     std::fs::write(&path, png_bytes)?;
     Ok(Some(path))

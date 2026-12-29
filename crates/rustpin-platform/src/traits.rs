@@ -101,6 +101,9 @@ pub trait ClipboardService {
 
 /// 原生文件/目录对话框服务 Trait。
 pub trait DialogService {
+    /// 仅弹出原生 PNG 保存路径选择对话框，不执行编码或落盘，便于调用方异步准备图像。
+    fn pick_save_png_path(&self, owner: WindowHandle) -> Result<Option<PathBuf>, PlatformError>;
+
     fn save_png(
         &self,
         owner: WindowHandle,

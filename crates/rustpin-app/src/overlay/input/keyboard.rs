@@ -99,7 +99,12 @@ impl OverlayShared {
             return true;
         }
         if hit(&sc.pin) {
-            if let Some(outcome) = core.session.confirm_pin() {
+            if core.session.ocr_overlay.mode == crate::session::OcrOverlayMode::Translated
+                && !core.session.ocr_overlay.selection.is_empty()
+            {
+                let sel = core.session.ocr_overlay.selection;
+                self.finish(CaptureOutcome::PinTranslatedImage(sel));
+            } else if let Some(outcome) = core.session.confirm_pin() {
                 self.finish(outcome);
             }
             return true;

@@ -71,6 +71,7 @@ pub enum OverlayKey {
 pub struct OverlayEffects {
     pub finish: bool,
     pub open_url: Option<String>,
+    pub pin_frame: Option<CapturedFrame>,
     pub start_refresh: bool,
     pub stop_refresh: bool,
 }
@@ -183,6 +184,7 @@ impl ActiveOverlay {
             pending_trans: Arc::new(Mutex::new(None)),
             initial_focus_monitor,
             open_url_request: None,
+            pin_frame_request: None,
             start_refresh_request: false,
             stop_refresh_request: false,
         };

@@ -40,6 +40,7 @@ pub(crate) struct OverlayShared {
     pub(super) pending_trans: PendingTransResult,
     pub initial_focus_monitor: usize,
     pub(super) open_url_request: Option<String>,
+    pub(super) pin_frame_request: Option<CapturedFrame>,
     pub(super) start_refresh_request: bool,
     pub(super) stop_refresh_request: bool,
 }
@@ -147,6 +148,7 @@ impl OverlayShared {
         OverlayEffects {
             finish: self.outcome.is_some(),
             open_url: self.open_url_request.take(),
+            pin_frame: self.pin_frame_request.take(),
             start_refresh: std::mem::take(&mut self.start_refresh_request),
             stop_refresh: std::mem::take(&mut self.stop_refresh_request),
         }
@@ -272,10 +274,25 @@ impl OverlayShared {
             if epoch == self.ocr_epoch {
                 match result {
                     Ok(output) => {
-                        if let Some(s) = self.session_mut() {
+                        if let Some(core) = &mut self.core {
+                            let s = &mut core.session;
+                            let sel = s.ocr_overlay.selection;
+                            let center = PhysicalPoint::new(
+                                sel.x + sel.width as i32 / 2,
+                                sel.y + sel.height as i32 / 2,
+                            );
+                            let scale = s
+                                .monitors
+                                .iter()
+                                .find(|m| m.bounds.contains(center))
+                                .or_else(|| s.monitors.first())
+                                .map(|m| m.scale_factor())
+                                .unwrap_or(1.0);
                             s.ocr_overlay.apply_translation(
                                 output.full_translated,
                                 output.line_translations,
+                                Some(&s.snapshot),
+                                scale,
                             );
                         }
                     }
@@ -512,9 +529,10 @@ impl OverlayShared {
         } else if s.ocr_overlay.is_ready() && s.ocr_overlay.hovered_chip.is_some() {
             OverlayCursor::Hand
         } else if (s.ocr_overlay.is_ready()
-            && (s.ocr_overlay.drag_anchor.is_some()
-                || s.ocr_overlay.hovered_word.is_some()
-                || s.ocr_overlay.hovered_trans.is_some()))
+            && (s.ocr_overlay.is_dragging()
+                || s.ocr_overlay.selection.contains(gp)
+                || s.ocr_overlay.flow.hovered_line.is_some()
+                || s.ocr_overlay.trans_flow.hovered_line.is_some()))
             || (s.canvas.active_tool == Some(ToolKind::Text) && s.hit_test(gp) == HitTarget::Inside)
         {
             OverlayCursor::IBeam

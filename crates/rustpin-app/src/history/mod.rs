@@ -193,6 +193,30 @@ impl HistoryEntry {
     }
 }
 
+/// 后台线程预编码完成的历史图像载荷，可直接提交至主线程 `HistoryStore` 落盘与入库。
+pub struct PreparedHistoryImage {
+    pub width: u32,
+    pub height: u32,
+    pub png_bytes: Vec<u8>,
+    pub thumb_png: Option<Vec<u8>>,
+}
+
+impl PreparedHistoryImage {
+    /// 在任意线程对原始 BGRA 帧执行一次性 PNG 编码与缩略图生成。
+    pub fn from_frame(frame: &CapturedFrame) -> std::io::Result<Self> {
+        let png_bytes = frame
+            .encode_png()
+            .map_err(|e| std::io::Error::other(e.to_string()))?;
+        let thumb_png = build_thumbnail_png(frame, THUMB_MAX_W, THUMB_MAX_H);
+        Ok(Self {
+            width: frame.width(),
+            height: frame.height(),
+            png_bytes,
+            thumb_png,
+        })
+    }
+}
+
 /// 本地无上限历史记录仓库。
 pub struct HistoryStore {
     root: PathBuf,
@@ -369,6 +393,16 @@ impl HistoryStore {
         self.record_frame_internal(frame, category, kind, 0)
     }
 
+    /// 归档已预编码完成的图像记录，避免主线程阻塞在 PNG 与缩略图编码上。
+    pub fn record_prepared_image(
+        &mut self,
+        prepared: PreparedHistoryImage,
+        category: HistoryCategory,
+        kind: &str,
+    ) -> std::io::Result<HistoryEntry> {
+        self.record_prepared_internal(prepared, category, kind, 0)
+    }
+
     /// 归档系统剪贴板捕获的图片（连续相同哈希自动去重）。
     pub fn record_clipboard_image(
         &mut self,
@@ -391,6 +425,17 @@ impl HistoryStore {
         kind: &str,
         content_hash: u64,
     ) -> std::io::Result<HistoryEntry> {
+        let prepared = PreparedHistoryImage::from_frame(frame)?;
+        self.record_prepared_internal(prepared, category, kind, content_hash)
+    }
+
+    fn record_prepared_internal(
+        &mut self,
+        prepared: PreparedHistoryImage,
+        category: HistoryCategory,
+        kind: &str,
+        content_hash: u64,
+    ) -> std::io::Result<HistoryEntry> {
         fs::create_dir_all(&self.root)?;
         let (id, ts) = self.next_id();
         let prefix = match category {
@@ -399,12 +444,9 @@ impl HistoryStore {
             _ => "shot",
         };
         let path = self.root.join(format!("{prefix}_{id}.png"));
-        let png_bytes = frame
-            .encode_png()
-            .map_err(|e| std::io::Error::other(e.to_string()))?;
-        fs::write(&path, png_bytes)?;
+        fs::write(&path, &prepared.png_bytes)?;
 
-        let thumb_path = build_thumbnail_png(frame, THUMB_MAX_W, THUMB_MAX_H).and_then(|bytes| {
+        let thumb_path = prepared.thumb_png.and_then(|bytes| {
             let tp = self.root.join(format!("thumb_{id}.png"));
             fs::write(&tp, bytes).ok().map(|()| tp)
         });
@@ -412,8 +454,8 @@ impl HistoryStore {
         let entry = HistoryEntry {
             id,
             timestamp: ts,
-            width: frame.width(),
-            height: frame.height(),
+            width: prepared.width,
+            height: prepared.height,
             category,
             payload: HistoryPayloadKind::Image,
             kind: kind.to_string(),

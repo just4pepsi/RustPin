@@ -2,22 +2,11 @@ import { ScrollView } from "std-widgets.slint";
 import { Palette } from "../theme.slint";
 import { ActionButton, Tag } from "../components/common.slint";
 
-export struct TranslateWordBox {
+export struct TranslateHighlightBox {
     nx: float,
     ny: float,
     nw: float,
     nh: float,
-    selected: bool,
-}
-
-export struct TranslateOverlayBox {
-    nx: float,
-    ny: float,
-    nw: float,
-    nh: float,
-    text: string,
-    selected: bool,
-    multiline: bool,
 }
 
 component MiniCopyButton inherits Rectangle {
@@ -49,17 +38,64 @@ component MiniCopyButton inherits Rectangle {
     }
 }
 
+component PinIconButton inherits Rectangle {
+    in property <string> tooltip: "贴原图";
+    callback clicked();
+
+    width: 34px;
+    height: 34px;
+    border-radius: 8px;
+    border-width: 1px;
+    border-color: ta.has-hover ? Palette.accent.with-alpha(0.55) : Palette.border-control;
+    background: ta.has-hover ? Palette.bg-btn-hover : Palette.bg-btn;
+
+    Image {
+        width: 16px;
+        height: 16px;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        source: @image-url("@/assets/icons/pin.svg");
+        colorize: ta.has-hover ? Palette.accent : Palette.text-primary;
+        image-fit: contain;
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    if ta.has-hover && root.tooltip != "": Rectangle {
+        property <length> tip-w: tip-lbl.preferred-width + 16px;
+        x: (parent.width - self.tip-w) / 2;
+        y: -30px;
+        width: self.tip-w;
+        height: 24px;
+        border-radius: 6px;
+        background: Palette.dark ? #0f172af0 : #1e293bf0;
+        border-width: 1px;
+        border-color: Palette.dark ? #334155 : #334155;
+
+        tip-lbl := Text {
+            text: root.tooltip;
+            font-size: 11px;
+            color: #f8fafc;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
-// 截图文字识别与翻译窗口（左：原图划选/译文覆盖；右：原文/译文对照栏）
+// 截图文字识别与翻译窗口（左：原图流式逐字划选 / 无边框可滚动译文；右：原文/译文对照栏）
 // ---------------------------------------------------------------------------
 export component TranslateWindow inherits Window {
     title: root.window-title;
     icon: @image-url("@/assets/icon.png");
     default-font-family: "Microsoft YaHei UI";
     default-font-size: 13px;
-    preferred-width: 980px;
-    preferred-height: 600px;
-    min-width: 680px;
+    preferred-width: 1020px;
+    preferred-height: 620px;
+    min-width: 780px;
     min-height: 440px;
     background: Palette.bg-window;
 
@@ -71,8 +107,19 @@ export component TranslateWindow inherits Window {
     in-out property <float> img-src-w: 1.0;
     in-out property <float> img-src-h: 1.0;
 
-    in-out property <[TranslateWordBox]> word-boxes: [];
-    in-out property <[TranslateOverlayBox]> overlay-boxes: [];
+    in-out property <[TranslateHighlightBox]> highlight-boxes: [];
+    in-out property <bool> hover-visible: false;
+    in-out property <float> hover-nx: 0.0;
+    in-out property <float> hover-ny: 0.0;
+    in-out property <float> hover-nw: 0.0;
+    in-out property <float> hover-nh: 0.0;
+    in-out property <bool> caret-visible: false;
+    in-out property <float> caret-nx: 0.0;
+    in-out property <float> caret-ny: 0.0;
+    in-out property <float> caret-nh: 0.0;
+
+    in-out property <image> translated-image;
+    in-out property <float> trans-content-ratio: 1.0;
     in-out property <bool> trans-overlay-active: false;
     in-out property <bool> show-compare-pane: true;
     in-out property <bool> show-translation-pane: false;
@@ -90,12 +137,6 @@ export component TranslateWindow inherits Window {
     in-out property <string> toast-text: "";
     in-out property <string> copy-btn-label: "复制全文";
 
-    in-out property <bool> drag-visible: false;
-    in-out property <float> drag-nx: 0.0;
-    in-out property <float> drag-ny: 0.0;
-    in-out property <float> drag-nw: 0.0;
-    in-out property <float> drag-nh: 0.0;
-
     callback copy-selection();
     callback copy-source();
     callback copy-translated();
@@ -103,6 +144,8 @@ export component TranslateWindow inherits Window {
     callback retry-translate();
     callback toggle-overlay();
     callback toggle-compare();
+    callback pin-original();
+    callback hover-move(float, float);
     callback drag-start(float, float);
     callback drag-move(float, float);
     callback drag-end();
@@ -113,7 +156,7 @@ export component TranslateWindow inherits Window {
     property <length> footer-h: 62px;
     property <length> body-h: max(120px, root.height - root.footer-h);
     property <length> compare-w: root.show-compare-pane
-        ? max(280px, min(420px, root.width * 0.38))
+        ? max(280px, min(420px, root.width * 0.36))
         : 0px;
     property <length> left-w: max(200px, root.width - root.compare-w);
 
@@ -138,7 +181,7 @@ export component TranslateWindow inherits Window {
             reject
         }
 
-        // 左侧原图划选 / 译文覆盖舞台
+        // 左侧原图流式划选 / 无边框可滚动译文舞台（严格约束在原图框内，超出部分内部滚动）
         Rectangle {
             x: 0px;
             y: 0px;
@@ -147,127 +190,185 @@ export component TranslateWindow inherits Window {
             background: Palette.bg-window;
 
             property <length> pad: 16px;
-            property <length> stage-w: max(60px, self.width - pad * 2);
-            property <length> stage-h: max(60px, self.height - pad * 2);
-            property <float> fit-ratio: min(
+            property <float> fit-r: min(
                 1.0,
                 min(
-                    (self.stage-w / 1px) / max(1.0, root.img-src-w),
-                    (self.stage-h / 1px) / max(1.0, root.img-src-h)
+                    (max(60px, self.width - pad * 2) / 1px) / max(1.0, root.img-src-w),
+                    (max(60px, self.height - pad * 2) / 1px) / max(1.0, root.img-src-h)
                 )
             );
-            property <length> draw-w: max(1px, root.img-src-w * self.fit-ratio * 1px);
-            property <length> draw-h: max(1px, root.img-src-h * self.fit-ratio * 1px);
+            property <length> img-w: max(1px, root.img-src-w * self.fit-r * 1px);
+            property <length> img-h: max(1px, root.img-src-h * self.fit-r * 1px);
 
             img-frame := Rectangle {
-                x: parent.pad + (parent.stage-w - parent.draw-w) / 2;
-                y: parent.pad + (parent.stage-h - parent.draw-h) / 2;
-                width: parent.draw-w;
-                height: parent.draw-h;
+                x: (parent.width - parent.img-w) / 2;
+                y: (parent.height - parent.img-h) / 2;
+                width: parent.img-w;
+                height: parent.img-h;
                 border-width: 1px;
                 border-color: Palette.border;
                 background: Palette.bg-card;
+                clip: true;
 
-                Image {
-                    width: parent.width;
-                    height: parent.height;
-                    source: root.source-image;
-                    image-fit: fill;
-                }
-
-                // 交互划选层（置于文字框下层，拖拽坐标归一化到 0..1）
-                img-ta := TouchArea {
-                    width: parent.width;
-                    height: parent.height;
-                    mouse-cursor: root.has-words ? text : default;
-
-                    pointer-event(event) => {
-                        if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
-                            stage-focus.focus();
-                            root.drag-start(
-                                max(0.0, min(1.0, self.mouse-x / max(1px, self.width))),
-                                max(0.0, min(1.0, self.mouse-y / max(1px, self.height)))
-                            );
-                        } else if event.kind == PointerEventKind.move && self.pressed {
-                            root.drag-move(
-                                max(0.0, min(1.0, self.mouse-x / max(1px, self.width))),
-                                max(0.0, min(1.0, self.mouse-y / max(1px, self.height)))
-                            );
-                        } else if event.kind == PointerEventKind.up && event.button == PointerEventButton.left {
-                            root.drag-end();
-                        }
-                    }
-
-                    double-clicked => {
-                        root.double-click-at(
-                            max(0.0, min(1.0, self.mouse-x / max(1px, self.width))),
-                            max(0.0, min(1.0, self.mouse-y / max(1px, self.height)))
-                        );
-                    }
-                }
-
-                // 原图 OCR 词框高亮
+                // 原图 OCR 模式（直接贴合原图尺寸）
                 if !root.trans-overlay-active: Rectangle {
                     width: parent.width;
                     height: parent.height;
-                    for wb in root.word-boxes: Rectangle {
-                        x: wb.nx * parent.width;
-                        y: wb.ny * parent.height;
-                        width: max(2px, wb.nw * parent.width);
-                        height: max(2px, wb.nh * parent.height);
-                        border-radius: 3px;
-                        border-width: 1px;
-                        border-color: wb.selected
-                            ? Palette.accent.with-alpha(0.75)
-                            : Palette.accent.with-alpha(0.24);
-                        background: wb.selected
-                            ? Palette.accent.with-alpha(0.36)
-                            : transparent;
+                    background: transparent;
+
+                    Image {
+                        width: parent.width;
+                        height: parent.height;
+                        source: root.source-image;
+                        image-fit: fill;
                     }
-                }
 
-                // 译文贴字覆盖框
-                if root.trans-overlay-active: Rectangle {
-                    width: parent.width;
-                    height: parent.height;
-                    for ob in root.overlay-boxes: Rectangle {
-                        x: ob.nx * parent.width;
-                        y: ob.ny * parent.height;
-                        width: max(24px, ob.nw * parent.width);
-                        height: max(20px, ob.nh * parent.height);
-                        border-radius: 4px;
-                        border-width: 1px;
-                        border-color: ob.selected ? Palette.accent : Palette.border;
-                        background: ob.selected
-                            ? (Palette.dark ? #1f3d68ee : #dbeafeef)
-                            : Palette.bg-card.with-alpha(0.94);
+                    TouchArea {
+                        width: parent.width;
+                        height: parent.height;
+                        mouse-cursor: root.has-words ? text : default;
 
-                        Text {
-                            x: 5px;
-                            y: 2px;
-                            width: max(12px, parent.width - 10px);
-                            height: max(14px, parent.height - 4px);
-                            text: ob.text;
-                            font-size: 13px;
-                            font-weight: 600;
-                            color: Palette.text-primary;
-                            vertical-alignment: ob.multiline ? top : center;
-                            wrap: ob.multiline ? word-wrap : no-wrap;
-                            overflow: elide;
+                        pointer-event(event) => {
+                            if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                                stage-focus.focus();
+                                root.drag-start(
+                                    max(0.0, min(1.0, self.mouse-x / max(1px, parent.width))),
+                                    max(0.0, min(1.0, self.mouse-y / max(1px, parent.height)))
+                                );
+                            } else if event.kind == PointerEventKind.move {
+                                if self.pressed {
+                                    root.drag-move(
+                                        max(0.0, min(1.0, self.mouse-x / max(1px, parent.width))),
+                                        max(0.0, min(1.0, self.mouse-y / max(1px, parent.height)))
+                                    );
+                                } else if root.has-words {
+                                    root.hover-move(
+                                        max(0.0, min(1.0, self.mouse-x / max(1px, parent.width))),
+                                        max(0.0, min(1.0, self.mouse-y / max(1px, parent.height)))
+                                    );
+                                }
+                            } else if event.kind == PointerEventKind.up && event.button == PointerEventButton.left {
+                                root.drag-end();
+                            }
+                        }
+
+                        double-clicked => {
+                            root.double-click-at(
+                                max(0.0, min(1.0, self.mouse-x / max(1px, parent.width))),
+                                max(0.0, min(1.0, self.mouse-y / max(1px, parent.height)))
+                            );
                         }
                     }
+
+                    if root.hover-visible: Rectangle {
+                        x: root.hover-nx * parent.width;
+                        y: root.hover-ny * parent.height;
+                        width: max(2px, root.hover-nw * parent.width);
+                        height: max(2px, root.hover-nh * parent.height);
+                        border-radius: 2px;
+                        background: Palette.accent.with-alpha(0.10);
+                    }
+
+                    for hb in root.highlight-boxes: Rectangle {
+                        x: hb.nx * parent.width;
+                        y: hb.ny * parent.height;
+                        width: max(2px, hb.nw * parent.width);
+                        height: max(2px, hb.nh * parent.height);
+                        border-radius: 2px;
+                        background: Palette.accent.with-alpha(0.36);
+                    }
+
+                    if root.caret-visible: Rectangle {
+                        x: root.caret-nx * parent.width;
+                        y: root.caret-ny * parent.height;
+                        width: 2px;
+                        height: max(8px, root.caret-nh * parent.height);
+                        background: Palette.accent;
+                    }
                 }
 
-                // 拖拽框选虚影
-                if root.drag-visible: Rectangle {
-                    x: root.drag-nx * parent.width;
-                    y: root.drag-ny * parent.height;
-                    width: root.drag-nw * parent.width;
-                    height: root.drag-nh * parent.height;
-                    border-radius: 2px;
-                    border-width: 1px;
-                    border-color: Palette.accent;
-                    background: Palette.accent.with-alpha(0.10);
+                // 无边框译文模式（严格在原图框内纵向滚动，绝不外溢、无输入框边框）
+                if root.trans-overlay-active: ScrollView {
+                    width: parent.width;
+                    height: parent.height;
+                    content-width: parent.width;
+                    content-height: max(parent.height, parent.height * max(1.0, root.trans-content-ratio));
+
+                    Rectangle {
+                        width: img-frame.width;
+                        height: max(img-frame.height, img-frame.height * max(1.0, root.trans-content-ratio));
+                        background: transparent;
+
+                        Image {
+                            width: parent.width;
+                            height: parent.height;
+                            source: root.translated-image;
+                            image-fit: fill;
+                        }
+
+                        TouchArea {
+                            width: parent.width;
+                            height: parent.height;
+                            mouse-cursor: root.has-words ? text : default;
+
+                            pointer-event(event) => {
+                                if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                                    stage-focus.focus();
+                                    root.drag-start(
+                                        max(0.0, min(1.0, self.mouse-x / max(1px, img-frame.width))),
+                                        max(0.0, self.mouse-y / max(1px, img-frame.height))
+                                    );
+                                } else if event.kind == PointerEventKind.move {
+                                    if self.pressed {
+                                        root.drag-move(
+                                            max(0.0, min(1.0, self.mouse-x / max(1px, img-frame.width))),
+                                            max(0.0, self.mouse-y / max(1px, img-frame.height))
+                                        );
+                                    } else if root.has-words {
+                                        root.hover-move(
+                                            max(0.0, min(1.0, self.mouse-x / max(1px, img-frame.width))),
+                                            max(0.0, self.mouse-y / max(1px, img-frame.height))
+                                        );
+                                    }
+                                } else if event.kind == PointerEventKind.up && event.button == PointerEventButton.left {
+                                    root.drag-end();
+                                }
+                            }
+
+                            double-clicked => {
+                                root.double-click-at(
+                                    max(0.0, min(1.0, self.mouse-x / max(1px, img-frame.width))),
+                                    max(0.0, self.mouse-y / max(1px, img-frame.height))
+                                );
+                            }
+                        }
+
+                        if root.hover-visible: Rectangle {
+                            x: root.hover-nx * img-frame.width;
+                            y: root.hover-ny * img-frame.height;
+                            width: max(2px, root.hover-nw * img-frame.width);
+                            height: max(2px, root.hover-nh * img-frame.height);
+                            border-radius: 2px;
+                            background: Palette.accent.with-alpha(0.10);
+                        }
+
+                        for hb in root.highlight-boxes: Rectangle {
+                            x: hb.nx * img-frame.width;
+                            y: hb.ny * img-frame.height;
+                            width: max(2px, hb.nw * img-frame.width);
+                            height: max(2px, hb.nh * img-frame.height);
+                            border-radius: 2px;
+                            background: Palette.accent.with-alpha(0.36);
+                        }
+
+                        if root.caret-visible: Rectangle {
+                            x: root.caret-nx * img-frame.width;
+                            y: root.caret-ny * img-frame.height;
+                            width: 2px;
+                            height: max(8px, root.caret-nh * img-frame.height);
+                            background: Palette.accent;
+                        }
+                    }
                 }
             }
         }
@@ -480,7 +581,7 @@ export component TranslateWindow inherits Window {
                     text: root.copy-btn-label;
                     primary: true;
                     enabled-btn: root.has-words;
-                    min-w: 96px;
+                    min-w: 84px;
                     btn-h: 34px;
                     clicked => { root.copy-selection(); }
                 }
@@ -489,7 +590,7 @@ export component TranslateWindow inherits Window {
                     y: (parent.height - self.height) / 2;
                     text: root.show-translation-pane ? "隐藏译文" : "显示译文";
                     enabled-btn: root.has-words;
-                    min-w: 88px;
+                    min-w: 78px;
                     btn-h: 34px;
                     clicked => { root.toggle-translate(); }
                 }
@@ -498,15 +599,21 @@ export component TranslateWindow inherits Window {
                     y: (parent.height - self.height) / 2;
                     text: root.trans-overlay-active ? "原图选字" : "译文覆盖";
                     enabled-btn: root.has-words;
-                    min-w: 88px;
+                    min-w: 78px;
                     btn-h: 34px;
                     clicked => { root.toggle-overlay(); }
+                }
+
+                PinIconButton {
+                    y: (parent.height - self.height) / 2;
+                    tooltip: "贴原图";
+                    clicked => { root.pin-original(); }
                 }
 
                 ActionButton {
                     y: (parent.height - self.height) / 2;
                     text: root.show-compare-pane ? "隐藏原文" : "显示原文";
-                    min-w: 88px;
+                    min-w: 78px;
                     btn-h: 34px;
                     clicked => { root.toggle-compare(); }
                 }

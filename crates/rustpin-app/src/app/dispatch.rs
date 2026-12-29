@@ -242,6 +242,16 @@ fn dispatch_controller_msg(msg: ControllerMsg) {
         } => {
             with_controller_mut(|c| c.archive_capture(&frame, category, kind, false));
         }
+        ControllerMsg::ArchivePreparedImage {
+            prepared,
+            category,
+            kind,
+        } => {
+            with_controller_mut(|c| c.archive_prepared_image(prepared, category, kind));
+        }
+        ControllerMsg::SaveImageFailed(message) => {
+            toast::show_pill_error(message);
+        }
         ControllerMsg::ClipboardUpdated => {
             let suppressed = with_controller_mut(|c| {
                 if c.quick_translate_capturing {

@@ -218,6 +218,19 @@ impl AppController {
         }
     }
 
+    pub(super) fn archive_prepared_image(
+        &mut self,
+        prepared: crate::history::PreparedHistoryImage,
+        category: HistoryCategory,
+        kind: &str,
+    ) {
+        if let Err(err) = self.history.record_prepared_image(prepared, category, kind) {
+            error!("failed to record capture history: {err}");
+        } else {
+            history_ui::refresh_if_open();
+        }
+    }
+
     pub(super) fn archive_capture(
         &mut self,
         frame: &CapturedFrame,

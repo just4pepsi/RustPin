@@ -73,6 +73,10 @@ impl ClipboardService for WindowsPlatform {
 }
 
 impl DialogService for WindowsPlatform {
+    fn pick_save_png_path(&self, owner: WindowHandle) -> Result<Option<PathBuf>, PlatformError> {
+        save::pick_save_png_path(to_hwnd(owner))
+    }
+
     fn save_png(
         &self,
         owner: WindowHandle,

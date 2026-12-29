@@ -381,6 +381,9 @@ fn apply_overlay_effects(id: u64, effects: OverlayEffects) {
     if let Some(url) = effects.open_url {
         open_url(&url);
     }
+    if let Some(frame) = effects.pin_frame {
+        let _ = crate::pin::spawn_pin_window(frame);
+    }
     if effects.finish {
         finish_overlay_on_slint_thread(id);
         return;

@@ -88,6 +88,10 @@ impl ClipboardService for StubPlatform {
 }
 
 impl DialogService for StubPlatform {
+    fn pick_save_png_path(&self, _owner: WindowHandle) -> Result<Option<PathBuf>, PlatformError> {
+        Err(PlatformError::Unsupported("save PNG dialog"))
+    }
+
     fn save_png(
         &self,
         _owner: WindowHandle,

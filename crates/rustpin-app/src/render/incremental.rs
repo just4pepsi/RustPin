@@ -688,7 +688,14 @@ pub fn render_monitor_incremental(
         }
     }
     if redraw[LAYER_OCR_OVERLAY] && session.ocr_overlay.is_active() {
-        draw_ocr_overlay(&mut surface, &session.ocr_overlay, mb, scale, &mut texts);
+        draw_ocr_overlay(
+            &mut surface,
+            &session.ocr_overlay,
+            &session.snapshot,
+            mb,
+            scale,
+            &mut texts,
+        );
     }
 
     state.prev_highlight = curr_highlight;

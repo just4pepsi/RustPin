@@ -3,8 +3,7 @@
 use rustpin_core::PhysicalPoint;
 
 use crate::session::{
-    DragMode, OcrChipAction, OcrOverlayMode, SizeEditorClickResult, StylePopover, ToolbarMenu,
-    TopBadgeButton,
+    DragMode, OcrChipAction, SizeEditorClickResult, StylePopover, ToolbarMenu, TopBadgeButton,
 };
 
 use super::super::{OverlayEffects, OverlayShared};
@@ -81,6 +80,7 @@ impl OverlayShared {
                     }
                     OcrChipAction::Translate => self.start_inline_translation(),
                     OcrChipAction::Copy => self.copy_ocr_overlay_text(),
+                    OcrChipAction::PinOriginal => self.pin_original_above_overlay(monitor_index),
                     OcrChipAction::Close => {
                         self.cancel_ocr_overlay();
                         self.mark_dirty();
@@ -88,10 +88,7 @@ impl OverlayShared {
                 }
                 return self.take_effects();
             }
-            if core.session.ocr_overlay.selection.contains(pt)
-                || (core.session.ocr_overlay.mode == OcrOverlayMode::Translated
-                    && core.session.ocr_overlay.hit_trans(pt).is_some())
-            {
+            if core.session.ocr_overlay.selection.contains(pt) {
                 core.session.ocr_overlay.begin_drag(pt);
                 self.mark_dirty();
                 return self.take_effects();
@@ -171,7 +168,7 @@ impl OverlayShared {
             core.session.cursor = pt;
             return self.take_effects();
         }
-        if core.session.ocr_overlay.drag_anchor.is_some() {
+        if core.session.ocr_overlay.is_dragging() {
             core.session.cursor = pt;
             core.session.ocr_overlay.update_drag(pt);
             self.mark_dirty();
@@ -330,8 +327,32 @@ impl OverlayShared {
                 }
             }
         } else if delta_y.abs() >= f32::EPSILON {
-            let step = if delta_y > 0.0 { 1 } else { -1 };
             let cursor = core.session.cursor;
+            if core.session.ocr_overlay.can_scroll_translated_at(cursor) {
+                let scale = core
+                    .session
+                    .monitors
+                    .iter()
+                    .find(|m| m.bounds.contains(cursor))
+                    .or_else(|| core.session.monitors.first())
+                    .map(|m| m.scale_factor().clamp(1.0, 3.0))
+                    .unwrap_or(1.0);
+                let px = (delta_y * scale * 0.5).round() as i32;
+                let step_px = if px == 0 {
+                    if delta_y > 0.0 {
+                        (24.0 * scale).round() as i32
+                    } else {
+                        -(24.0 * scale).round() as i32
+                    }
+                } else {
+                    px
+                };
+                if core.session.ocr_overlay.scroll_translated(-step_px) {
+                    self.mark_dirty();
+                }
+                return self.take_effects();
+            }
+            let step = if delta_y > 0.0 { 1 } else { -1 };
             let on_corner = core
                 .session
                 .hit_top_badge(cursor)

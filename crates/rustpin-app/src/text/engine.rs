@@ -268,6 +268,70 @@ pub fn measure_text_width(text: &str, style: TextStyle, scale: f32) -> f32 {
     })
 }
 
+/// 多行自动换行排版后单条视觉行的精确边界与文本片段（供译文逐字划选复用）。
+#[derive(Debug, Clone)]
+pub struct WrappedTextLine {
+    pub text: String,
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+    /// 当前视觉行是否由软换行衔接至下一视觉行（复制跨行译文时避免凭空插入硬换行）。
+    pub soft_wrapped: bool,
+}
+
+/// 按与 [`draw_multiline_text_bgra`] 相同的 `parley` 排版参数，提取每条视觉行的局部像素框与文本。
+pub fn layout_multiline_lines(
+    text: &str,
+    max_width: f32,
+    font_px: f32,
+    semibold: bool,
+) -> Vec<WrappedTextLine> {
+    if text.is_empty() {
+        return Vec::new();
+    }
+    with_engine(|eng| {
+        let weight = if semibold {
+            FontWeight::SEMI_BOLD
+        } else {
+            FontWeight::NORMAL
+        };
+        let layout = eng.build_layout(
+            text,
+            font_px,
+            weight,
+            false,
+            false,
+            Some(max_width.max(32.0)),
+        );
+        let mut out = Vec::new();
+        let mut cur_y = 0.0f32;
+        for line in layout.lines() {
+            let m = line.metrics();
+            let y0 = cur_y.floor() as i32;
+            let h = m.line_height.ceil().max(font_px.ceil()) as i32;
+            cur_y += m.line_height;
+            let range = line.text_range();
+            let raw = text.get(range.clone()).unwrap_or("");
+            let ends_hard_break = raw.ends_with('\n') || raw.ends_with('\r');
+            let clean = raw.trim_end_matches(['\r', '\n']);
+            if clean.is_empty() {
+                continue;
+            }
+            let w = m.advance.ceil().max(1.0) as i32;
+            out.push(WrappedTextLine {
+                text: clean.to_string(),
+                x: m.offset.floor() as i32,
+                y: y0,
+                width: w,
+                height: h,
+                soft_wrapped: !ends_hard_break && range.end < text.len(),
+            });
+        }
+        out
+    })
+}
+
 /// 跨平台测量多行自动换行文本边界尺寸。
 pub fn measure_multiline_text(
     text: &str,
@@ -507,7 +571,31 @@ pub fn draw_multiline_text_bgra(
     semibold: bool,
     color: Rgba,
 ) {
-    if text.is_empty() || buf_w == 0 || buf_h == 0 || rect.width == 0 || rect.height == 0 {
+    draw_multiline_text_bgra_clipped(
+        bgra, buf_w, buf_h, rect, rect, text, font_px, semibold, color,
+    );
+}
+
+/// 在纯 BGRA 像素缓冲上绘制带独立裁剪框的多行自动换行文本（供滚动译文视图严格裁剪使用）。
+#[allow(clippy::too_many_arguments)]
+pub fn draw_multiline_text_bgra_clipped(
+    bgra: &mut [u8],
+    buf_w: usize,
+    buf_h: usize,
+    layout_rect: PhysicalRect,
+    clip_rect: PhysicalRect,
+    text: &str,
+    font_px: f32,
+    semibold: bool,
+    color: Rgba,
+) {
+    if text.is_empty()
+        || buf_w == 0
+        || buf_h == 0
+        || layout_rect.width == 0
+        || clip_rect.width == 0
+        || clip_rect.height == 0
+    {
         return;
     }
     let glyphs = with_engine(|eng| {
@@ -516,16 +604,28 @@ pub fn draw_multiline_text_bgra(
         } else {
             FontWeight::NORMAL
         };
-        let layout = eng.build_layout(text, font_px, weight, false, false, Some(rect.width as f32));
+        let layout = eng.build_layout(
+            text,
+            font_px,
+            weight,
+            false,
+            false,
+            Some(layout_rect.width as f32),
+        );
         collect_placed_glyphs(&mut eng.scale_cx, &mut eng.glyph_cache, &layout)
     });
     blend_glyphs_bgra(
         bgra,
         buf_w,
         buf_h,
-        rect.x,
-        rect.y,
-        (rect.x, rect.y, rect.right(), rect.bottom()),
+        layout_rect.x,
+        layout_rect.y,
+        (
+            clip_rect.x,
+            clip_rect.y,
+            clip_rect.right(),
+            clip_rect.bottom(),
+        ),
         &glyphs,
         color,
     );

@@ -38,7 +38,7 @@ fn sync_translate_ui(win: &TranslateWindow, st: &crate::translate_ui::TranslateS
     };
     win.set_window_title(title.into());
     win.set_has_words(st.has_words());
-    win.set_has_source_text(!st.source_full_text.trim().is_empty());
+    win.set_has_source_text(!st.source_full_text().trim().is_empty());
     win.set_has_translated_text(!st.trans_failed && !st.full_translated.trim().is_empty());
     win.set_trans_failed(st.trans_failed);
     win.set_ocr_loading(st.ocr_loading);
@@ -46,6 +46,7 @@ fn sync_translate_ui(win: &TranslateWindow, st: &crate::translate_ui::TranslateS
     win.set_show_compare_pane(st.show_compare_pane);
     win.set_show_translation_pane(st.show_translation_pane);
     win.set_trans_overlay_active(st.trans_overlay_active());
+    win.set_trans_content_ratio(st.trans_content_ratio());
     win.set_source_text(st.source_display_text().into());
     win.set_translated_text(st.translated_display_text().into());
     let (status_text, is_err) = st.status_info();
@@ -54,44 +55,35 @@ fn sync_translate_ui(win: &TranslateWindow, st: &crate::translate_ui::TranslateS
     win.set_toast_text(st.toast.unwrap_or("").into());
     win.set_copy_btn_label(st.copy_button_label().into());
 
-    let word_boxes: Vec<TranslateWordBox> = st
-        .words
-        .iter()
-        .enumerate()
-        .map(|(i, w)| TranslateWordBox {
-            nx: w.norm_bounds.x,
-            ny: w.norm_bounds.y,
-            nw: w.norm_bounds.w,
-            nh: w.norm_bounds.h,
-            selected: st.selected_words.get(i).copied().unwrap_or(false),
-        })
-        .collect();
-    win.set_word_boxes(slint::ModelRc::new(slint::VecModel::from(word_boxes)));
-
-    let overlay_boxes: Vec<TranslateOverlayBox> = st
-        .overlay_trans_boxes()
+    let highlight_boxes: Vec<TranslateHighlightBox> = st
+        .selection_highlight_rects()
         .into_iter()
-        .enumerate()
-        .map(|(i, b)| TranslateOverlayBox {
-            nx: b.norm_bounds.x,
-            ny: b.norm_bounds.y,
-            nw: b.norm_bounds.w,
-            nh: b.norm_bounds.h,
-            text: b.text.into(),
-            selected: st.selected_trans_lines.get(i).copied().unwrap_or(false),
-            multiline: b.multiline,
+        .map(|r| TranslateHighlightBox {
+            nx: r.x,
+            ny: r.y,
+            nw: r.w,
+            nh: r.h,
         })
         .collect();
-    win.set_overlay_boxes(slint::ModelRc::new(slint::VecModel::from(overlay_boxes)));
+    win.set_highlight_boxes(slint::ModelRc::new(slint::VecModel::from(highlight_boxes)));
 
-    if let Some(dr) = st.drag_rect() {
-        win.set_drag_visible(true);
-        win.set_drag_nx(dr.x);
-        win.set_drag_ny(dr.y);
-        win.set_drag_nw(dr.w);
-        win.set_drag_nh(dr.h);
+    if let Some(hr) = st.hovered_line_norm_rect() {
+        win.set_hover_visible(true);
+        win.set_hover_nx(hr.x);
+        win.set_hover_ny(hr.y);
+        win.set_hover_nw(hr.w);
+        win.set_hover_nh(hr.h);
     } else {
-        win.set_drag_visible(false);
+        win.set_hover_visible(false);
+    }
+
+    if let Some(cr) = st.caret_norm_rect() {
+        win.set_caret_visible(true);
+        win.set_caret_nx(cr.x);
+        win.set_caret_ny(cr.y);
+        win.set_caret_nh(cr.h);
+    } else {
+        win.set_caret_visible(false);
     }
 }
 
@@ -146,15 +138,18 @@ fn spawn_translate_worker(id: u64, st: &mut crate::translate_ui::TranslateState,
     if !force && !st.needs_translation() {
         return;
     }
-    if st.trans_loading || st.source_full_text.trim().is_empty() {
+    if st.trans_loading || st.source_full_text().trim().is_empty() {
         return;
     }
     st.trans_loading = true;
     st.trans_failed = false;
     st.full_translated.clear();
     st.line_translations.clear();
+    st.trans_layout = None;
+    st.translated_frame = None;
+    st.trans_flow = crate::ocr_layout::OcrTextFlow::default();
     let translate_config = st.translate_config.clone();
-    let full_text = st.source_full_text.clone();
+    let full_text = st.source_full_text().to_string();
     thread::spawn(move || {
         let result = crate::translate_ui::run_translation(&translate_config, &full_text);
         send_ui_cmd(UiCmd::TranslateTextDone { id, result });
@@ -190,14 +185,14 @@ pub(in crate::settings_ui) fn open_translate_on_slint_thread(req: TranslateOpenR
 
     let fw = req.frame.width();
     let fh = req.frame.height();
+    let frame_for_ocr = req.frame.clone();
+    let img = frame_to_slint_image(&req.frame);
     let state_rc = std::rc::Rc::new(RefCell::new(crate::translate_ui::TranslateState::new(
-        fw,
-        fh,
+        req.frame,
         req.translate_config,
     )));
 
     // 根据原图与主屏逻辑尺寸设置舒适的初始窗口大小
-    let img = frame_to_slint_image(&req.frame);
     win.set_source_image(img);
     win.set_img_src_w(fw.max(1) as f32);
     win.set_img_src_h(fh.max(1) as f32);
@@ -205,8 +200,8 @@ pub(in crate::settings_ui) fn open_translate_on_slint_thread(req: TranslateOpenR
     sync_palette(&win.global::<Palette>());
     apply_window_dark_titlebar(win.window(), theme::is_dark());
     let (init_w, init_h) = (
-        (fw as f32 + 390.0).clamp(820.0, 1280.0),
-        (fh as f32 + 130.0).clamp(500.0, 820.0),
+        (fw as f32 + 410.0).clamp(860.0, 1320.0),
+        (fh as f32 + 130.0).clamp(500.0, 840.0),
     );
     win.window()
         .set_size(slint::WindowSize::Logical(slint::LogicalSize::new(
@@ -232,8 +227,8 @@ pub(in crate::settings_ui) fn open_translate_on_slint_thread(req: TranslateOpenR
         let st_rc = state_rc.clone();
         win.on_copy_source(move || {
             let mut st = st_rc.borrow_mut();
-            if !st.source_full_text.trim().is_empty()
-                && write_text_to_clipboard(&st.source_full_text).is_ok()
+            if !st.source_full_text().trim().is_empty()
+                && write_text_to_clipboard(st.source_full_text()).is_ok()
             {
                 st.toast = Some("已复制识别原文");
                 if let Some(w) = weak.upgrade() {
@@ -263,7 +258,7 @@ pub(in crate::settings_ui) fn open_translate_on_slint_thread(req: TranslateOpenR
         let st_rc = state_rc.clone();
         win.on_toggle_translate(move || {
             let mut st = st_rc.borrow_mut();
-            if !st.source_full_text.trim().is_empty() {
+            if !st.source_full_text().trim().is_empty() {
                 st.show_translation_pane = !st.show_translation_pane;
                 if st.show_translation_pane {
                     st.show_compare_pane = true;
@@ -297,7 +292,7 @@ pub(in crate::settings_ui) fn open_translate_on_slint_thread(req: TranslateOpenR
         let st_rc = state_rc.clone();
         win.on_toggle_overlay(move || {
             let mut st = st_rc.borrow_mut();
-            if !st.source_full_text.trim().is_empty() {
+            if !st.source_full_text().trim().is_empty() {
                 st.show_translation_overlay = !st.show_translation_overlay;
                 if st.show_translation_overlay {
                     spawn_translate_worker(id, &mut st, false);
@@ -320,6 +315,48 @@ pub(in crate::settings_ui) fn open_translate_on_slint_thread(req: TranslateOpenR
             st.toast = None;
             if let Some(w) = weak.upgrade() {
                 sync_translate_ui(&w, &st);
+            }
+        });
+    }
+    {
+        let weak = win.as_weak();
+        let st_rc = state_rc.clone();
+        win.on_pin_original(move || {
+            let mut frame = st_rc.borrow().pin_original_frame();
+            if let Some(w) = weak.upgrade() {
+                let pos = w.window().position();
+                let above_y = pos.y - frame.height() as i32 - 12;
+                if above_y >= 8 {
+                    frame.bounds.x = pos.x.max(8);
+                    frame.bounds.y = above_y;
+                }
+            }
+            if crate::pin::spawn_pin_window(frame).is_ok() {
+                let mut st = st_rc.borrow_mut();
+                st.toast = Some("已贴图原图");
+                if let Some(w) = weak.upgrade() {
+                    w.set_toast_text("已贴图原图".into());
+                }
+            }
+        });
+    }
+    {
+        let weak = win.as_weak();
+        let st_rc = state_rc.clone();
+        win.on_hover_move(move |nx, ny| {
+            let mut st = st_rc.borrow_mut();
+            if st.hover_at(nx, ny) {
+                if let Some(w) = weak.upgrade() {
+                    if let Some(hr) = st.hovered_line_norm_rect() {
+                        w.set_hover_visible(true);
+                        w.set_hover_nx(hr.x);
+                        w.set_hover_ny(hr.y);
+                        w.set_hover_nw(hr.w);
+                        w.set_hover_nh(hr.h);
+                    } else {
+                        w.set_hover_visible(false);
+                    }
+                }
             }
         });
     }
@@ -403,7 +440,6 @@ pub(in crate::settings_ui) fn open_translate_on_slint_thread(req: TranslateOpenR
     ensure_translate_loading_timer();
 
     let ocr_config = req.ocr_config;
-    let frame_for_ocr = req.frame;
     thread::spawn(move || {
         let ocr = rustpin_ocr::OcrManager::new(ocr_config);
         let configured_name = ocr.active_engine().name().to_string();
@@ -476,6 +512,11 @@ pub(in crate::settings_ui) fn handle_translate_text_done(
         let mut st = entry.state.borrow_mut();
         st.apply_translation_result(result);
         if let Some(w) = entry.win.upgrade() {
+            if let Some(tf) = &st.translated_frame {
+                w.set_translated_image(frame_to_slint_image(tf));
+            } else {
+                w.set_translated_image(slint::Image::default());
+            }
             sync_translate_ui(&w, &st);
         }
     });

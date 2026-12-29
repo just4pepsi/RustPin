@@ -1,14 +1,17 @@
 //! 截屏会话结束后的结果派发与图像裁剪/定位辅助。
 
+use std::path::PathBuf;
+use std::sync::mpsc;
+
 use rustpin_core::{CapturedFrame, PhysicalPoint, PhysicalRect};
 use rustpin_platform::{
-    save_png_with_dialog, write_image_to_clipboard, write_text_to_clipboard, WindowHandle,
+    pick_save_png_path, write_image_to_clipboard, write_text_to_clipboard, WindowHandle,
 };
 use tracing::{error, info, warn};
 
 use super::{with_controller, with_controller_mut};
 use crate::controller_bus::{self, ControllerMsg};
-use crate::history::HistoryCategory;
+use crate::history::{HistoryCategory, PreparedHistoryImage};
 use crate::session::CaptureOutcome;
 use crate::{memory, pin, record_ui, settings_ui, stitch_ui, toast, translate_ui};
 
@@ -86,6 +89,73 @@ fn drop_snapshot_async(snapshot: CapturedFrame) {
     }
 }
 
+/// 在后台线程执行裁剪、圆角裁切与一次性 PNG/缩略图编码，随后等待保存对话框路径并落盘与归档。
+fn spawn_save_image_worker(
+    snapshot: CapturedFrame,
+    rect: PhysicalRect,
+    corner_radius: u32,
+    path_rx: mpsc::Receiver<Option<PathBuf>>,
+) {
+    let spawned = std::thread::Builder::new()
+        .name("rustpin-save-image".into())
+        .spawn(move || {
+            let prepared = prepare_save_image(snapshot, rect, corner_radius);
+            let target_path = path_rx.recv().ok().flatten();
+            match prepared {
+                Ok(Some(prepared)) => {
+                    if let Some(path) = target_path {
+                        if let Err(err) = std::fs::write(&path, &prepared.png_bytes) {
+                            error!(path = %path.display(), "failed to save PNG: {err}");
+                            controller_bus::send(ControllerMsg::SaveImageFailed(format!(
+                                "保存截图失败：{err}"
+                            )));
+                        } else {
+                            info!(path = %path.display(), "saved screenshot");
+                        }
+                    } else {
+                        info!("save dialog dismissed");
+                    }
+                    controller_bus::send(ControllerMsg::ArchivePreparedImage {
+                        prepared,
+                        category: HistoryCategory::Screenshot,
+                        kind: "截图 · 保存",
+                    });
+                }
+                Ok(None) => {
+                    if target_path.is_some() {
+                        error!("failed to crop screenshot for saving");
+                        controller_bus::send(ControllerMsg::SaveImageFailed(
+                            "保存截图失败：选区无效".into(),
+                        ));
+                    }
+                }
+                Err(err) => {
+                    error!("failed to encode screenshot PNG: {err}");
+                    if target_path.is_some() {
+                        controller_bus::send(ControllerMsg::SaveImageFailed(format!(
+                            "保存截图失败：{err}"
+                        )));
+                    }
+                }
+            }
+        });
+    if let Err(err) = spawned {
+        error!("failed to spawn save image worker thread: {err}");
+    }
+}
+
+fn prepare_save_image(
+    snapshot: CapturedFrame,
+    rect: PhysicalRect,
+    corner_radius: u32,
+) -> std::io::Result<Option<PreparedHistoryImage>> {
+    let Some(mut cropped) = capture_image(snapshot, rect) else {
+        return Ok(None);
+    };
+    rustpin_core::apply_corner_radius_mask(&mut cropped, corner_radius);
+    PreparedHistoryImage::from_frame(&cropped).map(Some)
+}
+
 fn handle_capture_outcome(
     owner: WindowHandle,
     snapshot: CapturedFrame,
@@ -150,20 +220,23 @@ fn handle_capture_outcome(
             }
         }
         CaptureOutcome::SaveImage(rect) => {
+            // 立即弹出系统保存对话框，避免弹窗前被裁剪、圆角裁切、PNG 编码或历史落盘阻塞；
+            // 后台线程与对话框并行完成图像准备与单次 PNG 编码，待用户点击保存后直接复用字节落盘与归档。
+            let (path_tx, path_rx) = mpsc::sync_channel::<Option<PathBuf>>(1);
+            spawn_save_image_worker(snapshot, rect, corner_radius, path_rx);
+
+            let selected_path = match pick_save_png_path(owner) {
+                Ok(path) => path,
+                Err(err) => {
+                    error!("failed to open save PNG dialog: {err}");
+                    toast::show_pill_error(format!("打开保存对话框失败：{err}"));
+                    None
+                }
+            };
+            let _ = path_tx.send(selected_path);
+
             if editing_pin.is_none() {
                 with_controller_mut(|c| c.remember_selection(rect));
-            }
-            let Some(mut cropped) = capture_image(snapshot, rect) else {
-                return;
-            };
-            rustpin_core::apply_corner_radius_mask(&mut cropped, corner_radius);
-            with_controller_mut(|c| {
-                c.archive_capture(&cropped, HistoryCategory::Screenshot, "截图 · 保存", false)
-            });
-            match save_png_with_dialog(owner, &cropped) {
-                Ok(Some(path)) => info!(path = %path.display(), "saved screenshot"),
-                Ok(None) => info!("save dialog dismissed"),
-                Err(err) => error!("failed to save PNG: {err}"),
             }
         }
         CaptureOutcome::PinImage(rect) => {
@@ -198,6 +271,15 @@ fn handle_capture_outcome(
                     }
                 }
             }
+            with_controller(|c| c.spawn_pin(cropped));
+        }
+        CaptureOutcome::PinTranslatedImage(rect) => {
+            let Some(cropped) = capture_image(snapshot, rect) else {
+                return;
+            };
+            with_controller_mut(|c| {
+                c.archive_capture(&cropped, HistoryCategory::Pin, "贴图 · 译文", true)
+            });
             with_controller(|c| c.spawn_pin(cropped));
         }
         CaptureOutcome::CopyText(rect) => {
@@ -337,4 +419,58 @@ pub(super) fn place_frame_onto_snapshot(
             .copy_from_slice(&pin.bgra[src_off..src_off + copy_bytes]);
     }
     PhysicalRect::new(gx, gy, w, h)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::history::HistoryStore;
+
+    #[test]
+    fn prepare_save_image_crops_masks_and_archives_without_reencoding() {
+        let w = 16u32;
+        let h = 16u32;
+        let mut bgra = vec![0u8; (w * h * 4) as usize];
+        for px in bgra.as_chunks_mut::<4>().0 {
+            *px = [20, 120, 220, 255];
+        }
+        let snapshot = CapturedFrame::new(PhysicalRect::new(0, 0, w, h), bgra).unwrap();
+        let rect = PhysicalRect::new(2, 2, 12, 10);
+
+        let prepared = prepare_save_image(snapshot, rect, 4)
+            .expect("prepare should succeed")
+            .expect("crop rect should be valid");
+        assert_eq!(prepared.width, 12);
+        assert_eq!(prepared.height, 10);
+        assert!(!prepared.png_bytes.is_empty());
+        assert!(prepared.thumb_png.is_some());
+
+        let decoded = CapturedFrame::decode_png(PhysicalPoint::new(0, 0), &prepared.png_bytes)
+            .expect("prepared PNG should decode");
+        assert_eq!(decoded.width(), 12);
+        assert_eq!(decoded.height(), 10);
+        // 圆角裁切后最外侧角点应变为透明，中心像素保持不透明。
+        assert_eq!(decoded.bgra[3], 0);
+        let center_off = ((5 * 12) + 6) * 4;
+        assert_eq!(decoded.bgra[center_off + 3], 255);
+
+        let temp_dir = std::env::temp_dir().join(format!(
+            "rustpin_save_prepare_test_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let mut store = HistoryStore::open(temp_dir.clone());
+        let entry = store
+            .record_prepared_image(prepared, HistoryCategory::Screenshot, "截图 · 保存")
+            .expect("prepared archive should persist");
+        assert_eq!(entry.width, 12);
+        assert_eq!(entry.height, 10);
+        assert!(entry.path.is_file());
+        assert!(entry.thumb_path.as_ref().is_some_and(|p| p.is_file()));
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
 }

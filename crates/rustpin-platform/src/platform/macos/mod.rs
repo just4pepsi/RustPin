@@ -61,6 +61,12 @@ impl ClipboardService for MacosPlatform {
 }
 
 impl DialogService for MacosPlatform {
+    fn pick_save_png_path(&self, _owner: WindowHandle) -> Result<Option<PathBuf>, PlatformError> {
+        let stamp = self.local_datetime_stamp();
+        let default_dir = self.default_pictures_dir();
+        dialog::pick_save_png_path(&stamp, default_dir.as_deref())
+    }
+
     fn save_png(
         &self,
         _owner: WindowHandle,
