@@ -68,6 +68,7 @@ fn render_pin_window(win: &PinWindow, st: &crate::pin::PinState, pos: Option<(i3
         use windows::Win32::UI::WindowsAndMessaging::{
             SetWindowPos, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER,
         };
+        apply_pin_win32_styles(raw);
         let hwnd = HWND(raw as *mut _);
         let mut flags = SWP_NOACTIVATE | SWP_NOZORDER;
         let (x, y) = match pos {
@@ -124,20 +125,68 @@ pub(in crate::settings_ui) fn native_hwnd(win: &slint::Window) -> Option<isize> 
     }
 }
 
+/// 移除 `winit` 默认保留的标题栏/边框样式并切换为纯 `WS_POPUP`，
+/// 避免 Windows 10（尤其 150% 缩放）下 DWM/WGL 按非客户区高度裁切无边框透明窗口底边。
+#[cfg(target_os = "windows")]
+pub(in crate::settings_ui) fn strip_win32_frame_styles(hwnd: HWND) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetWindowLongW, SetWindowLongW, GWL_EXSTYLE, GWL_STYLE, WS_BORDER, WS_CAPTION,
+        WS_CLIPSIBLINGS, WS_EX_WINDOWEDGE, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU,
+        WS_THICKFRAME,
+    };
+    unsafe {
+        let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
+        let strip_style = WS_CAPTION.0
+            | WS_THICKFRAME.0
+            | WS_BORDER.0
+            | WS_SYSMENU.0
+            | WS_MAXIMIZEBOX.0
+            | WS_MINIMIZEBOX.0;
+        let next_style = (style & !strip_style) | WS_POPUP.0 | WS_CLIPSIBLINGS.0;
+        let mut changed = false;
+        if next_style != style {
+            SetWindowLongW(hwnd, GWL_STYLE, next_style as i32);
+            changed = true;
+        }
+        let ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+        let next_ex = ex & !WS_EX_WINDOWEDGE.0;
+        if next_ex != ex {
+            SetWindowLongW(hwnd, GWL_EXSTYLE, next_ex as i32);
+            changed = true;
+        }
+        changed
+    }
+}
+
 #[cfg(target_os = "windows")]
 pub(in crate::settings_ui) fn apply_pin_win32_styles(hwnd_raw: isize) {
     use std::ffi::c_void;
     use std::mem::size_of;
     use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWINDOWATTRIBUTE};
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetWindowLongW, SetWindowLongW, GWL_EXSTYLE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+        GetWindowLongW, SetWindowLongW, SetWindowPos, GWL_EXSTYLE, SWP_FRAMECHANGED,
+        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
     };
     let hwnd = HWND(hwnd_raw as *mut _);
+    let mut frame_changed = strip_win32_frame_styles(hwnd);
     unsafe {
         let ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
         let next = (ex | WS_EX_TOOLWINDOW.0) & !WS_EX_TRANSPARENT.0;
         if next != ex {
             SetWindowLongW(hwnd, GWL_EXSTYLE, next as i32);
+            frame_changed = true;
+        }
+        if frame_changed {
+            // 仅在样式确实变更时刷新非客户区缓存，防止稳态交互闪烁。
+            let _ = SetWindowPos(
+                hwnd,
+                HWND::default(),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            );
         }
         // 禁用 Windows 11 DWM 默认圆角裁切（DWMWCP_DONOTROUND = 1），避免与贴图/浮条自绘圆角与投影冲突。
         let no_round: u32 = 1;
@@ -308,6 +357,22 @@ fn execute_pin_action(id: u64, action: &str) {
                     "topmost" => {
                         st.topmost = !st.topmost;
                         render_pin_window(&win, &st, None);
+                        #[cfg(target_os = "windows")]
+                        {
+                            // Slint 在下一次渲染帧才会把 always-on-top 变化提交给 winit，
+                            // 需在其重写 GWL_STYLE 后重新移除默认标题栏/边框样式。
+                            let weak = win.as_weak();
+                            slint::Timer::single_shot(
+                                std::time::Duration::from_millis(16),
+                                move || {
+                                    if let Some(w) = weak.upgrade() {
+                                        if let Some(h) = native_hwnd(w.window()) {
+                                            apply_pin_win32_styles(h);
+                                        }
+                                    }
+                                },
+                            );
+                        }
                     }
                     "collapse" => {
                         st.collapsed = !st.collapsed;
@@ -615,6 +680,11 @@ pub(in crate::settings_ui) fn spawn_pin_on_slint_thread(
     #[cfg(target_os = "windows")]
     if let Some(h) = native_hwnd(win.window()) {
         apply_pin_win32_styles(h);
+        SLINT_CTX.with(|slot| {
+            if let Some(entry) = slot.borrow().as_ref().and_then(|c| c.pin_wins.get(&id)) {
+                render_pin_window(&win, &entry.state.borrow(), Some((init_x, init_y)));
+            }
+        });
     } else {
         schedule_finalize_pin_window(id, (init_x, init_y), 0);
     }

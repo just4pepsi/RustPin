@@ -42,12 +42,28 @@ fn style_banner_hwnd(win: &slint::Window) -> Option<HWND> {
     // 禁用 DWM 开关窗淡入淡出动画并排除在屏幕捕获之外，彻底避免延迟截图最后一帧拍到倒计时胶囊。
     hollow_frame::disable_window_transitions(hwnd);
     let _ = crate::floating_ui::exclude_window_from_capture(hwnd);
+    let mut frame_changed = crate::settings_ui::hosts::pin::strip_win32_frame_styles(hwnd);
     unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            SetWindowPos, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+        };
         let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
         let want = ex
             | (WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_TRANSPARENT).0 as isize;
         if want != ex {
             SetWindowLongPtrW(hwnd, GWL_EXSTYLE, want);
+            frame_changed = true;
+        }
+        if frame_changed {
+            let _ = SetWindowPos(
+                hwnd,
+                HWND::default(),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            );
         }
         let no_round: u32 = 1;
         let _ = DwmSetWindowAttribute(
@@ -97,8 +113,9 @@ fn position_banner_top_center(banner: &TopBanner, hwnd: HWND, logical_w: f32, lo
     let y = work.top + (34.0 * scale).round() as i32;
     banner
         .window()
-        .set_size(slint::WindowSize::Logical(slint::LogicalSize::new(
-            logical_w, logical_h,
+        .set_size(slint::WindowSize::Physical(slint::PhysicalSize::new(
+            pw.max(1) as u32,
+            ph.max(1) as u32,
         )));
     hollow_frame::set_window_cloaked(hwnd, false);
     unsafe {

@@ -323,7 +323,6 @@ pub(super) fn sync_floating_bar_size(
 ) {
     let lw = logical_w.max(64.0);
     let lh = logical_h.max(36.0);
-    win.set_size(slint::WindowSize::Logical(slint::LogicalSize::new(lw, lh)));
     #[cfg(target_os = "windows")]
     if let Some(h_raw) = hwnd_opt {
         use windows::Win32::UI::WindowsAndMessaging::{
@@ -333,6 +332,10 @@ pub(super) fn sync_floating_bar_size(
         let scale = crate::floating_ui::window_scale_factor(hwnd).clamp(1.0, 3.0);
         let pw = (lw * scale).ceil().max(1.0) as i32;
         let ph = (lh * scale).ceil().max(1.0) as i32;
+        // 统一使用物理像素同步 winit 与 Win32 HWND，避免高分屏异步 Logical 缩放引发竞态裁切。
+        win.set_size(slint::WindowSize::Physical(slint::PhysicalSize::new(
+            pw as u32, ph as u32,
+        )));
         let mut flags = SWP_NOACTIVATE;
         if show {
             flags |= SWP_SHOWWINDOW;
@@ -347,7 +350,9 @@ pub(super) fn sync_floating_bar_size(
         unsafe {
             let _ = SetWindowPos(hwnd, HWND_TOPMOST, x, y, pw, ph, flags);
         }
+        return;
     }
+    win.set_size(slint::WindowSize::Logical(slint::LogicalSize::new(lw, lh)));
     #[cfg(not(target_os = "windows"))]
     let _ = (pos, show);
 }
