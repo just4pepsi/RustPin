@@ -580,7 +580,7 @@ export component ToolbarAppearanceTab inherits ScrollView {
                 SegmentGroup {
                     labels: ["直角", "标准", "圆润"];
                     current-index <=> root.toolbar-radius-index;
-                    selected(idx) => { root.config-index-changed("toolbar_radius", idx); }
+                    selected(idx) => { root.config-index-changed("toolbar_radius_style", idx); }
                 }
             }
         }
