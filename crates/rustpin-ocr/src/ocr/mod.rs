@@ -400,9 +400,14 @@ mod tests {
                 fail_msg: Some("boom"),
             }),
         };
+        let same_exe = if cfg!(target_os = "windows") {
+            r"c:\wechat\old\wxocr.dll"
+        } else {
+            r"C:\WeChat\old\wxocr.dll"
+        };
         let same = DetectedLocalOcr {
             bridge_exe: None,
-            ocr_exe_path: Some(PathBuf::from(r"c:\wechat\old\wxocr.dll")),
+            ocr_exe_path: Some(PathBuf::from(same_exe)),
             runtime_dir: Some(PathBuf::from(r"C:\WeChat\old\")),
         };
         let err = mgr

@@ -14,9 +14,9 @@ use crate::theme;
 use crate::updater::{cached_available_update, CURRENT_VERSION};
 
 use crate::settings_ui::bridge::{
-    apply_window_app_icon, apply_window_dark_titlebar, sync_palette, sync_toolbar_spec, Palette,
-    SelectOption, SettingsWindow, ShortcutRowData, ToolbarSlotItem, ToolbarSpec,
-    PP_OCR_DOWNLOADING,
+    active_renderer_summary, apply_window_app_icon, apply_window_dark_titlebar, sync_palette,
+    sync_toolbar_spec, Palette, SelectOption, SettingsWindow, ShortcutRowData, ToolbarSlotItem,
+    ToolbarSpec, PP_OCR_DOWNLOADING,
 };
 
 pub(in crate::settings_ui) fn config_prefers_dark(cfg: &AppConfig) -> bool {
@@ -28,42 +28,87 @@ pub(in crate::settings_ui) fn config_prefers_dark(cfg: &AppConfig) -> bool {
 }
 
 #[cfg(any(target_os = "windows", test))]
-fn format_windows_env_info(major: u32, build: u32, arch: &str, version: &str) -> (String, String) {
-    let (badge, full_os) = if major > 10 || (major == 10 && build >= 22000) {
-        ("Windows11".to_string(), "Windows 11".to_string())
+fn format_windows_os_label(major: u32, build: u32) -> (String, String) {
+    if major > 10 || (major == 10 && build >= 22000) {
+        (
+            "Windows11".to_string(),
+            format!("Windows 11 (Build {build})"),
+        )
     } else if major == 10 {
-        ("Windows10".to_string(), "Windows 10".to_string())
+        (
+            "Windows10".to_string(),
+            format!("Windows 10 (Build {build})"),
+        )
     } else {
-        (format!("Windows{major}"), format!("Windows {major}"))
-    };
-    let copy_text = format!("RustPin v{version}\n系统: {full_os} (Build {build})\n架构: {arch}");
-    (badge, copy_text)
+        (
+            format!("Windows{major}"),
+            format!("Windows {major} (Build {build})"),
+        )
+    }
+}
+
+/// 组装「关于」页一键复制的精简排查信息（仅保留版本、系统、渲染后端与屏幕像素/缩放，不含隐私或无关配置）。
+fn format_env_diagnostics(
+    version: &str,
+    os_label: &str,
+    arch: &str,
+    renderer: &str,
+    monitors: &[rustpin_core::MonitorInfo],
+) -> String {
+    let mut lines = vec![
+        format!("RustPin v{version}"),
+        format!("系统: {os_label} {arch}"),
+        format!("渲染: {renderer}"),
+    ];
+    match monitors {
+        [] => lines.push("屏幕: 未获取到显示器信息".to_string()),
+        [m] => {
+            let scale_pct = (m.scale_factor() * 100.0).round() as u32;
+            lines.push(format!(
+                "屏幕: {}×{} px ({scale_pct}%)",
+                m.bounds.width, m.bounds.height
+            ));
+        }
+        many => {
+            lines.push(format!("屏幕: {} 块", many.len()));
+            for (i, m) in many.iter().enumerate() {
+                let scale_pct = (m.scale_factor() * 100.0).round() as u32;
+                let primary = if m.is_primary { " (主屏)" } else { "" };
+                lines.push(format!(
+                    "  - 屏{}{}: {}×{} px ({scale_pct}%) [{},{}]",
+                    i + 1,
+                    primary,
+                    m.bounds.width,
+                    m.bounds.height,
+                    m.bounds.x,
+                    m.bounds.y
+                ));
+            }
+        }
+    }
+    lines.join("\n")
 }
 
 pub(in crate::settings_ui) fn os_env_badge_and_copy_text() -> (String, String) {
     let arch = std::env::consts::ARCH;
     #[cfg(target_os = "windows")]
-    {
-        if let Some((major, build)) = crate::floating_ui::query_windows_version() {
-            return format_windows_env_info(major, build, arch, CURRENT_VERSION);
-        }
-        (
-            "Windows".to_string(),
-            format!("RustPin v{CURRENT_VERSION}\n系统: Windows\n架构: {arch}"),
-        )
-    }
+    let (badge, os_label) = match crate::floating_ui::query_windows_version() {
+        Some((major, build)) => format_windows_os_label(major, build),
+        None => ("Windows".to_string(), "Windows".to_string()),
+    };
     #[cfg(not(target_os = "windows"))]
-    {
+    let (badge, os_label) = {
         let os_name = match std::env::consts::OS {
             "macos" => "macOS",
             "linux" => "Linux",
             other => other,
         };
-        (
-            os_name.to_string(),
-            format!("RustPin v{CURRENT_VERSION}\n系统: {os_name}\n架构: {arch}"),
-        )
-    }
+        (os_name.to_string(), os_name.to_string())
+    };
+    let monitors = rustpin_platform::enumerate_monitors().unwrap_or_default();
+    let renderer = active_renderer_summary();
+    let copy_text = format_env_diagnostics(CURRENT_VERSION, &os_label, arch, renderer, &monitors);
+    (badge, copy_text)
 }
 
 pub(in crate::settings_ui) fn pp_ocr_status_summary(size: &str) -> (String, bool) {
@@ -611,5 +656,62 @@ pub(in crate::settings_ui) fn slint_key_to_vk(key_text: &str) -> Option<u32> {
         '/' => Some(0xBF),
         '\\' => Some(0xDC),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rustpin_core::{MonitorInfo, PhysicalRect};
+
+    use super::*;
+
+    #[test]
+    fn formats_env_diagnostics_with_monitors_dpi_and_renderer() {
+        let (badge, os_label) = format_windows_os_label(10, 19045);
+        assert_eq!(badge, "Windows10");
+        assert_eq!(os_label, "Windows 10 (Build 19045)");
+
+        let (badge11, os_label11) = format_windows_os_label(10, 26100);
+        assert_eq!(badge11, "Windows11");
+        assert_eq!(os_label11, "Windows 11 (Build 26100)");
+
+        let monitors = vec![
+            MonitorInfo {
+                id: 0,
+                name: r"\\.\DISPLAY1".into(),
+                bounds: PhysicalRect::new(0, 0, 1920, 1080),
+                dpi: 144,
+                is_primary: true,
+            },
+            MonitorInfo {
+                id: 1,
+                name: r"\\.\DISPLAY2".into(),
+                bounds: PhysicalRect::new(-1280, 0, 1280, 720),
+                dpi: 96,
+                is_primary: false,
+            },
+        ];
+        let single = format_env_diagnostics(
+            "1.0.0",
+            &os_label,
+            "x86_64",
+            "FemtoVG (OpenGL 4.6.0 / Test GPU)",
+            &monitors[..1],
+        );
+        assert_eq!(
+            single,
+            "RustPin v1.0.0\n系统: Windows 10 (Build 19045) x86_64\n渲染: FemtoVG (OpenGL 4.6.0 / Test GPU)\n屏幕: 1920×1080 px (150%)"
+        );
+
+        let multi = format_env_diagnostics(
+            "1.0.0",
+            &os_label,
+            "x86_64",
+            "FemtoVG (OpenGL 4.6.0 / Test GPU)",
+            &monitors,
+        );
+        assert!(multi.contains("屏幕: 2 块"));
+        assert!(multi.contains("屏1 (主屏): 1920×1080 px (150%) [0,0]"));
+        assert!(multi.contains("屏2: 1280×720 px (100%) [-1280,0]"));
     }
 }

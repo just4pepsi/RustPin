@@ -491,7 +491,7 @@ pub(in crate::settings_ui::settings) fn bind_config_callbacks(
             match write_text_to_clipboard(&copy_text) {
                 Ok(()) => {
                     if let Some(w) = win_weak.upgrade() {
-                        w.set_notice_text("已复制环境与版本信息".into());
+                        w.set_notice_text("已复制环境信息（含屏幕分辨率、缩放与渲染后端）".into());
                         w.set_notice_is_error(false);
                     }
                 }

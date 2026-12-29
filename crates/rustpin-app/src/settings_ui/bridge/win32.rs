@@ -1,5 +1,7 @@
 //! Slint 窗口调色板、工具栏规格同步、渲染后端预检与 Windows 标题栏深浅色/应用图标辅助。
 
+use std::sync::OnceLock;
+
 use slint::{Color, ComponentHandle};
 #[cfg(target_os = "windows")]
 use tracing::warn;
@@ -11,31 +13,52 @@ use super::{Palette, ToolbarSpec, SLINT_CTX};
 use crate::settings_ui::hosts::pin::native_hwnd;
 use crate::theme;
 
+static RENDERER_SUMMARY: OnceLock<String> = OnceLock::new();
+
+fn set_renderer_summary(summary: String) {
+    let _ = RENDERER_SUMMARY.set(summary);
+}
+
+/// 返回当前 Slint 渲染后端摘要（供「关于」页面一键复制排查信息）。
+pub(in crate::settings_ui) fn active_renderer_summary() -> &'static str {
+    RENDERER_SUMMARY.get().map_or("未知", String::as_str)
+}
+
 /// 初始化并选择 Slint 渲染后端。
 ///
 /// 在 Windows 上先预检本机 WGL / OpenGL 3.0+ 与 FemtoVG 必需扩展；
 /// 若处于 Win10 旧显卡驱动、基础显示适配器、虚拟机或远程桌面等 OpenGL 不可用/不完整环境，
 /// 自动切换至 `software` 渲染器，避免打开设置、OCR 或贴图窗口时因 OpenGL 上下文失败而闪退。
 pub(in crate::settings_ui) fn select_slint_backend() {
-    if std::env::var_os("SLINT_BACKEND").is_some() {
+    if let Some(forced) = std::env::var_os("SLINT_BACKEND") {
+        set_renderer_summary(format!("SLINT_BACKEND={}", forced.to_string_lossy()));
         let _ = slint::BackendSelector::new().select();
         return;
     }
 
     #[cfg(target_os = "windows")]
     {
-        if let Err(reason) = probe_femtovg_opengl_support() {
-            warn!("OpenGL/FemtoVG 预检未通过（{reason}），自动切换至 Slint 软件渲染器");
-            if let Err(err) = slint::BackendSelector::new()
-                .renderer_name("software".into())
-                .select()
-            {
-                warn!("切换 Slint 软件渲染器失败，回退默认后端: {err}");
-                let _ = slint::BackendSelector::new().select();
+        match probe_femtovg_opengl_support() {
+            Ok(info) => set_renderer_summary(format!("FemtoVG ({info})")),
+            Err(reason) => {
+                warn!("OpenGL/FemtoVG 预检未通过（{reason}），自动切换至 Slint 软件渲染器");
+                if let Err(err) = slint::BackendSelector::new()
+                    .renderer_name("software".into())
+                    .select()
+                {
+                    warn!("切换 Slint 软件渲染器失败，回退默认后端: {err}");
+                    set_renderer_summary(format!("默认后端（software 回退失败: {err}）"));
+                    let _ = slint::BackendSelector::new().select();
+                } else {
+                    set_renderer_summary(format!("software（已回退: {reason}）"));
+                }
+                return;
             }
-            return;
         }
     }
+
+    #[cfg(not(target_os = "windows"))]
+    set_renderer_summary("默认后端".into());
 
     let _ = slint::BackendSelector::new().select();
 }
@@ -78,7 +101,7 @@ fn is_valid_gl_proc(addr: usize) -> bool {
 }
 
 #[cfg(target_os = "windows")]
-fn probe_femtovg_opengl_support() -> Result<(), String> {
+fn probe_femtovg_opengl_support() -> Result<String, String> {
     use std::ffi::{c_char, CStr};
     use std::mem::size_of;
 
@@ -228,7 +251,9 @@ fn probe_femtovg_opengl_support() -> Result<(), String> {
             }
         }
 
-        Ok(())
+        let ver_text = version.as_deref().unwrap_or("未知").trim().to_string();
+        let rend_text = renderer.as_deref().unwrap_or("未知").trim().to_string();
+        Ok(format!("OpenGL {ver_text} / {rend_text}"))
     }
 }
 

@@ -63,8 +63,9 @@ pub(in crate::settings_ui) use super::hosts::pin::native_hwnd;
 pub(in crate::settings_ui) use super::hosts::translate::ocr_window::bgra_to_slint_image;
 pub(in crate::settings_ui) use dispatch::drain_ui_cmds;
 pub(in crate::settings_ui) use win32::{
-    apply_window_app_icon, apply_window_dark_titlebar, refresh_all_window_icons_on_slint_thread,
-    select_slint_backend, sync_palette, sync_toolbar_spec,
+    active_renderer_summary, apply_window_app_icon, apply_window_dark_titlebar,
+    refresh_all_window_icons_on_slint_thread, select_slint_backend, sync_palette,
+    sync_toolbar_spec,
 };
 
 pub(in crate::settings_ui) const REPO_URL: &str = "https://github.com/just4pepsi/RustPin";

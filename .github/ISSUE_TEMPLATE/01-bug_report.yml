@@ -7,6 +7,7 @@ body:
   - type: markdown
     attributes:
       value: |
+        💡 **小技巧**：打开 **设置中心 → 关于**，点击版本号右侧的 **Windows 系统标签**（如 `Windows11` / `Windows10`）即可一键复制版本、系统、屏幕分辨率、DPI 缩放、多屏布局与渲染后端信息（不含 API Key 与个人路径）。
         日志位于 `%APPDATA%\RustPin\error.log`（设置中心可一键打开配置目录）。**提交前请务必对 API Key 和个人隐私打码。**
 
   - type: dropdown
@@ -28,12 +29,17 @@ body:
     validations:
       required: true
 
-  - type: input
+  - type: textarea
     id: env
     attributes:
       label: 版本与环境
-      description: 填写 RustPin 版本与 Windows 版本；涉及多屏 / 高 DPI / HDR 或特定 OCR 引擎时请一并注明
-      placeholder: "例如：v0.3.0 / Win11 24H2 x64 / 双屏 4K 150% HDR 开"
+      description: 推荐在「设置中心 → 关于」点击版本号旁的 Windows 标签一键复制并粘贴到此处
+      placeholder: |
+        例如（可在「设置中心 → 关于」点击系统标签一键复制）：
+        RustPin v1.0.0
+        系统: Windows 10 (Build 19045) x86_64
+        渲染: FemtoVG (OpenGL 4.6.0 / ...)
+        屏幕: 1920×1080 px (150%)
     validations:
       required: true
 
