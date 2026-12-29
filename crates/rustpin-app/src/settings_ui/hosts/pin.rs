@@ -304,6 +304,20 @@ fn execute_pin_action(id: u64, action: &str) {
             hide_pin_menu_on_slint_thread();
             request_pin_annotate(id);
         }
+        "save" => {
+            hide_pin_menu_on_slint_thread();
+            // 先拷贝帧与圆角参数并立即释放 SLINT_CTX / PinState 借用，避免保存对话框阻塞拖拽、悬停或快捷键。
+            let snapshot = SLINT_CTX.with(|slot| {
+                let borrow = slot.borrow();
+                let entry = borrow.as_ref()?.pin_wins.get(&id)?;
+                let st = entry.state.borrow();
+                let radius_px = u32::from(st.prefs.corner_radius.min(100)) * 2;
+                Some((st.frame.clone(), radius_px))
+            });
+            if let Some((frame, radius_px)) = snapshot {
+                crate::pin::save_pin_async(id, frame, radius_px);
+            }
+        }
         other => {
             hide_pin_menu_on_slint_thread();
             SLINT_CTX.with(|slot| {
@@ -317,7 +331,6 @@ fn execute_pin_action(id: u64, action: &str) {
                 let mut st = entry.state.borrow_mut();
                 match other {
                     "copy" => crate::pin::copy_pin(&st),
-                    "save" => crate::pin::save_pin(&st),
                     "ocr" => crate::pin::ocr_pin(&st),
                     "qr" => crate::pin::scan_pin_qr(&st),
                     "rotate_cw" => {
@@ -754,4 +767,51 @@ pub(in crate::settings_ui) fn set_all_pins_hidden_on_slint_thread(hidden: bool) 
             }
         }
     });
+}
+
+/// 在系统保存对话框打开期间临时将置顶贴图降至普通窗口层（`HWND_NOTOPMOST`），
+/// 避免贴图遮挡保存对话框；对话框关闭后按各贴图当前 `topmost` 状态恢复。
+pub(in crate::settings_ui) fn set_pins_topmost_suspended_on_slint_thread(suspend: bool) {
+    #[cfg(target_os = "windows")]
+    {
+        if !suspend && crate::pin::save_dialog_suspend_active() {
+            return;
+        }
+        use windows::Win32::UI::WindowsAndMessaging::{
+            SetWindowPos, HWND_NOTOPMOST, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+        };
+        let insert_after = if suspend {
+            HWND_NOTOPMOST
+        } else {
+            HWND_TOPMOST
+        };
+        SLINT_CTX.with(|slot| {
+            let borrow = slot.borrow();
+            let Some(ctx) = borrow.as_ref() else {
+                return;
+            };
+            for entry in ctx.pin_wins.values() {
+                if !entry.state.borrow().topmost {
+                    continue;
+                }
+                if let Some(win) = entry.win.upgrade() {
+                    if let Some(raw) = native_hwnd(win.window()) {
+                        unsafe {
+                            let _ = SetWindowPos(
+                                HWND(raw as *mut _),
+                                insert_after,
+                                0,
+                                0,
+                                0,
+                                0,
+                                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                            );
+                        }
+                    }
+                }
+            }
+        });
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = suspend;
 }

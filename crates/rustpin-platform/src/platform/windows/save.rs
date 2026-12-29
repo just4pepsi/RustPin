@@ -20,8 +20,33 @@ use windows::Win32::UI::Shell::{
 
 use crate::error::PlatformError;
 
+/// RAII 初始化当前线程为 COM STA（供后台线程调用系统文件对话框使用）。
+struct ComStaGuard {
+    should_uninit: bool,
+}
+
+impl ComStaGuard {
+    fn enter() -> Self {
+        let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        Self {
+            should_uninit: hr.is_ok(),
+        }
+    }
+}
+
+impl Drop for ComStaGuard {
+    fn drop(&mut self) {
+        if self.should_uninit {
+            unsafe {
+                CoUninitialize();
+            }
+        }
+    }
+}
+
 /// 仅弹出 Windows 原生 PNG 保存对话框并返回用户选定路径（不阻塞在图像编码或写盘上）。
 pub fn pick_save_png_path(owner: HWND) -> Result<Option<PathBuf>, PlatformError> {
+    let _com = ComStaGuard::enter();
     let default_name = default_filename();
     let mut file_buf = vec![0u16; 1024];
     let encoded_name: Vec<u16> = default_name.encode_utf16().collect();

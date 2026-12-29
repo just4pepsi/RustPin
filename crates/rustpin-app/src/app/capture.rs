@@ -225,15 +225,41 @@ fn handle_capture_outcome(
             let (path_tx, path_rx) = mpsc::sync_channel::<Option<PathBuf>>(1);
             spawn_save_image_worker(snapshot, rect, corner_radius, path_rx);
 
-            let selected_path = match pick_save_png_path(owner) {
-                Ok(path) => path,
-                Err(err) => {
-                    error!("failed to open save PNG dialog: {err}");
+            #[cfg(target_os = "windows")]
+            {
+                let _ = owner;
+                let topmost_guard = crate::pin::SaveDialogTopmostGuard::enter();
+                let spawned = std::thread::Builder::new()
+                    .name("rustpin-capture-save-dialog".into())
+                    .spawn(move || {
+                        let selected_path = match pick_save_png_path(WindowHandle::NONE) {
+                            Ok(path) => path,
+                            Err(err) => {
+                                error!("failed to open save PNG dialog: {err}");
+                                toast::show_pill_error(format!("打开保存对话框失败：{err}"));
+                                None
+                            }
+                        };
+                        drop(topmost_guard);
+                        let _ = path_tx.send(selected_path);
+                    });
+                if let Err(err) = spawned {
+                    error!("failed to spawn capture save dialog thread: {err}");
                     toast::show_pill_error(format!("打开保存对话框失败：{err}"));
-                    None
                 }
-            };
-            let _ = path_tx.send(selected_path);
+            }
+            #[cfg(not(target_os = "windows"))]
+            {
+                let selected_path = match pick_save_png_path(owner) {
+                    Ok(path) => path,
+                    Err(err) => {
+                        error!("failed to open save PNG dialog: {err}");
+                        toast::show_pill_error(format!("打开保存对话框失败：{err}"));
+                        None
+                    }
+                };
+                let _ = path_tx.send(selected_path);
+            }
 
             if editing_pin.is_none() {
                 with_controller_mut(|c| c.remember_selection(rect));

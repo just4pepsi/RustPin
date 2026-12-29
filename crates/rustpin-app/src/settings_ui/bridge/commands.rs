@@ -145,6 +145,7 @@ pub(in crate::settings_ui) enum UiCmd {
         prefs: crate::pin::PinPrefs,
     },
     SetAllPinsHidden(bool),
+    SetPinsTopmostSuspended(bool),
     ShowRecordBar(Box<crate::record_ui::RecordBarSnapshot>),
     RaiseRecordBarTopmost,
     HideRecordBar,

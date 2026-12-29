@@ -246,6 +246,10 @@ pub(crate) fn set_all_pins_hidden(hidden: bool) {
     bridge::set_all_pins_hidden(hidden);
 }
 
+pub(crate) fn set_pins_topmost_suspended(suspend: bool) {
+    bridge::set_pins_topmost_suspended(suspend);
+}
+
 pub(crate) fn show_record_bar(snap: crate::record_ui::RecordBarSnapshot) {
     bridge::show_record_bar(snap);
 }

@@ -43,7 +43,8 @@ use crate::settings_ui::hosts::overlay::{
 };
 use crate::settings_ui::hosts::pin::{
     refresh_pin_styles_on_slint_thread, replace_pin_frame_on_slint_thread,
-    set_all_pins_hidden_on_slint_thread, spawn_pin_on_slint_thread,
+    set_all_pins_hidden_on_slint_thread, set_pins_topmost_suspended_on_slint_thread,
+    spawn_pin_on_slint_thread,
 };
 use crate::settings_ui::hosts::translate::ocr_window::{
     handle_translate_ocr_done, handle_translate_text_done, open_translate_on_slint_thread,
@@ -113,6 +114,9 @@ pub(in crate::settings_ui) fn drain_ui_cmds() {
             UiCmd::ReplacePinFrame { id, frame } => replace_pin_frame_on_slint_thread(id, frame),
             UiCmd::RefreshPinStyles { prefs } => refresh_pin_styles_on_slint_thread(prefs),
             UiCmd::SetAllPinsHidden(hidden) => set_all_pins_hidden_on_slint_thread(hidden),
+            UiCmd::SetPinsTopmostSuspended(suspend) => {
+                set_pins_topmost_suspended_on_slint_thread(suspend);
+            }
             UiCmd::ShowRecordBar(snap) => show_record_bar_on_slint_thread(*snap),
             UiCmd::RaiseRecordBarTopmost => raise_record_bar_topmost_on_slint_thread(),
             UiCmd::HideRecordBar => hide_record_bar_on_slint_thread(),

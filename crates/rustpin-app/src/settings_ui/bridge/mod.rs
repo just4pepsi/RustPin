@@ -416,6 +416,17 @@ pub(crate) fn set_all_pins_hidden(hidden: bool) {
     }
 }
 
+pub(crate) fn set_pins_topmost_suspended(suspend: bool) {
+    if !SLINT_STARTED.load(Ordering::SeqCst) {
+        return;
+    }
+    if can_run_inline_on_slint_thread() {
+        super::hosts::pin::set_pins_topmost_suspended_on_slint_thread(suspend);
+    } else {
+        enqueue_ui_cmd(UiCmd::SetPinsTopmostSuspended(suspend));
+    }
+}
+
 pub(crate) fn show_record_bar(snap: crate::record_ui::RecordBarSnapshot) {
     if SLINT_STARTED.load(Ordering::SeqCst) && SLINT_CTX.with(|slot| slot.borrow().is_some()) {
         show_record_bar_on_slint_thread(snap);

@@ -11,13 +11,13 @@ pub(crate) use render::{
 use render::{parse_hex_color, render_color_card, render_text_card};
 
 use std::collections::HashSet;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use rustpin_core::{CapturedFrame, PhysicalPoint, Rgba};
 use rustpin_platform::{
-    read_clipboard_content, save_png_with_dialog, write_image_to_clipboard,
-    write_text_to_clipboard, ClipboardContent, PlatformError, WindowHandle,
+    pick_save_png_path, read_clipboard_content, write_image_to_clipboard, write_text_to_clipboard,
+    ClipboardContent, PlatformError, WindowHandle,
 };
 use tracing::{error, info};
 
@@ -31,9 +31,56 @@ pub(crate) const PIN_OPACITY_STEP: u8 = 10;
 
 static NEXT_PIN_ID: AtomicU64 = AtomicU64::new(1);
 static PINS_HIDDEN: AtomicBool = AtomicBool::new(false);
+static SAVE_DIALOG_DEPTH: AtomicUsize = AtomicUsize::new(0);
 static PIN_PREFS: OnceLock<Mutex<PinPrefs>> = OnceLock::new();
 static ACTIVE_PIN_IDS: OnceLock<Mutex<HashSet<u64>>> = OnceLock::new();
+static ACTIVE_PIN_SAVE_DIALOGS: OnceLock<Mutex<HashSet<u64>>> = OnceLock::new();
 static CLOSED_HISTORY: OnceLock<Mutex<Vec<ArchivedPin>>> = OnceLock::new();
+
+fn active_pin_save_dialogs() -> &'static Mutex<HashSet<u64>> {
+    ACTIVE_PIN_SAVE_DIALOGS.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+pub(crate) fn save_dialog_suspend_active() -> bool {
+    SAVE_DIALOG_DEPTH.load(Ordering::SeqCst) > 0
+}
+
+/// 引用计数的置顶挂起守卫：保存对话框开启期间临时让贴图退到普通窗口层，全部关闭后恢复。
+pub(crate) struct SaveDialogTopmostGuard;
+
+impl SaveDialogTopmostGuard {
+    pub(crate) fn enter() -> Self {
+        if SAVE_DIALOG_DEPTH.fetch_add(1, Ordering::SeqCst) == 0 {
+            crate::settings_ui::set_pins_topmost_suspended(true);
+        }
+        Self
+    }
+}
+
+impl Drop for SaveDialogTopmostGuard {
+    fn drop(&mut self) {
+        if SAVE_DIALOG_DEPTH.fetch_sub(1, Ordering::SeqCst) == 1 {
+            crate::settings_ui::set_pins_topmost_suspended(false);
+        }
+    }
+}
+
+struct PinSaveDialogGuard(u64);
+
+impl PinSaveDialogGuard {
+    fn try_acquire(id: u64) -> Option<Self> {
+        let mut set = active_pin_save_dialogs().lock().ok()?;
+        set.insert(id).then_some(Self(id))
+    }
+}
+
+impl Drop for PinSaveDialogGuard {
+    fn drop(&mut self) {
+        if let Ok(mut set) = active_pin_save_dialogs().lock() {
+            set.remove(&self.0);
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PinDoubleClick {
@@ -421,12 +468,85 @@ pub(crate) fn copy_pin(state: &PinState) {
     }
 }
 
-pub(crate) fn save_pin(state: &PinState) {
-    let frame = export_pin_frame(state);
-    match save_png_with_dialog(WindowHandle::NONE, &frame) {
-        Ok(Some(path)) => info!(path = %path.display(), "saved pinned image"),
-        Ok(None) => {}
-        Err(err) => error!("failed to save pinned image: {err}"),
+/// 异步弹出贴图保存对话框并与圆角裁切/PNG 编码并行执行：
+/// - Windows 在独立后台线程运行 `GetSaveFileNameW`（传 `WindowHandle::NONE` 避免跨线程输入绑定死锁），
+///   确保保存期间贴图拖拽、缩放与全局截图快捷键均保持即时响应，且贴图不遮挡对话框；
+/// - macOS 仍需在主线程打开 AppKit 保存面板，但同样不再持有 `SLINT_CTX` 借用并后台并行编码。
+pub(crate) fn save_pin_async(id: u64, mut frame: CapturedFrame, corner_radius_px: u32) {
+    let Some(pin_guard) = PinSaveDialogGuard::try_acquire(id) else {
+        return;
+    };
+    let (enc_tx, enc_rx) = std::sync::mpsc::sync_channel::<Result<Vec<u8>, String>>(1);
+    let _ = std::thread::Builder::new()
+        .name("rustpin-pin-save-encode".into())
+        .spawn(move || {
+            if corner_radius_px > 0 {
+                rustpin_core::apply_corner_radius_mask(&mut frame, corner_radius_px);
+            }
+            let encoded = frame.encode_png().map_err(|e| e.to_string());
+            let _ = enc_tx.send(encoded);
+        });
+
+    #[cfg(target_os = "windows")]
+    {
+        let topmost_guard = SaveDialogTopmostGuard::enter();
+        let spawned = std::thread::Builder::new()
+            .name("rustpin-pin-save-dialog".into())
+            .spawn(move || {
+                let _pin_guard = pin_guard;
+                let dialog_res = pick_save_png_path(WindowHandle::NONE);
+                // 对话框关闭后立刻恢复贴图置顶，不等待磁盘写入完成。
+                drop(topmost_guard);
+                finish_pin_save(dialog_res, enc_rx);
+            });
+        if let Err(err) = spawned {
+            error!("failed to spawn pin save dialog thread: {err}");
+            crate::toast::show_pill_error(format!("打开保存对话框失败：{err}"));
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _pin_guard = pin_guard;
+        let dialog_res = pick_save_png_path(WindowHandle::NONE);
+        let _ = std::thread::Builder::new()
+            .name("rustpin-pin-save-write".into())
+            .spawn(move || {
+                finish_pin_save(dialog_res, enc_rx);
+            });
+    }
+}
+
+fn finish_pin_save(
+    dialog_res: Result<Option<std::path::PathBuf>, PlatformError>,
+    enc_rx: std::sync::mpsc::Receiver<Result<Vec<u8>, String>>,
+) {
+    let path = match dialog_res {
+        Ok(Some(p)) => p,
+        Ok(None) => return,
+        Err(err) => {
+            error!("failed to open pin save dialog: {err}");
+            crate::toast::show_pill_error(format!("打开保存对话框失败：{err}"));
+            return;
+        }
+    };
+    let encoded = match enc_rx.recv() {
+        Ok(Ok(bytes)) => bytes,
+        Ok(Err(err)) => {
+            error!("failed to encode pinned image: {err}");
+            crate::toast::show_pill_error(format!("保存贴图失败：{err}"));
+            return;
+        }
+        Err(_) => {
+            error!("pin save encoder channel closed unexpectedly");
+            crate::toast::show_pill_error("保存贴图失败：编码中断".into());
+            return;
+        }
+    };
+    if let Err(err) = std::fs::write(&path, encoded) {
+        error!(path = %path.display(), "failed to save pinned image: {err}");
+        crate::toast::show_pill_error(format!("保存贴图失败：{err}"));
+    } else {
+        info!(path = %path.display(), "saved pinned image");
     }
 }
 

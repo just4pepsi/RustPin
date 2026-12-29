@@ -57,3 +57,27 @@ fn pin_corner_radius_rounds_outer_border_and_image_corners() {
     assert_eq!(round_buf[mid_idx + 1], 0xCC);
     assert_eq!(round_buf[mid_idx + 3], 0xFF);
 }
+
+#[test]
+fn save_dialog_guards_deduplicate_pin_and_refcount_topmost_suspend() {
+    assert!(!save_dialog_suspend_active());
+    {
+        let _g1 = SaveDialogTopmostGuard::enter();
+        assert!(save_dialog_suspend_active());
+        {
+            let _g2 = SaveDialogTopmostGuard::enter();
+            assert!(save_dialog_suspend_active());
+        }
+        assert!(save_dialog_suspend_active());
+    }
+    assert!(!save_dialog_suspend_active());
+
+    let id = u64::MAX - 42;
+    let first = PinSaveDialogGuard::try_acquire(id);
+    assert!(first.is_some());
+    assert!(PinSaveDialogGuard::try_acquire(id).is_none());
+    let other = PinSaveDialogGuard::try_acquire(id - 1);
+    assert!(other.is_some());
+    drop(first);
+    assert!(PinSaveDialogGuard::try_acquire(id).is_some());
+}
