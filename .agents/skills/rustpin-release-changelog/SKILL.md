@@ -65,7 +65,7 @@ description: >-
 | :------------------------- | :-------------------------- | :-------------------------------------------------------- | :------------------------------------------------------------ | :---------------------------- | :---------------------------------------- |
 | **日常 CI**                | `git push origin dev`       | —                                                         | 仅 7 天 CI 构建产物                                           | `rustpin-ci-windows-x64`      | 否                                        |
 | **dev / beta / rc 预发布** | 推送带 `-` 后缀的标签       | `v0.4.2-dev.20261223.1` / `v0.4.2-beta.1` / `v0.4.2-rc.1` | `rustpin-dev.exe` / `.sha256` / `RustPin-dev-windows-x64.zip` | `rustpin-dev-windows-x64`     | 否（`prerelease: true`、`latest: false`） |
-| **release 正式版**         | 合入 `main` 并推送 `vX.Y.Z` | `v0.4.2`                                                  | `rustpin.exe` / `.sha256` / `RustPin-windows-x64.zip`         | `rustpin-release-windows-x64` | 是（`prerelease: false`、`latest: true`） |
+| **release 正式版**         | 在 `main` 或 `dev` 直接打 `vX.Y.Z` 标签 | `v1.0.1`                                                  | `rustpin.exe` / `.sha256` / `RustPin-windows-x64.zip`         | `rustpin-release-windows-x64` | 是（`prerelease: false`、`latest: true`） |
 
 ### 云端 Dev 发包
 
@@ -91,22 +91,21 @@ git push origin "v0.4.2-dev.$date.1"
 .\scripts\package.ps1 -Channel dev -SkipChecks
 ```
 
-## 5. 正式发版检查清单（`dev` → `release/*` → `main` → 回流 `dev`）
+## 5. 正式发版流程（精简版：直接打 tag，不再强制建 `release/*` 分支）
 
-执行发版时按顺序逐项确认：
+发版时直接基于 `dev`（或合并到 `main` 后）完成以下步骤：
 
-1. **从 `dev` 创建发版分支**：
-   `git checkout dev`、`git pull origin dev`，再切出 `git checkout -b release/vX.Y.Z`。
-2. **更新版本号与文档**：
-   - 修改根 `Cargo.toml` 的 `[workspace.package].version` 并同步 `Cargo.lock`。
-   - 更新 `CHANGELOG.md`（若项目维护该文件），并核对 `README.md` 中的版本或新功能说明。
-3. **全量验证通过**：工作区干净，且 `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace` 全部通过。
-4. **提交发版 Commit 并推送发版分支**：
-   - 使用 `chore(release): 发布 RustPin vX.Y.Z <核心主题>` 提交，并推送 `git push -u origin release/vX.Y.Z`。
-5. **合入 `main` 并打附注标签触发双发**：
-   - 将 `release/vX.Y.Z` 合入 `main`（可通过向 `main` 提 PR 过门禁，或本地 `git merge --no-ff release/vX.Y.Z`）：
-   - 在 `main` 上创建附注标签（Annotated Tag）：`git tag -a vX.Y.Z -m "RustPin vX.Y.Z: <摘要>"`
-   - 推送触发云端构建与双发：`git push origin main` 与 `git push origin vX.Y.Z`
-6. **发布后核验**：确认 GitHub Actions `Release` 流水线中 `prepare` → `build-windows` → `publish` → `sync-cnb` 均成功，且两端均包含 `rustpin.exe` 与 `rustpin.exe.sha256`。
-7. **将 `main` 回流至 `dev`（发版后必做）**：
-   `git checkout dev` → `git pull origin dev` → `git merge main` → `git push origin dev`，确保下一轮开发基于已发布代码线继续推进。
+1. **更新版本号与更新日志**：
+   - 修改根 `Cargo.toml` 的 `[workspace.package].version`，同步刷新 `Cargo.lock`。
+   - 更新 `CHANGELOG.md`（按第 3 节标准分组，面向用户直白说明新增/优化/修复内容）。
+2. **提交发版 Commit**：
+   - 使用中文提交规范提交：`发布：RustPin vX.Y.Z`。
+3. **打附注标签并推送触发双发**（二选一）：
+   - **推荐（`dev` → `main` + tag）**：将 `dev` 合并进 `main`，在 `main` 上打 `vX.Y.Z` 附注标签并推送 `main` 和标签。
+   - **极简（直接在 `dev` 打 tag）**：直接在当前 `dev` 发版提交上执行：
+     ```powershell
+     git tag -a vX.Y.Z -m "RustPin vX.Y.Z: <摘要>"
+     git push origin dev
+     git push origin vX.Y.Z
+     ```
+4. **发布后核验**：确认 GitHub Actions `Release` 流水线中 `prepare` → `build-windows` → `publish` → `sync-cnb` 均成功，且 GitHub / CNB 两端均包含 `rustpin.exe` 与 `rustpin.exe.sha256`。
