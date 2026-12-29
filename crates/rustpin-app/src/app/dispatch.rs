@@ -393,6 +393,44 @@ fn dispatch_controller_msg(msg: ControllerMsg) {
                 toast::show_pill_error("识别文字失败".into());
             }
         },
+        ControllerMsg::LocalOcrPathsUpdated(detected) => {
+            let updated_cfg = with_controller_mut(|c| {
+                let mut changed = false;
+                if let Some(p) = detected.ocr_exe_path {
+                    let s = p.to_string_lossy().into_owned();
+                    if c.config.local_ocr_exe != s {
+                        c.config.local_ocr_exe = s;
+                        changed = true;
+                    }
+                }
+                if let Some(p) = detected.runtime_dir {
+                    let s = p.to_string_lossy().into_owned();
+                    if c.config.local_ocr_dir != s {
+                        c.config.local_ocr_dir = s;
+                        changed = true;
+                    }
+                }
+                if !changed {
+                    return None;
+                }
+                if let Err(err) = c.config.save() {
+                    warn!("保存自动更新的本地 OCR 路径失败: {err}");
+                } else {
+                    info!(
+                        exe = %c.config.local_ocr_exe,
+                        dir = %c.config.local_ocr_dir,
+                        "已自动检测并更新本地 OCR 路径"
+                    );
+                }
+                Some(c.config.clone())
+            })
+            .flatten();
+            if let Some(cfg) = updated_cfg {
+                if settings_ui::is_open() {
+                    settings_ui::sync_update_metadata(&cfg);
+                }
+            }
+        }
     }
 }
 

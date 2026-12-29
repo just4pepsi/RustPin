@@ -95,10 +95,19 @@ impl OverlayShared {
         let cancel = Arc::clone(&self.snap_cancel);
         let id = self.id;
         std::thread::spawn(move || {
-            let result = rustpin_ocr::OcrManager::new(ocr_cfg)
-                .recognize_with_provider(&cropped)
-                .map(|(res, _)| res)
-                .map_err(|e| e.to_string());
+            let result = match rustpin_ocr::OcrManager::new(ocr_cfg)
+                .recognize_with_auto_refresh(&cropped)
+            {
+                Ok((res, _, updated)) => {
+                    if let Some(detected) = updated {
+                        crate::controller_bus::send(
+                            crate::controller_bus::ControllerMsg::LocalOcrPathsUpdated(detected),
+                        );
+                    }
+                    Ok(res)
+                }
+                Err(e) => Err(e.to_string()),
+            };
             if cancel.load(Ordering::Relaxed) {
                 return;
             }

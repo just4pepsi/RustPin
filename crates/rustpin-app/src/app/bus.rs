@@ -58,6 +58,7 @@ pub(crate) enum ControllerMsg {
     QuickTranslateSelectionCaptured(Option<String>),
     OpenUpdateSettings,
     CopyTextDone(Result<String, String>),
+    LocalOcrPathsUpdated(rustpin_ocr::DetectedLocalOcr),
 }
 
 fn queue() -> &'static Mutex<Vec<ControllerMsg>> {

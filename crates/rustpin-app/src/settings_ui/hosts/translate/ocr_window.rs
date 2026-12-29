@@ -407,8 +407,13 @@ pub(in crate::settings_ui) fn open_translate_on_slint_thread(req: TranslateOpenR
     thread::spawn(move || {
         let ocr = rustpin_ocr::OcrManager::new(ocr_config);
         let configured_name = ocr.active_engine().name().to_string();
-        let (provider, result) = match ocr.recognize_with_provider(&frame_for_ocr) {
-            Ok((res, used_provider)) => (used_provider, Ok(res)),
+        let (provider, result) = match ocr.recognize_with_auto_refresh(&frame_for_ocr) {
+            Ok((res, used_provider, updated)) => {
+                if let Some(detected) = updated {
+                    controller_bus::send(ControllerMsg::LocalOcrPathsUpdated(detected));
+                }
+                (used_provider, Ok(res))
+            }
             Err(e) => (configured_name, Err(e.to_string())),
         };
         send_ui_cmd(UiCmd::TranslateOcrDone {

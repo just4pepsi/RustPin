@@ -44,6 +44,56 @@ pub struct DetectedLocalOcr {
     pub runtime_dir: Option<PathBuf>,
 }
 
+impl DetectedLocalOcr {
+    /// 判断自动探测结果是否包含与当前配置不同的有效路径（用于微信更新后的自动切换重试）。
+    pub fn has_new_paths_compared_to(&self, current: &LocalOcrConfig) -> bool {
+        let exe_changed = self
+            .ocr_exe_path
+            .as_ref()
+            .is_some_and(|p| !paths_equal(Some(p), current.ocr_exe_path.as_ref()));
+        let dir_changed = self
+            .runtime_dir
+            .as_ref()
+            .is_some_and(|p| !paths_equal(Some(p), current.runtime_dir.as_ref()));
+        let bridge_changed = self
+            .bridge_exe
+            .as_ref()
+            .is_some_and(|p| !paths_equal(Some(p), current.bridge_exe.as_ref()));
+        exe_changed || dir_changed || bridge_changed
+    }
+
+    /// 将探测到的有效路径合并进现有 [`LocalOcrConfig`]。
+    pub fn apply_to(&self, config: &mut LocalOcrConfig) {
+        if let Some(p) = &self.bridge_exe {
+            config.bridge_exe = Some(p.clone());
+        }
+        if let Some(p) = &self.ocr_exe_path {
+            config.ocr_exe_path = Some(p.clone());
+        }
+        if let Some(p) = &self.runtime_dir {
+            config.runtime_dir = Some(p.clone());
+        }
+    }
+}
+
+fn paths_equal(a: Option<&PathBuf>, b: Option<&PathBuf>) -> bool {
+    match (a, b) {
+        (Some(pa), Some(pb)) => {
+            let sa = pa.to_string_lossy();
+            let sb = pb.to_string_lossy();
+            let sa = sa.trim_end_matches(['\\', '/']);
+            let sb = sb.trim_end_matches(['\\', '/']);
+            if cfg!(target_os = "windows") {
+                sa.eq_ignore_ascii_case(sb)
+            } else {
+                sa == sb
+            }
+        }
+        (None, None) => true,
+        _ => false,
+    }
+}
+
 /// 扫描本机常见安装目录与注册表，自动发现并同代配对本地 OCR 组件、运行库目录及同目录桥接程序。
 pub fn detect_local_ocr_paths() -> DetectedLocalOcr {
     let bridge_exe = detect_bridge_exe();

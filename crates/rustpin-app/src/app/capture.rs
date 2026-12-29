@@ -212,10 +212,17 @@ fn handle_capture_outcome(
             };
             toast::show_pill_loading("正在识别文字...".into());
             std::thread::spawn(move || {
-                let result = rustpin_ocr::OcrManager::new(ocr_cfg)
-                    .recognize_with_provider(&cropped)
-                    .map(|(res, _)| res.full_text())
-                    .map_err(|e| e.to_string());
+                let result = match rustpin_ocr::OcrManager::new(ocr_cfg)
+                    .recognize_with_auto_refresh(&cropped)
+                {
+                    Ok((res, _, updated)) => {
+                        if let Some(detected) = updated {
+                            controller_bus::send(ControllerMsg::LocalOcrPathsUpdated(detected));
+                        }
+                        Ok(res.full_text())
+                    }
+                    Err(e) => Err(e.to_string()),
+                };
                 controller_bus::send(ControllerMsg::CopyTextDone(result));
             });
         }
