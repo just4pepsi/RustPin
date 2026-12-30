@@ -197,7 +197,7 @@ impl LatestManifest {
     }
 }
 
-/// 解析仓库根目录 `latest.json`（零外部依赖，过滤预发布与非法标签）。
+/// 解析 Release 附件 `latest.json`（零外部依赖，过滤预发布与非法标签）。
 ///
 /// 优先从 `platforms.<platform_key>` 读取当前平台的 `sha256` 与 `urls`；
 /// 若不存在 `platforms` 或未收录当前平台键，则回退兼容顶层 `sha256` / `urls`。

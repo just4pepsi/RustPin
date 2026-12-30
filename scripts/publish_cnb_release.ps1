@@ -6,6 +6,7 @@ param(
     [string]$AssetPath = "dist/rustpin-windows-x64.exe",
     [string]$BodyPath = "",
     [switch]$Prerelease,
+    [switch]$SkipChecksum,
     [string]$CnbRepo = "rustpin.cnb/RustPin",
     [string]$GitHubRepo = "just4pepsi/RustPin"
 )
@@ -46,7 +47,9 @@ function Get-HttpStatusCode($errRecord) {
 
 # 1. 查询或创建对应 Tag 的 Release（支持重复执行幂等覆盖）
 Write-Host "==> 1/4 检查 CNB Release ($CnbRepo @ $Tag)..." -ForegroundColor Cyan
+$isPre = $Prerelease.IsPresent -or $Tag.Contains("-") -or ($Tag -eq "dev")
 $releaseId = $null
+$existing = $null
 try {
     $existing = Invoke-RestMethod `
         -Method Get `
@@ -65,18 +68,19 @@ try {
 
 if (-not $releaseId) {
     Write-Host "创建新的 CNB Release ($Tag)..." -ForegroundColor Cyan
-    $isPre = $Prerelease.IsPresent -or $Tag.Contains("-") -or ($Tag -eq "dev")
     $releaseBody = if (-not [string]::IsNullOrWhiteSpace($BodyPath) -and (Test-Path -LiteralPath $BodyPath)) {
         Get-Content -LiteralPath $BodyPath -Raw -Encoding utf8
     } else {
         "RustPin $Tag Windows 便携版自动构建产物。`n`nGitHub Release: https://github.com/$GitHubRepo/releases/tag/$Tag"
     }
     $createPayload = @{
-        tag_name   = $Tag
-        name       = if ($Tag -eq "dev") { "RustPin dev (最新预览构建)" } else { "RustPin $Tag" }
-        body       = $releaseBody
-        draft      = $false
-        prerelease = $isPre
+        tag_name    = $Tag
+        name        = if ($Tag -eq "dev") { "RustPin dev (最新预览构建)" } else { "RustPin $Tag" }
+        body        = $releaseBody
+        draft       = $false
+        prerelease  = $isPre
+        # 显式标记 latest，确保 /-/releases/latest/download/latest.json 正常重定向到最新正式版。
+        make_latest = if ($isPre) { "false" } else { "true" }
     } | ConvertTo-Json -Depth 4
     $createBytes = [System.Text.Encoding]::UTF8.GetBytes($createPayload)
 
@@ -92,13 +96,31 @@ if (-not $releaseId) {
     }
     $releaseId = [string]$created.id
     Write-Host "已创建 CNB Release (id=$releaseId)" -ForegroundColor Green
+} elseif (-not $isPre -and $existing.make_latest -ne "true" -and -not $existing.is_latest) {
+    # 复用已有正式版 Release 时补标 latest，兼容早期未传 make_latest 创建的历史版本。
+    $patchPayload = @{
+        draft       = $false
+        prerelease  = $false
+        make_latest = "true"
+    } | ConvertTo-Json -Depth 4
+    $patchBytes = [System.Text.Encoding]::UTF8.GetBytes($patchPayload)
+    Invoke-RestMethod `
+        -Method Patch `
+        -Uri "$apiBase/-/releases/$releaseId" `
+        -Headers $headers `
+        -ContentType "application/json; charset=utf-8" `
+        -Body $patchBytes | Out-Null
 }
 
-$checksumPath = "$resolvedAsset.sha256"
-$checksum = (Get-FileHash -LiteralPath $resolvedAsset -Algorithm SHA256).Hash.ToLowerInvariant()
-"$checksum  $assetName" | Set-Content -LiteralPath $checksumPath -Encoding ascii
+$uploadList = @($resolvedAsset)
+if (-not $SkipChecksum.IsPresent) {
+    $checksumPath = "$resolvedAsset.sha256"
+    $checksum = (Get-FileHash -LiteralPath $resolvedAsset -Algorithm SHA256).Hash.ToLowerInvariant()
+    "$checksum  $assetName" | Set-Content -LiteralPath $checksumPath -Encoding ascii
+    $uploadList += $checksumPath
+}
 
-foreach ($uploadAsset in @($resolvedAsset, $checksumPath)) {
+foreach ($uploadAsset in $uploadList) {
     $assetName = Split-Path $uploadAsset -Leaf
     $assetSize = (Get-Item -LiteralPath $uploadAsset).Length
 
