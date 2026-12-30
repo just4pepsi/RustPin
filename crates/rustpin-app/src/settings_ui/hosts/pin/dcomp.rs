@@ -36,6 +36,7 @@ use windows::Win32::Graphics::Dxgi::Common::{
 };
 use windows::Win32::Graphics::Dxgi::IDXGIDevice;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Input::Ime::{ImmAssociateContext, HIMC};
 use windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DestroyWindow, KillTimer, RegisterClassW, SetTimer, SetWindowPos, ShowWindow,
@@ -263,6 +264,10 @@ impl DCompPinWindow {
         WIN_PIN_IDS.with(|slot| {
             slot.borrow_mut().insert(hwnd.0 as isize, id);
         });
+        // 贴图窗口不承载文字输入，断开 IME 上下文以免点击或按快捷键（如 Q/E/R/H/V）时触发中文输入法。
+        unsafe {
+            let _ = ImmAssociateContext(hwnd, HIMC::default());
+        }
 
         let win = Self {
             hwnd,

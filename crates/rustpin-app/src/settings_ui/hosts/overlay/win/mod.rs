@@ -16,9 +16,9 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_ESCAPE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    SetForegroundWindow, SetWindowDisplayAffinity, SetWindowPos, ShowWindow, HWND_TOPMOST,
-    SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_HIDE, SW_SHOW, SW_SHOWNOACTIVATE,
-    WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
+    GetForegroundWindow, SetForegroundWindow, SetWindowDisplayAffinity, SetWindowPos, ShowWindow,
+    HWND_TOPMOST, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_HIDE, SW_SHOW,
+    SW_SHOWNOACTIVATE, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
 };
 
 use self::refresh::{start_live_refresh, stop_live_refresh};
@@ -58,8 +58,13 @@ fn recycle_overlay_slot(mut slot: OverlaySlot) {
                 let _ = ReleaseCapture();
             }
         }
+        let restore_mode = entry.win.saved_ime_mode;
         unsafe {
             let _ = ShowWindow(entry.win.hwnd, SW_HIDE);
+        }
+        entry.win.set_ime_enabled(false);
+        if let Some(mode) = restore_mode {
+            restore_hwnd_ime_mode(entry.win.hwnd, mode);
         }
         entry.win.self_invalidated = false;
         entry.win.force_full_blit = false;
@@ -236,6 +241,59 @@ fn raise_overlay_pins_above(id: u64) {
     }
 }
 
+/// 根据当前是否处于文字输入态，在释放 `SLINT_CTX` 借用后同步所有蒙层窗口的 IME 挂载状态。
+fn sync_overlay_ime_enabled(id: u64) {
+    let plan = SLINT_CTX.with(|ctx_slot| {
+        let borrow = ctx_slot.borrow();
+        let ctx = borrow.as_ref()?;
+        let slot = ctx.overlay_slot.as_ref()?;
+        let want_ime = {
+            let guard = slot.shared.lock().ok()?;
+            if guard.id != id || guard.is_finished() {
+                return None;
+            }
+            guard.is_text_input_active()
+        };
+        let ops: Vec<(
+            HWND,
+            windows::Win32::UI::Input::Ime::HIMC,
+            Option<ImeModeSnapshot>,
+        )> = slot
+            .entries
+            .iter()
+            .filter(|e| e.win.ime_enabled != want_ime && !e.win.hwnd.0.is_null())
+            .map(|e| (e.win.hwnd, e.win.saved_himc, e.win.saved_ime_mode))
+            .collect();
+        (!ops.is_empty()).then_some((want_ime, ops))
+    });
+    let Some((want_ime, ops)) = plan else {
+        return;
+    };
+    let mut updates = Vec::with_capacity(ops.len());
+    for (hwnd, saved, mode) in ops {
+        let (next_saved, next_mode) = apply_hwnd_ime_state(hwnd, saved, mode, want_ime);
+        updates.push((hwnd, next_saved, next_mode));
+    }
+    SLINT_CTX.with(|ctx_slot| {
+        if let Some(slot) = ctx_slot
+            .borrow_mut()
+            .as_mut()
+            .and_then(|c| c.overlay_slot.as_mut())
+        {
+            if !slot.shared.lock().is_ok_and(|g| g.id == id) {
+                return;
+            }
+            for (hwnd, next_saved, next_mode) in updates {
+                if let Some(entry) = slot.entries.iter_mut().find(|e| e.win.hwnd == hwnd) {
+                    entry.win.saved_himc = next_saved;
+                    entry.win.saved_ime_mode = next_mode;
+                    entry.win.ime_enabled = want_ime;
+                }
+            }
+        }
+    });
+}
+
 pub(super) fn apply_overlay_effects(id: u64, effects: OverlayEffects) {
     if let Some(url) = effects.open_url {
         open_url(&url);
@@ -267,6 +325,7 @@ pub(super) fn apply_overlay_effects(id: u64, effects: OverlayEffects) {
     } else if effects.stop_refresh {
         stop_live_refresh(id);
     }
+    sync_overlay_ime_enabled(id);
     invalidate_overlay_windows(id);
     raise_overlay_pins_above(id);
 }
@@ -359,6 +418,11 @@ pub(in crate::settings_ui) fn open_overlay_on_slint_thread(shared: Arc<Mutex<Ove
         Err(_) => return,
     };
 
+    // 在激活蒙层前先读取前景窗口的键盘布局与输入法中英文模式，防止英文状态下截图被切回中文。
+    let prev_fg = unsafe { GetForegroundWindow() };
+    sync_thread_layout_from_hwnd(prev_fg);
+    let prev_ime_mode = read_hwnd_ime_mode(prev_fg);
+
     // 先归还可能残留的旧会话窗口。
     let prev = SLINT_CTX.with(|ctx_slot| {
         ctx_slot
@@ -418,6 +482,10 @@ pub(in crate::settings_ui) fn open_overlay_on_slint_thread(shared: Arc<Mutex<Ove
                 SWP_NOACTIVATE | SWP_HIDEWINDOW,
             );
         }
+        // 新建或复用的蒙层在显示并获取焦点前强制切至英文并断开 IME，同时覆盖为本次截图前的前景输入法状态。
+        win.saved_ime_mode = prev_ime_mode;
+        win.set_ime_enabled(false);
+        force_hwnd_ime_english(win.hwnd);
         win.self_invalidated = false;
         win.force_full_blit = true;
 
@@ -499,6 +567,7 @@ pub(in crate::settings_ui) fn open_overlay_on_slint_thread(shared: Arc<Mutex<Ove
             let _ = SetForegroundWindow(hwnd);
             let _ = SetFocus(hwnd);
         }
+        force_hwnd_ime_english(hwnd);
     }
 
     info!(

@@ -206,10 +206,16 @@ fn join_ocr_words(words: &[crate::OcrWord]) -> String {
                 ((pb.height + word.bounds.height) / 2) as i32
             });
             // 若相邻两词存在明显的列间隔（大于约 0.85 个字高），保留一个空格以维持表格/分栏结构；
-            // 否则仅在双方均为非 CJK 字符（如英文单词或数字）时补空格。
+            // 否则仅在双方均为非 CJK 字符且存在实际词间距时补空格，避免将紧挨的数字或标点拆出多余空格。
             let wide_gap = avg_h > 0 && gap > (avg_h * 85) / 100;
             let both_non_cjk = !is_cjk_or_fullwidth(prev_ch) && !is_cjk_or_fullwidth(next_ch);
-            if wide_gap || both_non_cjk {
+            let min_space_gap = if prev_ch.is_ascii_digit() && next_ch.is_ascii_digit() {
+                (avg_h * 25) / 100
+            } else {
+                (avg_h * 15) / 100
+            };
+            let has_space_gap = avg_h <= 0 || gap > min_space_gap;
+            if wide_gap || (both_non_cjk && has_space_gap) {
                 out.push(' ');
             }
         }
@@ -258,5 +264,40 @@ mod tests {
             },
         ];
         assert_eq!(join_ocr_words(&words), "你好，Hello World测试");
+    }
+
+    #[test]
+    fn joins_tight_digits_and_punctuation_without_extra_spaces() {
+        let words = vec![
+            OcrWord {
+                text: "2".into(),
+                bounds: PhysicalRect::new(0, 0, 10, 16),
+            },
+            OcrWord {
+                text: "0".into(),
+                bounds: PhysicalRect::new(12, 0, 10, 16),
+            },
+            OcrWord {
+                text: "2".into(),
+                bounds: PhysicalRect::new(24, 0, 10, 16),
+            },
+            OcrWord {
+                text: "6".into(),
+                bounds: PhysicalRect::new(36, 0, 10, 16),
+            },
+            OcrWord {
+                text: ".".into(),
+                bounds: PhysicalRect::new(47, 0, 4, 16),
+            },
+            OcrWord {
+                text: "12".into(),
+                bounds: PhysicalRect::new(52, 0, 20, 16),
+            },
+            OcrWord {
+                text: "345".into(),
+                bounds: PhysicalRect::new(79, 0, 30, 16),
+            },
+        ];
+        assert_eq!(join_ocr_words(&words), "2026.12 345");
     }
 }
