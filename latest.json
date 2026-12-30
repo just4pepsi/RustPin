@@ -1,10 +1,10 @@
 {
-  "version": "1.0.0",
-  "pub_date": "2026-12-28",
-  "notes": "1. 新增外观自定义中心、SVG 矢量应用图标与三套工具栏自由编排\n2. 新增 Alt+C 对话式快捷翻译、Alt+V 全局剪贴板与 F4 快速复制截图\n3. 升级录屏倒计时、双排标注工具栏与二维码自动识别\n4. 修复高分屏裁切、副屏长截图偏移及多项稳定性问题",
-  "sha256": "2c1b2439c1ec90718e7b58f81d5ce88cbd77159ebefce506d0394420313ab5c0",
+  "version": "1.0.1",
+  "pub_date": "2026-12-30",
+  "notes": "1. 保存对话框秒开：拆分原生路径选择接口，点击「保存」后立即弹出系统保存对话框，后台并行完成裁剪、圆角裁切与单次 PNG 编码并复用结果落盘与归档历史（#40）。\n2. OCR 与翻译交互重构：参考微信 / PixPin 重构为字符级划选复制；译文采用无边框原位排版，保留原图与原文位置、支持选区裁剪与内部滚动；翻译态下点击「贴图」直接贴出译图，新增「贴原图」图标按钮在上方对照贴图且不关闭当前翻译视图。\n3. 关于页环境信息精简：复制排查信息仅保留核心字段，悬浮提示与成功通知统一为「环境信息」/「已复制环境信息」。\n4. README 演示动图升级：提升 demo.gif 至 1080p 高清锐化版本。\n5. 贴图保存不阻塞操作：Windows 下在独立 COM STA 后台线程弹出贴图保存对话框，保存期间可自由拖拽贴图、缩放并即时响应 F1 等全局截图快捷键；对话框打开期间临时挂起贴图置顶以防遮挡，关闭后自动恢复（#41）。\n6. 本地 OCR 失效自动恢复：本地 OCR 失败时自动重新检测路径并持久化更新，避免微信等更新后识别率骤降。",
+  "sha256": "5afca2fb8dca6d61593798c2cd09b5600ac7b0e525e24eed3207872f40daaf53",
   "urls": {
-    "cnb": "https://cnb.cool/rustpin.cnb/RustPin/-/releases/download/v1.0.0/rustpin.exe",
-    "github": "https://github.com/just4pepsi/RustPin/releases/download/v1.0.0/rustpin.exe"
+    "cnb": "https://cnb.cool/rustpin.cnb/RustPin/-/releases/download/v1.0.1/rustpin.exe",
+    "github": "https://github.com/just4pepsi/RustPin/releases/download/v1.0.1/rustpin.exe"
   }
 }

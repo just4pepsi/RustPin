@@ -227,6 +227,7 @@ jobs:
         with:
           ref: main
           fetch-depth: 1
+          token: ${{ secrets.RELEASE_PUSH_TOKEN || secrets.GITHUB_TOKEN }}
 
       - name: Download Windows release artifact
         if: needs.prepare.outputs.is_prerelease != 'true'
@@ -266,6 +267,7 @@ jobs:
 
       - name: Update and push latest.json on main
         if: needs.prepare.outputs.is_prerelease != 'true'
+        continue-on-error: true
         shell: pwsh
         run: |
           ./scripts/update_latest_json.ps1 `
@@ -281,6 +283,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) {
             git commit -m "chore(release): 更新 latest.json 至 ${{ needs.prepare.outputs.tag }} [skip ci]"
             git push origin HEAD:main
+            if ($LASTEXITCODE -ne 0) {
+              Write-Host "::warning::推送 latest.json 至 main 失败（请确认已配置具备 Ruleset bypass 权限的 secrets.RELEASE_PUSH_TOKEN）。"
+              exit 1
+            }
           }
 
   sync-cnb:
