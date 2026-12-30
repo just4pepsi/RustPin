@@ -344,38 +344,74 @@ pub(in crate::settings_ui) fn hide_stitch_bar_on_slint_thread() {
     if owner_is_stitch {
         dismiss_popup_window_fast();
     }
-    SLINT_CTX.with(|slot| {
-        if let Some(ctx) = slot.borrow_mut().as_mut() {
-            ctx.stitch_bar_shown = false;
-            #[cfg(target_os = "windows")]
-            {
-                if let Some(p) = ctx.win_stitch_preview.as_mut() {
-                    p.hide();
-                }
-                let hwnd_raw = ctx.stitch_bar_hwnd.or_else(|| {
-                    ctx.stitch_bar_win
-                        .as_ref()
-                        .and_then(|w| w.upgrade())
-                        .and_then(|w| native_hwnd(w.window()))
-                });
-                if let Some(raw) = hwnd_raw {
-                    ctx.stitch_bar_hwnd = Some(raw);
-                    unsafe {
-                        let _ = windows::Win32::UI::WindowsAndMessaging::ShowWindow(
-                            HWND(raw as *mut _),
-                            windows::Win32::UI::WindowsAndMessaging::SW_HIDE,
-                        );
-                    }
-                    return;
-                }
-            }
-            if let Some(bar) = ctx.stitch_bar_win.as_ref().and_then(|w| w.upgrade()) {
-                let _ = bar.hide();
-            }
-            if let Some(preview) = ctx.stitch_preview_win.as_ref().and_then(|w| w.upgrade()) {
-                preview.set_preview_image(slint::Image::default());
-                let _ = preview.hide();
+    #[cfg(target_os = "windows")]
+    let target = SLINT_CTX.with(|slot| {
+        let mut borrow = slot.borrow_mut();
+        let Some(ctx) = borrow.as_mut() else {
+            return (None, None, None, None);
+        };
+        ctx.stitch_bar_shown = false;
+        let preview_hwnd = ctx
+            .win_stitch_preview
+            .as_mut()
+            .and_then(WinStitchPreview::take_hide_hwnd);
+        let bar = ctx.stitch_bar_win.as_ref().and_then(|w| w.upgrade());
+        let hwnd_raw = ctx
+            .stitch_bar_hwnd
+            .or_else(|| bar.as_ref().and_then(|w| native_hwnd(w.window())));
+        if let Some(raw) = hwnd_raw {
+            ctx.stitch_bar_hwnd = Some(raw);
+        }
+        let preview_win = ctx.stitch_preview_win.as_ref().and_then(|w| w.upgrade());
+        (preview_hwnd, hwnd_raw, bar, preview_win)
+    });
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(hwnd) = target.0 {
+            hollow_frame::set_window_cloaked(hwnd, true);
+            unsafe {
+                let _ = windows::Win32::UI::WindowsAndMessaging::ShowWindow(
+                    hwnd,
+                    windows::Win32::UI::WindowsAndMessaging::SW_HIDE,
+                );
             }
         }
-    });
+        if let Some(raw) = target.1 {
+            unsafe {
+                let _ = windows::Win32::UI::WindowsAndMessaging::ShowWindow(
+                    HWND(raw as *mut _),
+                    windows::Win32::UI::WindowsAndMessaging::SW_HIDE,
+                );
+            }
+            return;
+        }
+        if let Some(bar) = target.2 {
+            let _ = bar.hide();
+        }
+        if let Some(preview) = target.3 {
+            preview.set_preview_image(slint::Image::default());
+            let _ = preview.hide();
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let (bar, preview) = SLINT_CTX.with(|slot| {
+            let mut borrow = slot.borrow_mut();
+            let Some(ctx) = borrow.as_mut() else {
+                return (None, None);
+            };
+            ctx.stitch_bar_shown = false;
+            (
+                ctx.stitch_bar_win.as_ref().and_then(|w| w.upgrade()),
+                ctx.stitch_preview_win.as_ref().and_then(|w| w.upgrade()),
+            )
+        });
+        if let Some(bar) = bar {
+            let _ = bar.hide();
+        }
+        if let Some(preview) = preview {
+            preview.set_preview_image(slint::Image::default());
+            let _ = preview.hide();
+        }
+    }
 }

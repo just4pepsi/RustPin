@@ -330,7 +330,7 @@ fn sync_bar(state: &RecordSessionState) {
 
 fn close_active_record() {
     crate::countdown::hide();
-    crate::settings_ui::hide_record_bar();
+    // 先释放活跃会话并销毁实时标注浮窗，再隐藏录屏控制条，避免隐藏控制条时将焦点切到待销毁的标注浮窗。
     let old = ACTIVE_RECORD.with(|slot| slot.borrow_mut().take());
     if let Some(state) = old {
         if let Some(prefs) = state.annot_overlay.export_prefs() {
@@ -344,7 +344,10 @@ fn close_active_record() {
         state.tick_timer.stop();
         state.esc_fallback_timer.stop();
         drop(state);
+        crate::settings_ui::hide_record_bar();
         crate::memory::reclaim_after_transient_close();
+    } else {
+        crate::settings_ui::hide_record_bar();
     }
 }
 

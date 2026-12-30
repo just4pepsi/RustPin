@@ -232,31 +232,33 @@ fn prewarm_record_popup_window() {
 fn schedule_finish_popup_prewarm(attempt: u8) {
     let delay_ms = if attempt == 0 { 1 } else { 16 };
     slint::Timer::single_shot(std::time::Duration::from_millis(delay_ms), move || {
-        let done = SLINT_CTX.with(|slot| {
+        // 先提取句柄并释放 `SLINT_CTX` 借用再调用 `ShowWindow`，防止同步 Win32 消息重入引发 RefCell panic。
+        let (done, hide_hwnd) = SLINT_CTX.with(|slot| {
             let mut borrow = slot.borrow_mut();
             let Some(ctx) = borrow.as_mut() else {
-                return true;
+                return (true, None);
             };
             let Some(popup) = ctx.record_popup_win.as_ref().and_then(|w| w.upgrade()) else {
-                return true;
+                return (true, None);
             };
             let Some(h_raw) = native_hwnd(popup.window()) else {
-                return false;
+                return (false, None);
             };
             let hwnd = HWND(h_raw as *mut _);
             hollow_frame::disable_window_transitions(hwnd);
             apply_pin_win32_styles(h_raw);
             ctx.record_popup_hwnd = Some(h_raw);
-            if !ctx.record_popup_shown {
-                unsafe {
-                    let _ = windows::Win32::UI::WindowsAndMessaging::ShowWindow(
-                        hwnd,
-                        windows::Win32::UI::WindowsAndMessaging::SW_HIDE,
-                    );
-                }
-            }
-            true
+            let hide = (!ctx.record_popup_shown).then_some(hwnd);
+            (true, hide)
         });
+        if let Some(hwnd) = hide_hwnd {
+            unsafe {
+                let _ = windows::Win32::UI::WindowsAndMessaging::ShowWindow(
+                    hwnd,
+                    windows::Win32::UI::WindowsAndMessaging::SW_HIDE,
+                );
+            }
+        }
         if !done && attempt < 10 {
             schedule_finish_popup_prewarm(attempt + 1);
         }
@@ -265,36 +267,51 @@ fn schedule_finish_popup_prewarm(attempt: u8) {
 
 /// 轻量隐藏选项弹层：Windows 上仅 `SW_HIDE` 保留已初始化的 HWND / OpenGL 上下文。
 pub(super) fn dismiss_popup_window_fast() {
-    SLINT_CTX.with(|slot| {
+    #[cfg(target_os = "windows")]
+    let target: Option<(Option<isize>, RecordPopupWindow)> = SLINT_CTX.with(|slot| {
         let mut borrow = slot.borrow_mut();
-        let Some(ctx) = borrow.as_mut() else {
-            return;
-        };
+        let ctx = borrow.as_mut()?;
         if !ctx.record_popup_shown {
-            return;
+            return None;
         }
         ctx.record_popup_shown = false;
-        let Some(popup) = ctx.record_popup_win.as_ref().and_then(|w| w.upgrade()) else {
-            return;
-        };
-        #[cfg(target_os = "windows")]
-        {
-            let hwnd_raw = ctx
-                .record_popup_hwnd
-                .or_else(|| native_hwnd(popup.window()));
-            if let Some(raw) = hwnd_raw {
-                ctx.record_popup_hwnd = Some(raw);
-                unsafe {
-                    let _ = windows::Win32::UI::WindowsAndMessaging::ShowWindow(
-                        HWND(raw as *mut _),
-                        windows::Win32::UI::WindowsAndMessaging::SW_HIDE,
-                    );
-                }
-                return;
+        let popup = ctx.record_popup_win.as_ref()?.upgrade()?;
+        let hwnd_raw = ctx
+            .record_popup_hwnd
+            .or_else(|| native_hwnd(popup.window()));
+        if let Some(raw) = hwnd_raw {
+            ctx.record_popup_hwnd = Some(raw);
+        }
+        Some((hwnd_raw, popup))
+    });
+    #[cfg(target_os = "windows")]
+    if let Some((hwnd_raw, popup)) = target {
+        if let Some(raw) = hwnd_raw {
+            unsafe {
+                let _ = windows::Win32::UI::WindowsAndMessaging::ShowWindow(
+                    HWND(raw as *mut _),
+                    windows::Win32::UI::WindowsAndMessaging::SW_HIDE,
+                );
             }
+            return;
         }
         let _ = popup.hide();
-    });
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let popup = SLINT_CTX.with(|slot| {
+            let mut borrow = slot.borrow_mut();
+            let ctx = borrow.as_mut()?;
+            if !ctx.record_popup_shown {
+                return None;
+            }
+            ctx.record_popup_shown = false;
+            ctx.record_popup_win.as_ref()?.upgrade()
+        });
+        if let Some(popup) = popup {
+            let _ = popup.hide();
+        }
+    }
 }
 
 /// 一次性解除所有等待同步的镂空边框与原生缩略图遮蔽。
@@ -360,51 +377,54 @@ pub(super) fn sync_floating_bar_size(
 /// 冷启动路径：等待 Slint/winit 创建真实 HWND 并提交首帧后，缓存句柄、补齐样式并同帧解除蓝框与缩略图遮蔽。
 #[cfg(target_os = "windows")]
 pub(super) fn schedule_cold_bar_reveal(is_record: bool, attempt: u8) {
+    enum ColdBarAction {
+        Pending,
+        Skip,
+        Record(RecordBarWindow, isize),
+        Stitch(StitchBarWindow, isize),
+    }
+
     let delay_ms = if attempt == 0 { 1 } else { 16 };
     slint::Timer::single_shot(std::time::Duration::from_millis(delay_ms), move || {
-        let ready = SLINT_CTX.with(|slot| {
+        let action = SLINT_CTX.with(|slot| {
             let mut borrow = slot.borrow_mut();
             let Some(ctx) = borrow.as_mut() else {
-                return true;
+                return ColdBarAction::Skip;
             };
             if is_record {
                 if !ctx.record_bar_shown {
-                    return true;
+                    return ColdBarAction::Skip;
                 }
                 let Some(bar) = ctx.record_bar_win.as_ref().and_then(|w| w.upgrade()) else {
-                    return true;
+                    return ColdBarAction::Skip;
                 };
                 let Some(raw) = native_hwnd(bar.window()) else {
-                    return false;
+                    return ColdBarAction::Pending;
                 };
-                let hwnd = HWND(raw as *mut _);
-                hollow_frame::disable_window_transitions(hwnd);
-                apply_pin_win32_styles(raw);
                 ctx.record_bar_hwnd = Some(raw);
-                sync_floating_bar_size(
-                    bar.window(),
-                    bar.get_total_w(),
-                    bar.get_total_h(),
-                    Some(raw),
-                    None,
-                    false,
-                );
-                bar.window().request_redraw();
-                true
+                ColdBarAction::Record(bar, raw)
             } else {
                 if !ctx.stitch_bar_shown {
-                    return true;
+                    return ColdBarAction::Skip;
                 }
                 let Some(bar) = ctx.stitch_bar_win.as_ref().and_then(|w| w.upgrade()) else {
-                    return true;
+                    return ColdBarAction::Skip;
                 };
                 let Some(raw) = native_hwnd(bar.window()) else {
-                    return false;
+                    return ColdBarAction::Pending;
                 };
+                ctx.stitch_bar_hwnd = Some(raw);
+                ColdBarAction::Stitch(bar, raw)
+            }
+        });
+
+        let ready = match action {
+            ColdBarAction::Pending => false,
+            ColdBarAction::Skip => true,
+            ColdBarAction::Record(bar, raw) => {
                 let hwnd = HWND(raw as *mut _);
                 hollow_frame::disable_window_transitions(hwnd);
                 apply_pin_win32_styles(raw);
-                ctx.stitch_bar_hwnd = Some(raw);
                 sync_floating_bar_size(
                     bar.window(),
                     bar.get_total_w(),
@@ -416,7 +436,22 @@ pub(super) fn schedule_cold_bar_reveal(is_record: bool, attempt: u8) {
                 bar.window().request_redraw();
                 true
             }
-        });
+            ColdBarAction::Stitch(bar, raw) => {
+                let hwnd = HWND(raw as *mut _);
+                hollow_frame::disable_window_transitions(hwnd);
+                apply_pin_win32_styles(raw);
+                sync_floating_bar_size(
+                    bar.window(),
+                    bar.get_total_w(),
+                    bar.get_total_h(),
+                    Some(raw),
+                    None,
+                    false,
+                );
+                bar.window().request_redraw();
+                true
+            }
+        };
 
         if ready || attempt >= 30 {
             reveal_synced_session_visuals();
@@ -720,31 +755,50 @@ pub(in crate::settings_ui) fn raise_record_bar_topmost_on_slint_thread() {
 
 pub(in crate::settings_ui) fn hide_record_bar_on_slint_thread() {
     dismiss_popup_window_fast();
-    SLINT_CTX.with(|slot| {
-        if let Some(ctx) = slot.borrow_mut().as_mut() {
-            ctx.record_bar_shown = false;
-            #[cfg(target_os = "windows")]
-            {
-                let hwnd_raw = ctx.record_bar_hwnd.or_else(|| {
-                    ctx.record_bar_win
-                        .as_ref()
-                        .and_then(|w| w.upgrade())
-                        .and_then(|w| native_hwnd(w.window()))
-                });
-                if let Some(raw) = hwnd_raw {
-                    ctx.record_bar_hwnd = Some(raw);
-                    unsafe {
-                        let _ = windows::Win32::UI::WindowsAndMessaging::ShowWindow(
-                            HWND(raw as *mut _),
-                            windows::Win32::UI::WindowsAndMessaging::SW_HIDE,
-                        );
-                    }
-                    return;
-                }
-            }
-            if let Some(bar) = ctx.record_bar_win.as_ref().and_then(|w| w.upgrade()) {
-                let _ = bar.hide();
-            }
+    // 必须先释放 `SLINT_CTX` 可变借用再调用 `ShowWindow(SW_HIDE)` / `bar.hide()`：
+    // Windows 隐藏当前焦点控制条时会同步向底层标注浮窗派发 `WM_ACTIVATE`，
+    // 后者会立即回调 `raise_record_bar_topmost()`，若此时仍持有 `SLINT_CTX` 借用将直接触发 RefCell panic 闪退。
+    #[cfg(target_os = "windows")]
+    let target: (Option<isize>, Option<RecordBarWindow>) = SLINT_CTX.with(|slot| {
+        let mut borrow = slot.borrow_mut();
+        let Some(ctx) = borrow.as_mut() else {
+            return (None, None);
+        };
+        ctx.record_bar_shown = false;
+        let bar = ctx.record_bar_win.as_ref().and_then(|w| w.upgrade());
+        let hwnd_raw = ctx
+            .record_bar_hwnd
+            .or_else(|| bar.as_ref().and_then(|w| native_hwnd(w.window())));
+        if let Some(raw) = hwnd_raw {
+            ctx.record_bar_hwnd = Some(raw);
         }
+        (hwnd_raw, bar)
     });
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(raw) = target.0 {
+            unsafe {
+                let _ = windows::Win32::UI::WindowsAndMessaging::ShowWindow(
+                    HWND(raw as *mut _),
+                    windows::Win32::UI::WindowsAndMessaging::SW_HIDE,
+                );
+            }
+            return;
+        }
+        if let Some(bar) = target.1 {
+            let _ = bar.hide();
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let bar = SLINT_CTX.with(|slot| {
+            let mut borrow = slot.borrow_mut();
+            let ctx = borrow.as_mut()?;
+            ctx.record_bar_shown = false;
+            ctx.record_bar_win.as_ref()?.upgrade()
+        });
+        if let Some(bar) = bar {
+            let _ = bar.hide();
+        }
+    }
 }

@@ -182,17 +182,14 @@ impl WinStitchPreview {
         }
     }
 
-    pub(super) fn hide(&mut self) {
+    /// 标记隐藏并返回待脱锁调用 `ShowWindow(SW_HIDE)` 的窗口句柄，避免在持有 `SLINT_CTX` 借用时触发同步 Win32 消息。
+    pub(super) fn take_hide_hwnd(&mut self) -> Option<HWND> {
         if self.visible {
-            hollow_frame::set_window_cloaked(self.hwnd, true);
-            unsafe {
-                let _ = windows::Win32::UI::WindowsAndMessaging::ShowWindow(
-                    self.hwnd,
-                    windows::Win32::UI::WindowsAndMessaging::SW_HIDE,
-                );
-            }
             self.visible = false;
             self.cloaked = true;
+            Some(self.hwnd)
+        } else {
+            None
         }
     }
 }

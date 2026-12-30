@@ -443,37 +443,52 @@ pub(in crate::settings_ui) fn update_banner_delay_on_slint_thread() {
 
 pub(in crate::settings_ui) fn hide_banner_on_slint_thread() {
     BANNER_VISIBLE.store(false, Ordering::SeqCst);
-    SLINT_CTX.with(|slot| {
+    // 先释放 `SLINT_CTX` 借用再调用 `ShowWindow` / `banner.hide()`，避免同步 Win32 消息重入触发 RefCell panic；
+    // 并在调用 `banner.hide()` 销毁底层 winit 窗口前清空 `banner_hwnd`，防止下次显示时复用失效句柄。
+    #[cfg(target_os = "windows")]
+    let target = SLINT_CTX.with(|slot| {
         let mut borrow = slot.borrow_mut();
-        let Some(ctx) = borrow.as_mut() else {
-            return;
-        };
+        let ctx = borrow.as_mut()?;
         ctx.banner_timer.stop();
         ctx.banner_delay = None;
-        if let Some(banner) = ctx.banner.as_ref().and_then(|w| w.upgrade()) {
-            banner.set_loading(false);
-            #[cfg(target_os = "windows")]
-            {
-                let hwnd = ctx.banner_hwnd.map(|r| HWND(r as *mut _)).or_else(|| {
-                    let h = style_banner_hwnd(banner.window())?;
-                    ctx.banner_hwnd = Some(h.0 as isize);
-                    Some(h)
-                });
-                if let Some(hwnd) = hwnd {
-                    // 先立即在 DWM 中遮蔽再 SW_HIDE，避免系统关闭淡出动画残留在下一帧桌面截图中。
-                    hollow_frame::disable_window_transitions(hwnd);
-                    hollow_frame::set_window_cloaked(hwnd, true);
-                    unsafe {
-                        let _ = windows::Win32::UI::WindowsAndMessaging::ShowWindow(
-                            hwnd,
-                            windows::Win32::UI::WindowsAndMessaging::SW_HIDE,
-                        );
-                    }
-                }
+        let banner = ctx.banner.as_ref()?.upgrade()?;
+        let hwnd = ctx
+            .banner_hwnd
+            .take()
+            .map(|r| HWND(r as *mut _))
+            .or_else(|| style_banner_hwnd(banner.window()));
+        Some((banner, hwnd))
+    });
+    #[cfg(target_os = "windows")]
+    if let Some((banner, hwnd)) = target {
+        banner.set_loading(false);
+        if let Some(hwnd) = hwnd {
+            // 先立即在 DWM 中遮蔽再 SW_HIDE，避免系统关闭淡出动画残留在下一帧桌面截图中。
+            hollow_frame::disable_window_transitions(hwnd);
+            hollow_frame::set_window_cloaked(hwnd, true);
+            unsafe {
+                let _ = windows::Win32::UI::WindowsAndMessaging::ShowWindow(
+                    hwnd,
+                    windows::Win32::UI::WindowsAndMessaging::SW_HIDE,
+                );
             }
+        }
+        let _ = banner.hide();
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let banner = SLINT_CTX.with(|slot| {
+            let mut borrow = slot.borrow_mut();
+            let ctx = borrow.as_mut()?;
+            ctx.banner_timer.stop();
+            ctx.banner_delay = None;
+            ctx.banner.as_ref()?.upgrade()
+        });
+        if let Some(banner) = banner {
+            banner.set_loading(false);
             let _ = banner.hide();
         }
-    });
+    }
 }
 
 fn ensure_countdown_window() -> Option<CountdownOverlay> {
@@ -574,23 +589,35 @@ pub(in crate::settings_ui) fn show_countdown_on_slint_thread(
 }
 
 pub(in crate::settings_ui) fn hide_countdown_on_slint_thread() {
-    SLINT_CTX.with(|slot| {
+    #[cfg(target_os = "windows")]
+    let target = SLINT_CTX.with(|slot| {
         let borrow = slot.borrow();
-        let Some(ctx) = borrow.as_ref() else {
-            return;
-        };
-        if let Some(win) = ctx.countdown.as_ref().and_then(|w| w.upgrade()) {
-            #[cfg(target_os = "windows")]
-            if let Some(r) = ctx.countdown_hwnd {
-                unsafe {
-                    let _ = windows::Win32::UI::WindowsAndMessaging::ShowWindow(
-                        HWND(r as *mut _),
-                        windows::Win32::UI::WindowsAndMessaging::SW_HIDE,
-                    );
-                }
-                return;
+        let ctx = borrow.as_ref()?;
+        let win = ctx.countdown.as_ref()?.upgrade()?;
+        Some((ctx.countdown_hwnd, win))
+    });
+    #[cfg(target_os = "windows")]
+    if let Some((hwnd_opt, win)) = target {
+        if let Some(r) = hwnd_opt {
+            unsafe {
+                let _ = windows::Win32::UI::WindowsAndMessaging::ShowWindow(
+                    HWND(r as *mut _),
+                    windows::Win32::UI::WindowsAndMessaging::SW_HIDE,
+                );
             }
+            return;
+        }
+        let _ = win.hide();
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let win = SLINT_CTX.with(|slot| {
+            let borrow = slot.borrow();
+            let ctx = borrow.as_ref()?;
+            ctx.countdown.as_ref()?.upgrade()
+        });
+        if let Some(win) = win {
             let _ = win.hide();
         }
-    });
+    }
 }

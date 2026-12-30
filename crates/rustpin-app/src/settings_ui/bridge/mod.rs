@@ -428,7 +428,7 @@ pub(crate) fn set_pins_topmost_suspended(suspend: bool) {
 }
 
 pub(crate) fn show_record_bar(snap: crate::record_ui::RecordBarSnapshot) {
-    if SLINT_STARTED.load(Ordering::SeqCst) && SLINT_CTX.with(|slot| slot.borrow().is_some()) {
+    if can_run_inline_on_slint_thread() {
         show_record_bar_on_slint_thread(snap);
         return;
     }
@@ -436,22 +436,22 @@ pub(crate) fn show_record_bar(snap: crate::record_ui::RecordBarSnapshot) {
 }
 
 pub(crate) fn hide_record_bar() {
+    if can_run_inline_on_slint_thread() {
+        hide_record_bar_on_slint_thread();
+        return;
+    }
     if SLINT_STARTED.load(Ordering::SeqCst) {
-        if SLINT_CTX.with(|slot| slot.borrow().is_some()) {
-            hide_record_bar_on_slint_thread();
-        } else {
-            enqueue_ui_cmd(UiCmd::HideRecordBar);
-        }
+        enqueue_ui_cmd(UiCmd::HideRecordBar);
     }
 }
 
 pub(crate) fn raise_record_bar_topmost() {
+    if can_run_inline_on_slint_thread() {
+        raise_record_bar_topmost_on_slint_thread();
+        return;
+    }
     if SLINT_STARTED.load(Ordering::SeqCst) {
-        if SLINT_CTX.with(|slot| slot.borrow().is_some()) {
-            raise_record_bar_topmost_on_slint_thread();
-        } else {
-            enqueue_ui_cmd(UiCmd::RaiseRecordBarTopmost);
-        }
+        enqueue_ui_cmd(UiCmd::RaiseRecordBarTopmost);
     }
 }
 

@@ -200,26 +200,39 @@ pub(in crate::settings_ui) fn show_toast_on_slint_thread(req: ToastRequest) {
 }
 
 pub(in crate::settings_ui) fn hide_toast_on_slint_thread() {
-    SLINT_CTX.with(|slot| {
+    #[cfg(target_os = "windows")]
+    let target = SLINT_CTX.with(|slot| {
         let borrow = slot.borrow();
-        let Some(ctx) = borrow.as_ref() else {
-            return;
-        };
+        let ctx = borrow.as_ref()?;
         ctx.toast_timer.stop();
-        if let Some(win) = ctx.toast.as_ref().and_then(|w| w.upgrade()) {
-            #[cfg(target_os = "windows")]
-            if let Some(r) = ctx.toast_hwnd {
-                unsafe {
-                    let _ = windows::Win32::UI::WindowsAndMessaging::ShowWindow(
-                        HWND(r as *mut _),
-                        windows::Win32::UI::WindowsAndMessaging::SW_HIDE,
-                    );
-                }
-                return;
+        let win = ctx.toast.as_ref()?.upgrade()?;
+        Some((ctx.toast_hwnd, win))
+    });
+    #[cfg(target_os = "windows")]
+    if let Some((hwnd_opt, win)) = target {
+        if let Some(r) = hwnd_opt {
+            unsafe {
+                let _ = windows::Win32::UI::WindowsAndMessaging::ShowWindow(
+                    HWND(r as *mut _),
+                    windows::Win32::UI::WindowsAndMessaging::SW_HIDE,
+                );
             }
+            return;
+        }
+        let _ = win.hide();
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let win = SLINT_CTX.with(|slot| {
+            let borrow = slot.borrow();
+            let ctx = borrow.as_ref()?;
+            ctx.toast_timer.stop();
+            ctx.toast.as_ref()?.upgrade()
+        });
+        if let Some(win) = win {
             let _ = win.hide();
         }
-    });
+    }
 }
 
 pub(in crate::settings_ui) fn show_record_result_on_slint_thread(
