@@ -5,8 +5,7 @@ mod render;
 mod tests;
 
 pub(crate) use render::{
-    compose_pin_card_premul, flip_frame_horizontal, flip_frame_vertical, rotate_frame_ccw,
-    rotate_frame_cw,
+    flip_frame_horizontal, flip_frame_vertical, rotate_frame_ccw, rotate_frame_cw,
 };
 use render::{parse_hex_color, render_color_card, render_text_card};
 
@@ -14,7 +13,7 @@ use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
-use rustpin_core::{CapturedFrame, PhysicalPoint, Rgba};
+use rustpin_core::{CapturedFrame, PhysicalPoint, PhysicalRect, Rgba};
 use rustpin_platform::{
     pick_save_png_path, read_clipboard_content, write_image_to_clipboard, write_text_to_clipboard,
     ClipboardContent, PlatformError, WindowHandle,
@@ -119,7 +118,6 @@ pub(crate) struct PinChromeMetrics {
     pub shadow_bottom: i32,
     pub mat_pad: i32,
     pub inner_radius: f32,
-    pub card_radius: f32,
 }
 
 impl PinChromeMetrics {
@@ -127,13 +125,6 @@ impl PinChromeMetrics {
         let mat_pad = i32::from(prefs.border_width.min(6));
         // 与 F1 截图圆角档位（0..=100 → 0..=200px）保持完全一致的像素换算。
         let inner_radius = f32::from(prefs.corner_radius.min(100)) * 2.0;
-        let card_radius = if inner_radius > 0.0 {
-            inner_radius + mat_pad as f32
-        } else if prefs.elevated_card {
-            1.0
-        } else {
-            0.5
-        };
         if prefs.elevated_card {
             Self {
                 shadow_x: 12,
@@ -141,7 +132,6 @@ impl PinChromeMetrics {
                 shadow_bottom: 12,
                 mat_pad,
                 inner_radius,
-                card_radius,
             }
         } else {
             Self {
@@ -150,7 +140,6 @@ impl PinChromeMetrics {
                 shadow_bottom: 8,
                 mat_pad,
                 inner_radius,
-                card_radius,
             }
         }
     }
@@ -186,12 +175,17 @@ pub(crate) struct PinState {
     pub collapsed: bool,
     pub topmost: bool,
     pub prefs: PinPrefs,
-    pub hovered: bool,
     pub ctrl_held: bool,
+    /// 锁定内容中心（物理坐标，允许半像素），阴影和边框不参与定位。
+    anchor_center: (f64, f64),
 }
 
 impl PinState {
     pub(crate) fn new(frame: CapturedFrame, prefs: PinPrefs) -> Self {
+        let anchor_center = (
+            f64::from(frame.bounds.x) + f64::from(frame.width().max(24)) * 0.5,
+            f64::from(frame.bounds.y) + f64::from(frame.height().max(24)) * 0.5,
+        );
         Self {
             frame,
             scale: 1.0,
@@ -199,26 +193,65 @@ impl PinState {
             collapsed: false,
             topmost: prefs.default_topmost,
             prefs,
-            hovered: false,
             ctrl_held: false,
+            anchor_center,
         }
     }
 
-    pub(crate) fn display_image_size(&self) -> (i32, i32) {
-        if self.collapsed {
-            let fw = self.frame.width() as f32;
-            let fh = self.frame.height() as f32;
-            let ratio = (THUMBNAIL_MAX_PX as f32 / fw.max(fh)).min(1.0);
-            (
-                ((fw * ratio).round() as i32).max(24),
-                ((fh * ratio).round() as i32).max(24),
-            )
-        } else {
-            (
-                ((self.frame.width() as f32 * self.scale).round() as i32).max(24),
-                ((self.frame.height() as f32 * self.scale).round() as i32).max(24),
-            )
+    /// 贴图最大允许缩放倍率：小图可放大至 5×，大图限制最长边不超过 3200px（且不低于原始尺寸 1×），
+    /// 避免 1080P/4K 贴图放大后撑爆透明 DWM 交换链与显存带宽造成严重卡顿。
+    pub(crate) fn max_zoom_scale(&self) -> f32 {
+        const MAX_DISPLAY_EDGE: f32 = 3200.0;
+        let longest = self.frame.width().max(self.frame.height()).max(1) as f32;
+        (MAX_DISPLAY_EDGE / longest).clamp(1.0, 5.0)
+    }
+
+    /// winit 后端每档滚轮对应 60 个逻辑像素，触控板的小位移按比例累计。
+    pub(crate) fn zoom_by(&mut self, delta_y: f32) -> bool {
+        if self.collapsed || !delta_y.is_finite() || delta_y == 0.0 {
+            return false;
         }
+        let previous = self.display_image_size();
+        self.scale = (self.scale * 1.1_f32.powf(delta_y / 60.0)).clamp(0.2, self.max_zoom_scale());
+        self.display_image_size() != previous
+    }
+
+    /// 仅在用户拖动或外部改变窗口位置后重设中心，缩放过程中绝不回读取整后的窗口坐标。
+    pub(crate) fn moved_to(&mut self, rect: PhysicalRect) {
+        let m = self.metrics();
+        self.anchor_center = (
+            f64::from(rect.x) + f64::from(rect.width) * 0.5,
+            f64::from(rect.y)
+                + (f64::from(rect.height) + f64::from(m.shadow_top - m.shadow_bottom)) * 0.5,
+        );
+    }
+
+    pub(crate) fn window_rect(&self) -> PhysicalRect {
+        let (w, h) = self.display_image_size();
+        let m = self.metrics();
+        PhysicalRect::new(
+            (self.anchor_center.0 - f64::from(w) * 0.5).round() as i32 - m.img_offset_x(),
+            (self.anchor_center.1 - f64::from(h) * 0.5).round() as i32 - m.img_offset_y(),
+            m.total_w(w) as u32,
+            m.total_h(h) as u32,
+        )
+    }
+
+    fn display_image_size(&self) -> (i32, i32) {
+        let w = self.frame.width();
+        let h = self.frame.height();
+        let scale = if self.collapsed {
+            (THUMBNAIL_MAX_PX as f32 / w.max(h) as f32).min(1.0)
+        } else {
+            self.scale
+        };
+        // 两侧对称增减整像素，避免奇偶尺寸来回切换时中心抖动半个像素。
+        let dimension = |length: u32| {
+            let parity = (length.max(24) % 2) as i32;
+            let half = ((length as f32 * scale - parity as f32) * 0.5).round() as i32;
+            half.max(12) * 2 + parity
+        };
+        (dimension(w), dimension(h))
     }
 
     pub(crate) fn metrics(&self) -> PinChromeMetrics {
@@ -359,21 +392,23 @@ pub fn spawn_pin_window(frame: CapturedFrame) -> Result<(), PlatformError> {
     spawn_pin_window_with_id(frame).map(|_| ())
 }
 
-/// 将任意纯文本渲染为贴图卡片并悬浮置顶到当前鼠标位置（供历史记录剪贴板文本使用）。
-pub(crate) fn spawn_text_pin(text: &str) -> Result<(), PlatformError> {
+/// 在鼠标所在屏幕按实际 DPI 生成文字或色卡，F3 与历史记录共用同一套尺寸。
+pub(crate) fn spawn_text_pin(text: &str) -> Result<bool, PlatformError> {
     let trimmed = text.trim();
     if trimmed.is_empty() {
-        return Ok(());
+        return Ok(false);
     }
-    let mut frame = if let Some(color) = parse_hex_color(trimmed) {
-        render_color_card(color)
-    } else {
-        render_text_card(trimmed)
-    };
     let (cx, cy) = cursor_position();
+    let scale = crate::floating_ui::scale_factor_for_rect(PhysicalRect::new(cx, cy, 1, 1));
+    let mut frame = if let Some(color) = parse_hex_color(trimmed) {
+        render_color_card(color, scale)
+    } else {
+        render_text_card(trimmed, scale)
+    };
     frame.bounds.x = cx - (frame.width() as i32) / 2;
     frame.bounds.y = cy - (frame.height() as i32) / 2;
-    spawn_pin_window(frame)
+    spawn_pin_window(frame)?;
+    Ok(true)
 }
 
 /// 将剪贴板中的图片、纯文本或 HEX 颜色值一键贴图到当前鼠标位置。
@@ -387,21 +422,15 @@ pub fn pin_from_clipboard() -> Result<bool, PlatformError> {
         }
     };
 
-    let mut frame = match content {
-        ClipboardContent::Image(f) => f,
-        ClipboardContent::Text(text) => {
-            if let Some(color) = parse_hex_color(text.trim()) {
-                render_color_card(color)
-            } else {
-                render_text_card(text.trim())
-            }
+    match content {
+        ClipboardContent::Image(mut frame) => {
+            let (cx, cy) = cursor_position();
+            frame.bounds.x = cx - (frame.width() as i32) / 2;
+            frame.bounds.y = cy - (frame.height() as i32) / 2;
+            spawn_pin_window(frame)?;
         }
-    };
-
-    let (cx, cy) = cursor_position();
-    frame.bounds.x = cx - (frame.width() as i32) / 2;
-    frame.bounds.y = cy - (frame.height() as i32) / 2;
-    spawn_pin_window(frame)?;
+        ClipboardContent::Text(text) => return spawn_text_pin(&text),
+    }
     Ok(true)
 }
 

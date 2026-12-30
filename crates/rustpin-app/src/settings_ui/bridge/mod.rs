@@ -4,7 +4,9 @@ mod commands;
 mod dispatch;
 mod win32;
 
-pub(in crate::settings_ui) use commands::{PinSlot, SlintUiCtx, TranslateSlot, UiCmd};
+pub(in crate::settings_ui) use commands::{
+    PinSlot, PinWindowHandle, SlintUiCtx, TranslateSlot, UiCmd,
+};
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize};

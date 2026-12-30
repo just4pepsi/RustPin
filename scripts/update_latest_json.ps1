@@ -1,4 +1,4 @@
-﻿# 根据本次正式版构建产物生成或合并更新仓库根目录 `latest.json` 多平台更新清单。
+﻿# 根据本次正式版构建产物生成或合并多平台更新清单 `latest.json`（供 Release 附件分发）。
 param(
     [Parameter(Mandatory = $true)]
     [string]$Tag,

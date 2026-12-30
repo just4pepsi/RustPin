@@ -32,6 +32,7 @@ fn main() {
             // 降低静默常驻托盘时的初始内存占用与冷启动时间。
             const DELAYLOAD_DLLS: &[&str] = &[
                 "d2d1.dll",
+                "dcomp.dll",
                 "dxgi.dll",
                 "dwrite.dll",
                 "mfplat.dll",

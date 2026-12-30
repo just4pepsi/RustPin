@@ -6,21 +6,33 @@ export component PinWindow inherits Window {
     no-frame: true;
     always-on-top: root.topmost;
     background: transparent;
-    width: root.win-width;
-    height: root.win-height;
+    preferred-width: 120px;
+    preferred-height: 120px;
+    min-width: 0px;
+    min-height: 0px;
 
     in-out property <string> win-title: "RustPin.Pin";
-    in-out property <length> win-width: 120px;
-    in-out property <length> win-height: 120px;
     in-out property <bool> topmost: true;
-    in-out property <image> card-image;
-    in-out property <float> card-opacity: 1.0;
-    in-out property <length> card-x: 12px;
-    in-out property <length> card-y: 12px;
-    in-out property <length> card-w: 64px;
-    in-out property <length> card-h: 64px;
+    in property <image> card-image;
+    in property <float> card-opacity: 1.0;
+    in property <int> shadow-x;
+    in property <int> shadow-top;
+    in property <int> shadow-bottom;
+    in property <int> mat-pad;
+    in property <float> radius-ratio;
+    in property <color> accent;
+    in property <color> frame-color;
+    in property <color> glow-color;
+    in property <bool> accent-glow;
+    // 使用物理像素定义边距，随窗口 DPI 变化自动换算绘制区域和命中区域。
+    property <length> card-x: root.shadow-x * 1phx;
+    property <length> card-y: root.shadow-top * 1phx;
+    property <length> card-w: max(0px, root.width - 2 * root.card-x);
+    property <length> card-h: max(0px, root.height - root.card-y - root.shadow-bottom * 1phx);
+    property <length> mat: root.mat-pad * 1phx;
+    property <length> radius: root.radius-ratio * (min(root.card-w, root.card-h) - 2 * root.mat) + root.mat;
+    property <color> highlight: root.accent.brighter(12%);
 
-    callback hover-changed(bool);
     callback drag-started();
     callback drag-moved(float, float);
     callback double-clicked();
@@ -58,27 +70,47 @@ export component PinWindow inherits Window {
             accept
         }
 
+        // 用同心描边绘制光晕。滚动时只改变几何尺寸，避免逐帧生成整窗模糊纹理。
+        for strength[i] in [0.92, 0.74, 0.56, 0.40, 0.27, 0.18, 0.11, 0.06, 0.03, 0.015]: Rectangle {
+            property <length> step: root.shadow-x > 6 ? 1phx : 0.6phx;
+            property <length> outset: (i + 1) * self.step;
+            x: root.card-x - self.outset;
+            y: root.card-y - self.outset;
+            width: root.card-w + 2 * self.outset;
+            height: root.card-h + 2 * self.outset;
+            border-radius: root.radius + self.outset;
+            border-width: self.step;
+            border-color: (area.has-hover && root.accent-glow ? root.highlight.with-alpha(0.58) : root.glow-color)
+                .transparentize(1 - strength * root.card-opacity);
+        }
+
+        Rectangle {
+            x: root.card-x;
+            y: root.card-y;
+            width: root.card-w;
+            height: root.card-h;
+            border-width: root.mat;
+            border-radius: root.radius;
+            border-color: (area.has-hover ? root.highlight : root.frame-color).transparentize(1 - root.card-opacity);
+        }
+
         Image {
-            x: 0px;
-            y: 0px;
-            width: root.width;
-            height: root.height;
+            x: root.card-x + root.mat;
+            y: root.card-y + root.mat;
+            width: max(0px, root.card-w - 2 * root.mat);
+            height: max(0px, root.card-h - 2 * root.mat);
             source: root.card-image;
             opacity: root.card-opacity;
             image-fit: fill;
         }
 
         // 仅在贴图卡片本体内响应悬停、拖拽、滚轮缩放与右键菜单（跳过外围投影区）
-        TouchArea {
+        area := TouchArea {
             x: root.card-x;
             y: root.card-y;
             width: max(8px, root.card-w);
             height: max(8px, root.card-h);
             mouse-cursor: move;
-
-            changed has-hover => {
-                root.hover-changed(self.has-hover);
-            }
 
             pointer-event(event) => {
                 if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {

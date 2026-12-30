@@ -56,14 +56,19 @@ pub(crate) struct StitchBarSnapshot {
     pub pos: Option<(i32, i32)>,
 }
 
-/// 发送给 Slint 长截图侧边实时缩略图预览窗的帧快照。
+/// 长截图实时预览帧，窗口和采集区均使用虚拟桌面物理坐标。
 #[derive(Debug, Clone)]
 pub(crate) struct StitchPreviewSnapshot {
-    pub x: i32,
-    pub y: i32,
-    pub width: u32,
-    pub height: u32,
+    pub bounds: PhysicalRect,
+    capture_rect: PhysicalRect,
     pub bgra: Vec<u8>,
+}
+
+impl StitchPreviewSnapshot {
+    /// 只有系统确实排除了预览窗，才允许它覆盖采集区。
+    pub(crate) fn can_show(&self, excluded_from_capture: bool) -> bool {
+        excluded_from_capture || self.bounds.intersect(&self.capture_rect).is_none()
+    }
 }
 
 /// 由 Slint 长截图工具栏发回主线程的事件。

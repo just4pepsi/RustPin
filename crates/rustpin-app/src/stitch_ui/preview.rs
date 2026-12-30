@@ -228,10 +228,50 @@ pub(super) fn build_preview_snapshot(state: &mut StitchSessionState) -> StitchPr
     }
 
     StitchPreviewSnapshot {
-        x: state.preview.x,
-        y: state.preview.y,
-        width: w as u32,
-        height: h as u32,
+        bounds: PhysicalRect::new(state.preview.x, state.preview.y, w as u32, h as u32),
+        capture_rect: state.rect,
         bgra: slice.to_vec(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wide_selection_requires_capture_exclusion_even_for_partial_overlap() {
+        let screen = PhysicalRect::new(0, 0, 1920, 1080);
+        let capture_rect = PhysicalRect::new(32, 80, 1780, 900);
+        let bar = PhysicalRect::new(1300, 990, 512, 48);
+        let preview =
+            PreviewMetrics::compute(capture_rect, StitchDirection::Vertical, 1.0, bar, screen);
+        let (x, y, w, h) = preview.desired_rect(capture_rect.width, 4500, 1.0);
+        let snap = StitchPreviewSnapshot {
+            bounds: PhysicalRect::new(x, y, w as u32, h as u32),
+            capture_rect,
+            bgra: Vec::new(),
+        };
+        assert!(x < capture_rect.right() && snap.bounds.right() > capture_rect.right());
+        assert!(!snap.can_show(false));
+        assert!(snap.can_show(true));
+    }
+
+    #[test]
+    fn changing_direction_rechecks_preview_on_negative_coordinate_monitor() {
+        let screen = PhysicalRect::new(-1920, 0, 1920, 1080);
+        let capture_rect = PhysicalRect::new(-1500, 32, 1200, 960);
+        let bar = PhysicalRect::new(-940, 1007, 640, 60);
+        let snapshot = |direction| {
+            let p = PreviewMetrics::compute(capture_rect, direction, 1.5, bar, screen);
+            StitchPreviewSnapshot {
+                bounds: PhysicalRect::new(p.x, p.y, p.width as u32, p.height as u32),
+                capture_rect,
+                bgra: Vec::new(),
+            }
+        };
+        assert!(snapshot(StitchDirection::Vertical).can_show(false));
+        let horizontal = snapshot(StitchDirection::Horizontal);
+        assert!(!horizontal.can_show(false));
+        assert!(horizontal.can_show(true));
     }
 }

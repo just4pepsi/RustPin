@@ -214,12 +214,14 @@ pub fn copy_bgra_to_rgba_opaque_rect(
 
 /// 为截图帧的四个外角写入抗锯齿圆角透明蒙版（仅遍历四个角区，O(r²) 零额外分配）。
 pub fn apply_corner_radius_mask(frame: &mut CapturedFrame, radius: u32) {
-    if radius == 0 {
-        return;
-    }
-    let w = frame.width() as usize;
-    let h = frame.height() as usize;
-    if w == 0 || h == 0 {
+    let (width, height) = (frame.width(), frame.height());
+    apply_corner_radius_alpha(&mut frame.bgra, width, height, radius);
+}
+
+/// 对紧密排列的 BGRA 或 RGBA 像素应用相同的抗锯齿圆角，保留原图透明度。
+pub fn apply_corner_radius_alpha(pixels: &mut [u8], width: u32, height: u32, radius: u32) {
+    let (w, h) = (width as usize, height as usize);
+    if radius == 0 || w == 0 || h == 0 || pixels.len() / 4 / w < h {
         return;
     }
     let r = (radius as f32).min(w as f32 * 0.5).min(h as f32 * 0.5);
@@ -243,8 +245,8 @@ pub fn apply_corner_radius_mask(frame: &mut CapturedFrame, radius: u32) {
             let dist = (ox * ox + oy * oy).sqrt() + dx.max(dy).min(0.0) - r;
             let cov = (0.5 - dist).clamp(0.0, 1.0);
             let idx = row_off + x * 4 + 3;
-            let src_a = frame.bgra[idx] as f32;
-            frame.bgra[idx] = (src_a * cov).round().clamp(0.0, 255.0) as u8;
+            let src_a = pixels[idx] as f32;
+            pixels[idx] = (src_a * cov).round().clamp(0.0, 255.0) as u8;
         }
     }
 }

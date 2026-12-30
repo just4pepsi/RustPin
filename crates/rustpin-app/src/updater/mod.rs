@@ -22,7 +22,6 @@ const CNB_HOST: &str = "cnb.cool";
 const CNB_REPO: &str = "rustpin.cnb/RustPin";
 
 const GITHUB_HOST: &str = "github.com";
-const GITHUB_RAW_HOST: &str = "raw.githubusercontent.com";
 const GITHUB_REPO: &str = "just4pepsi/RustPin";
 
 #[cfg(target_os = "windows")]
@@ -223,10 +222,16 @@ pub fn check_latest_release(pref: UpdateSourcePref) -> ReleaseCheck {
 /// 在后台线程发起跨平台 HTTPS 请求；检查只读取 Release 清单，不触发下载安装。
 pub fn check_latest_release_cached(pref: UpdateSourcePref, etag: &str) -> ReleaseCheck {
     let source = pref.sources()[0];
-    // 统一读取仓库根目录 `latest.json`：CNB 与 GitHub 均支持免登录直读且自带 ETag。
+    // 统一读取最新正式版 Release 的 `latest.json` 附件（GitHub 与 CNB 均支持免登录 302 重定向且不耗 API 配额）。
     let (host, path) = match source {
-        UpdateSource::Cnb => (CNB_HOST, format!("/{CNB_REPO}/-/git/raw/main/latest.json")),
-        UpdateSource::GitHub => (GITHUB_RAW_HOST, format!("/{GITHUB_REPO}/main/latest.json")),
+        UpdateSource::Cnb => (
+            CNB_HOST,
+            format!("/{CNB_REPO}/-/releases/latest/download/latest.json"),
+        ),
+        UpdateSource::GitHub => (
+            GITHUB_HOST,
+            format!("/{GITHUB_REPO}/releases/latest/download/latest.json"),
+        ),
     };
     let mut headers = vec![("Accept", "application/json")];
     if valid_etag(etag) {
@@ -302,7 +307,8 @@ fn get_release_manifest(
 ) -> Result<(u32, String, Option<String>), String> {
     let deadline = Instant::now() + Duration::from_secs(15);
     let url = format!("https://{host}{path}");
-    let agent = build_agent(Duration::from_secs(5), Duration::from_secs(15), false);
+    // `releases/latest/download/latest.json` 会 302 重定向至对应版本附件/对象存储，需开启跳转跟随。
+    let agent = build_agent(Duration::from_secs(5), Duration::from_secs(15), true);
     let mut req = agent.get(&url);
     for (k, v) in headers {
         req = req.header(*k, *v);
