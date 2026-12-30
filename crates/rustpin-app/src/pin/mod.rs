@@ -70,7 +70,7 @@ struct PinSaveDialogGuard(u64);
 impl PinSaveDialogGuard {
     fn try_acquire(id: u64) -> Option<Self> {
         let mut set = active_pin_save_dialogs().lock().ok()?;
-        set.insert(id).then_some(Self(id))
+        set.insert(id).then(|| Self(id))
     }
 }
 

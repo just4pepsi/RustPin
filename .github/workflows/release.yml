@@ -25,6 +25,7 @@ jobs:
   prepare:
     name: Prepare Draft Release
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     outputs:
       tag: ${{ steps.meta.outputs.tag }}
       channel: ${{ steps.meta.outputs.channel }}
@@ -144,6 +145,7 @@ jobs:
     name: Build Windows (${{ needs.prepare.outputs.channel }})
     needs: prepare
     runs-on: windows-latest
+    timeout-minutes: 45
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -153,20 +155,9 @@ jobs:
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
 
       - name: Cache Cargo dependencies
         uses: Swatinem/rust-cache@v2
-
-      - name: Check formatting
-        run: cargo fmt --all -- --check
-
-      - name: Run Clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
-
-      - name: Run unit tests
-        run: cargo test --workspace
 
       - name: Build Release binary
         run: cargo build --release
@@ -206,6 +197,7 @@ jobs:
     needs: prepare
     continue-on-error: true
     runs-on: macos-latest
+    timeout-minutes: 25
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -227,6 +219,7 @@ jobs:
     name: Publish & Sync Release (${{ needs.prepare.outputs.channel }})
     needs: [prepare, build-windows]
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Checkout main for latest.json
         if: needs.prepare.outputs.is_prerelease != 'true'
@@ -296,6 +289,7 @@ jobs:
     # CNB 仅同步正式发布版本，避免 dev/预发布包推送给正式版用户
     if: needs.prepare.outputs.is_prerelease != 'true'
     runs-on: windows-latest
+    timeout-minutes: 10
     steps:
       - name: Checkout
         uses: actions/checkout@v4

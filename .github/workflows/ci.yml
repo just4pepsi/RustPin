@@ -18,6 +18,7 @@ jobs:
   windows-check:
     name: Windows Check & Build
     runs-on: windows-latest
+    timeout-minutes: 45
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -70,6 +71,7 @@ jobs:
   macos-check:
     name: macOS Check & Test
     runs-on: macos-latest
+    timeout-minutes: 25
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -107,6 +109,7 @@ jobs:
     if: always()
     needs: [windows-check, macos-check]
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - name: Verify required platform checks
         shell: bash
