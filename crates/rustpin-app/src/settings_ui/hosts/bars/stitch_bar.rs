@@ -236,6 +236,7 @@ pub(in crate::settings_ui) fn show_stitch_bar_on_slint_thread(
 pub(in crate::settings_ui) fn show_stitch_preview_on_slint_thread(
     snap: crate::stitch_ui::StitchPreviewSnapshot,
 ) {
+    let bounds = snap.bounds;
     #[cfg(target_os = "windows")]
     {
         let paint_target = SLINT_CTX.with(|slot| {
@@ -245,7 +246,9 @@ pub(in crate::settings_ui) fn show_stitch_preview_on_slint_thread(
                 ctx.win_stitch_preview = WinStitchPreview::create();
             }
             let preview = ctx.win_stitch_preview.as_mut()?;
-            if !preview.update_pixels(snap.width.max(1), snap.height.max(1), &snap.bgra) {
+            if !snap.can_show(preview.excluded_from_capture)
+                || !preview.update_pixels(bounds.width, bounds.height, &snap.bgra)
+            {
                 return None;
             }
             let bar_warm = ctx.stitch_bar_hwnd.is_some();
@@ -271,10 +274,10 @@ pub(in crate::settings_ui) fn show_stitch_preview_on_slint_thread(
                 let _ = SetWindowPos(
                     hwnd,
                     HWND_TOPMOST,
-                    snap.x,
-                    snap.y,
-                    snap.width.max(1) as i32,
-                    snap.height.max(1) as i32,
+                    bounds.x,
+                    bounds.y,
+                    bounds.width as i32,
+                    bounds.height as i32,
                     SWP_NOACTIVATE | SWP_NOCOPYBITS,
                 );
                 let _ = InvalidateRect(hwnd, None, false);
@@ -292,11 +295,18 @@ pub(in crate::settings_ui) fn show_stitch_preview_on_slint_thread(
                 });
             }
             report_stitch_bar_hwnds();
+        } else {
+            // 切换拼接方向后可能从选区外移到选区内，不能只跳过绘制而留下旧窗口。
+            hide_stitch_preview_on_slint_thread();
         }
     }
 
     #[cfg(not(target_os = "windows"))]
     {
+        if !snap.can_show(false) {
+            hide_stitch_preview_on_slint_thread();
+            return;
+        }
         let existing = SLINT_CTX.with(|slot| {
             slot.borrow()
                 .as_ref()
@@ -321,14 +331,14 @@ pub(in crate::settings_ui) fn show_stitch_preview_on_slint_thread(
             w
         };
         let preview_was_visible = win.window().is_visible();
-        win.set_preview_image(bgra_to_slint_image(snap.width, snap.height, &snap.bgra));
+        win.set_preview_image(bgra_to_slint_image(bounds.width, bounds.height, &snap.bgra));
         win.window()
             .set_size(slint::WindowSize::Physical(slint::PhysicalSize::new(
-                snap.width.max(1),
-                snap.height.max(1),
+                bounds.width,
+                bounds.height,
             )));
         win.window().set_position(slint::WindowPosition::Physical(
-            slint::PhysicalPosition::new(snap.x, snap.y),
+            slint::PhysicalPosition::new(bounds.x, bounds.y),
         ));
         if !preview_was_visible {
             let _ = win.show();
@@ -338,36 +348,17 @@ pub(in crate::settings_ui) fn show_stitch_preview_on_slint_thread(
     }
 }
 
-pub(in crate::settings_ui) fn hide_stitch_bar_on_slint_thread() {
-    let owner_is_stitch =
-        SLINT_CTX.with(|slot| slot.borrow().as_ref().is_some_and(|c| c.popup_owner_stitch));
-    if owner_is_stitch {
-        dismiss_popup_window_fast();
-    }
-    #[cfg(target_os = "windows")]
-    let target = SLINT_CTX.with(|slot| {
-        let mut borrow = slot.borrow_mut();
-        let Some(ctx) = borrow.as_mut() else {
-            return (None, None, None, None);
-        };
-        ctx.stitch_bar_shown = false;
-        let preview_hwnd = ctx
-            .win_stitch_preview
-            .as_mut()
-            .and_then(WinStitchPreview::take_hide_hwnd);
-        let bar = ctx.stitch_bar_win.as_ref().and_then(|w| w.upgrade());
-        let hwnd_raw = ctx
-            .stitch_bar_hwnd
-            .or_else(|| bar.as_ref().and_then(|w| native_hwnd(w.window())));
-        if let Some(raw) = hwnd_raw {
-            ctx.stitch_bar_hwnd = Some(raw);
-        }
-        let preview_win = ctx.stitch_preview_win.as_ref().and_then(|w| w.upgrade());
-        (preview_hwnd, hwnd_raw, bar, preview_win)
-    });
+fn hide_stitch_preview_on_slint_thread() {
     #[cfg(target_os = "windows")]
     {
-        if let Some(hwnd) = target.0 {
+        let hwnd = SLINT_CTX.with(|slot| {
+            slot.borrow_mut()
+                .as_mut()?
+                .win_stitch_preview
+                .as_mut()?
+                .take_hide_hwnd()
+        });
+        if let Some(hwnd) = hwnd {
             hollow_frame::set_window_cloaked(hwnd, true);
             unsafe {
                 let _ = windows::Win32::UI::WindowsAndMessaging::ShowWindow(
@@ -376,7 +367,46 @@ pub(in crate::settings_ui) fn hide_stitch_bar_on_slint_thread() {
                 );
             }
         }
-        if let Some(raw) = target.1 {
+    }
+    let preview = SLINT_CTX.with(|slot| {
+        slot.borrow()
+            .as_ref()?
+            .stitch_preview_win
+            .as_ref()?
+            .upgrade()
+    });
+    if let Some(preview) = preview {
+        preview.set_preview_image(slint::Image::default());
+        let _ = preview.hide();
+    }
+}
+
+pub(in crate::settings_ui) fn hide_stitch_bar_on_slint_thread() {
+    let owner_is_stitch =
+        SLINT_CTX.with(|slot| slot.borrow().as_ref().is_some_and(|c| c.popup_owner_stitch));
+    if owner_is_stitch {
+        dismiss_popup_window_fast();
+    }
+    hide_stitch_preview_on_slint_thread();
+    #[cfg(target_os = "windows")]
+    let target = SLINT_CTX.with(|slot| {
+        let mut borrow = slot.borrow_mut();
+        let Some(ctx) = borrow.as_mut() else {
+            return (None, None);
+        };
+        ctx.stitch_bar_shown = false;
+        let bar = ctx.stitch_bar_win.as_ref().and_then(|w| w.upgrade());
+        let hwnd_raw = ctx
+            .stitch_bar_hwnd
+            .or_else(|| bar.as_ref().and_then(|w| native_hwnd(w.window())));
+        if let Some(raw) = hwnd_raw {
+            ctx.stitch_bar_hwnd = Some(raw);
+        }
+        (hwnd_raw, bar)
+    });
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(raw) = target.0 {
             unsafe {
                 let _ = windows::Win32::UI::WindowsAndMessaging::ShowWindow(
                     HWND(raw as *mut _),
@@ -385,33 +415,20 @@ pub(in crate::settings_ui) fn hide_stitch_bar_on_slint_thread() {
             }
             return;
         }
-        if let Some(bar) = target.2 {
+        if let Some(bar) = target.1 {
             let _ = bar.hide();
-        }
-        if let Some(preview) = target.3 {
-            preview.set_preview_image(slint::Image::default());
-            let _ = preview.hide();
         }
     }
     #[cfg(not(target_os = "windows"))]
     {
-        let (bar, preview) = SLINT_CTX.with(|slot| {
+        let bar = SLINT_CTX.with(|slot| {
             let mut borrow = slot.borrow_mut();
-            let Some(ctx) = borrow.as_mut() else {
-                return (None, None);
-            };
+            let ctx = borrow.as_mut()?;
             ctx.stitch_bar_shown = false;
-            (
-                ctx.stitch_bar_win.as_ref().and_then(|w| w.upgrade()),
-                ctx.stitch_preview_win.as_ref().and_then(|w| w.upgrade()),
-            )
+            ctx.stitch_bar_win.as_ref()?.upgrade()
         });
         if let Some(bar) = bar {
             let _ = bar.hide();
-        }
-        if let Some(preview) = preview {
-            preview.set_preview_image(slint::Image::default());
-            let _ = preview.hide();
         }
     }
 }
