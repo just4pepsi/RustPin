@@ -82,8 +82,14 @@ pub(in crate::settings_ui) struct SlintUiCtx {
     pub(in crate::settings_ui) popup_owner_stitch: bool,
 }
 
+pub(in crate::settings_ui) enum PinWindowHandle {
+    #[cfg(target_os = "windows")]
+    DComp(std::rc::Rc<crate::settings_ui::hosts::pin::DCompPinWindow>),
+    Slint(slint::Weak<PinWindow>),
+}
+
 pub(in crate::settings_ui) struct PinSlot {
-    pub(in crate::settings_ui) win: slint::Weak<PinWindow>,
+    pub(in crate::settings_ui) win: PinWindowHandle,
     pub(in crate::settings_ui) state: std::rc::Rc<RefCell<crate::pin::PinState>>,
 }
 

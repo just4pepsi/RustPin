@@ -210,8 +210,13 @@ fn raise_overlay_pins_above(id: u64) {
             .filter_map(|pid| {
                 ctx.pin_wins
                     .get(pid)
-                    .and_then(|p| p.win.upgrade())
-                    .and_then(|w| crate::settings_ui::hosts::pin::native_hwnd(w.window()))
+                    .and_then(|p| match &p.win {
+                        PinWindowHandle::DComp(win) => Some(win.hwnd_raw()),
+                        PinWindowHandle::Slint(weak) => {
+                            let w = weak.upgrade()?;
+                            crate::settings_ui::hosts::pin::native_hwnd(w.window())
+                        }
+                    })
                     .map(|raw| HWND(raw as *mut _))
             })
             .collect()
