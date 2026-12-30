@@ -198,7 +198,10 @@ impl LatestManifest {
 }
 
 /// 解析仓库根目录 `latest.json`（零外部依赖，过滤预发布与非法标签）。
-pub(super) fn parse_latest_manifest(json: &str) -> Option<LatestManifest> {
+///
+/// 优先从 `platforms.<platform_key>` 读取当前平台的 `sha256` 与 `urls`；
+/// 若不存在 `platforms` 或未收录当前平台键，则回退兼容顶层 `sha256` / `urls`。
+pub(super) fn parse_latest_manifest(json: &str, platform_key: &str) -> Option<LatestManifest> {
     let raw_version = extract_json_string(json, "version")?;
     let trimmed = raw_version.trim();
     if !is_safe_tag(trimmed) || trimmed.contains('-') || parse_semver(trimmed).is_none() {
@@ -211,9 +214,12 @@ pub(super) fn parse_latest_manifest(json: &str) -> Option<LatestManifest> {
     };
     let pub_date = extract_json_string(json, "pub_date").filter(|s| !s.trim().is_empty());
     let notes = extract_json_string(json, "notes").filter(|s| !s.trim().is_empty());
-    let sha256 =
-        extract_json_string(json, "sha256").and_then(|s| crate::sha256::parse_sha256_text(&s));
-    let urls = extract_json_object(json, "urls");
+    let platform_obj =
+        extract_json_object(json, "platforms").and_then(|p| extract_json_object(p, platform_key));
+    let target_obj = platform_obj.unwrap_or(json);
+    let sha256 = extract_json_string(target_obj, "sha256")
+        .and_then(|s| crate::sha256::parse_sha256_text(&s));
+    let urls = extract_json_object(target_obj, "urls");
     let cnb_url = urls.and_then(|u| extract_json_string(u, "cnb"));
     let github_url = urls.and_then(|u| extract_json_string(u, "github"));
     Some(LatestManifest {
@@ -257,48 +263,94 @@ mod tests {
             "version": "1.2.0",
             "pub_date": "2026-12-28",
             "notes": "1. 修复高分屏截图偏移\n2. 优化启动速度",
-            "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-            "urls": {
-                "cnb": "https://cnb.cool/rustpin.cnb/RustPin/-/releases/download/v1.2.0/rustpin.exe",
-                "github": "https://github.com/just4pepsi/RustPin/releases/download/v1.2.0/rustpin.exe"
+            "platforms": {
+                "windows-x64": {
+                    "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                    "urls": {
+                        "cnb": "https://cnb.cool/rustpin.cnb/RustPin/-/releases/download/v1.2.0/rustpin-windows-x64.exe",
+                        "github": "https://github.com/just4pepsi/RustPin/releases/download/v1.2.0/rustpin-windows-x64.exe"
+                    }
+                },
+                "macos-arm64": {
+                    "sha256": "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
+                    "urls": {
+                        "cnb": "https://cnb.cool/rustpin.cnb/RustPin/-/releases/download/v1.2.0/rustpin-macos-arm64",
+                        "github": "https://github.com/just4pepsi/RustPin/releases/download/v1.2.0/rustpin-macos-arm64"
+                    }
+                }
             }
         }"#;
-        let manifest = parse_latest_manifest(json).expect("manifest should parse");
-        assert_eq!(manifest.tag, "v1.2.0");
-        assert_eq!(manifest.pub_date.as_deref(), Some("2026-12-28"));
+        let win = parse_latest_manifest(json, "windows-x64").expect("win manifest should parse");
+        assert_eq!(win.tag, "v1.2.0");
+        assert_eq!(win.pub_date.as_deref(), Some("2026-12-28"));
         assert_eq!(
-            manifest.notes.as_deref(),
+            win.notes.as_deref(),
             Some("1. 修复高分屏截图偏移\n2. 优化启动速度")
         );
-        let (cnb_url, cnb_sha) = manifest.download_override(true, "cnb.cool", "rustpin.exe");
+        let (cnb_url, cnb_sha) = win.download_override(true, "cnb.cool", "rustpin-windows-x64.exe");
         assert_eq!(
             cnb_url.as_deref(),
-            Some("https://cnb.cool/rustpin.cnb/RustPin/-/releases/download/v1.2.0/rustpin.exe")
+            Some(
+                "https://cnb.cool/rustpin.cnb/RustPin/-/releases/download/v1.2.0/rustpin-windows-x64.exe"
+            )
         );
         assert_eq!(
             cnb_sha.as_deref(),
             Some("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
         );
+
+        let mac = parse_latest_manifest(json, "macos-arm64").expect("mac manifest should parse");
+        assert_eq!(
+            mac.download_override(false, "github.com", "rustpin-macos-arm64"),
+            (
+                Some(
+                    "https://github.com/just4pepsi/RustPin/releases/download/v1.2.0/rustpin-macos-arm64"
+                        .into()
+                ),
+                Some("fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210".into()),
+            )
+        );
         // 平台产物名不匹配或域名不在白名单时必须丢弃覆盖地址与 sha256。
         assert_eq!(
-            manifest.download_override(true, "cnb.cool", "rustpin-macos-arm64"),
+            win.download_override(true, "cnb.cool", "rustpin-macos-arm64"),
             (None, None)
         );
         assert_eq!(
-            manifest.download_override(true, "evil.example", "rustpin.exe"),
+            win.download_override(true, "evil.example", "rustpin-windows-x64.exe"),
             (None, None)
+        );
+        // 未收录的新平台不得误取其他平台的 sha256 或地址。
+        let linux =
+            parse_latest_manifest(json, "linux-x64").expect("linux manifest should still parse");
+        assert_eq!(linux.sha256, None);
+        assert_eq!(linux.cnb_url, None);
+    }
+
+    #[test]
+    fn parses_legacy_single_platform_manifest() {
+        let json = r#"{
+            "version": "1.0.1",
+            "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "urls": {
+                "github": "https://github.com/just4pepsi/RustPin/releases/download/v1.0.1/rustpin-windows-x64.exe"
+            }
+        }"#;
+        let manifest = parse_latest_manifest(json, "windows-x64").expect("legacy should parse");
+        assert_eq!(
+            manifest.sha256.as_deref(),
+            Some("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
         );
     }
 
     #[test]
     fn rejects_invalid_or_prerelease_manifest_versions() {
         assert_eq!(
-            parse_latest_manifest(r#"{"version":"v1.0.0"}"#).map(|m| m.tag),
+            parse_latest_manifest(r#"{"version":"v1.0.0"}"#, "windows-x64").map(|m| m.tag),
             Some("v1.0.0".into())
         );
-        assert!(parse_latest_manifest(r#"{"version":"1.2.0-beta.1"}"#).is_none());
-        assert!(parse_latest_manifest(r#"{"version":"../1.2.0"}"#).is_none());
-        assert!(parse_latest_manifest(r#"{"version":"invalid"}"#).is_none());
-        assert!(parse_latest_manifest(r#"{"pub_date":"2026-12-28"}"#).is_none());
+        assert!(parse_latest_manifest(r#"{"version":"1.2.0-beta.1"}"#, "windows-x64").is_none());
+        assert!(parse_latest_manifest(r#"{"version":"../1.2.0"}"#, "windows-x64").is_none());
+        assert!(parse_latest_manifest(r#"{"version":"invalid"}"#, "windows-x64").is_none());
+        assert!(parse_latest_manifest(r#"{"pub_date":"2026-12-28"}"#, "windows-x64").is_none());
     }
 }

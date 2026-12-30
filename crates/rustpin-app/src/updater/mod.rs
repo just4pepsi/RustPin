@@ -26,9 +26,17 @@ const GITHUB_RAW_HOST: &str = "raw.githubusercontent.com";
 const GITHUB_REPO: &str = "just4pepsi/RustPin";
 
 #[cfg(target_os = "windows")]
-const ASSET_NAME: &str = "rustpin.exe";
+const PLATFORM_KEY: &str = "windows-x64";
 #[cfg(target_os = "windows")]
-const CHECKSUM_ASSET_NAME: &str = "rustpin.exe.sha256";
+const ASSET_NAME: &str = "rustpin-windows-x64.exe";
+#[cfg(target_os = "windows")]
+const CHECKSUM_ASSET_NAME: &str = "rustpin-windows-x64.exe.sha256";
+#[cfg(target_os = "macos")]
+const PLATFORM_KEY: &str = if cfg!(target_arch = "aarch64") {
+    "macos-arm64"
+} else {
+    "macos-x64"
+};
 #[cfg(target_os = "macos")]
 const ASSET_NAME: &str = if cfg!(target_arch = "aarch64") {
     "rustpin-macos-arm64"
@@ -41,6 +49,8 @@ const CHECKSUM_ASSET_NAME: &str = if cfg!(target_arch = "aarch64") {
 } else {
     "rustpin-macos-x64.sha256"
 };
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+const PLATFORM_KEY: &str = "linux-x64";
 #[cfg(not(any(target_os = "windows", target_os = "macos")))]
 const ASSET_NAME: &str = "rustpin-linux-x64";
 #[cfg(not(any(target_os = "windows", target_os = "macos")))]
@@ -227,7 +237,7 @@ pub fn check_latest_release_cached(pref: UpdateSourcePref, etag: &str) -> Releas
         Ok((status, body, received_etag)) => {
             let result = match status {
                 304 if valid_etag(etag) => UpdateCheckResult::NotModified,
-                200 => match parse_latest_manifest(&body) {
+                200 => match parse_latest_manifest(&body, PLATFORM_KEY) {
                     Some(manifest) => {
                         if is_newer_version(CURRENT_VERSION, &manifest.tag) {
                             let (download_url, sha256) = manifest.download_override(

@@ -24,10 +24,10 @@ Write-Host "==> 4/4 编译 Release 并按 [$Channel] 通道打包..." -Foregroun
 cargo build --release
 
 if ($Channel -eq "dev") {
-    $exeName = "rustpin-dev.exe"
+    $exeName = "rustpin-dev-windows-x64.exe"
     $zipName = "RustPin-dev-windows-x64.zip"
 } else {
-    $exeName = "rustpin.exe"
+    $exeName = "rustpin-windows-x64.exe"
     $zipName = "RustPin-windows-x64.zip"
 }
 

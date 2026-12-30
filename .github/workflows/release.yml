@@ -48,12 +48,12 @@ jobs:
           if [[ "$TAG" == *-* ]]; then
             CHANNEL="dev"
             IS_PRE="true"
-            EXE_NAME="rustpin-dev.exe"
+            EXE_NAME="rustpin-dev-windows-x64.exe"
             ARTIFACT_NAME="rustpin-dev-windows-x64"
           else
             CHANNEL="release"
             IS_PRE="false"
-            EXE_NAME="rustpin.exe"
+            EXE_NAME="rustpin-windows-x64.exe"
             ARTIFACT_NAME="rustpin-release-windows-x64"
           fi
 

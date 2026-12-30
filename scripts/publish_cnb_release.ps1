@@ -3,7 +3,7 @@
 param(
     [Parameter(Mandatory = $true)]
     [string]$Tag,
-    [string]$AssetPath = "dist/rustpin.exe",
+    [string]$AssetPath = "dist/rustpin-windows-x64.exe",
     [string]$BodyPath = "",
     [switch]$Prerelease,
     [string]$CnbRepo = "rustpin.cnb/RustPin",
