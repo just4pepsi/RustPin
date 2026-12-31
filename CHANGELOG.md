@@ -1,5 +1,20 @@
 # 更新日志
 
+## [v1.0.3] - 2026-12-31 — 修复 AtomGit 附件上传与新增发版邮件通知
+
+### 🔧 工程与构建
+
+- **修复 AtomGit 附件上传失败**：`scripts/publish_atomgit_release.ps1` 改用 `release_id` 调用上传接口，并在上传前自动清理旧同名附件。
+- **新增发版成功邮件通知**：Release 流水线新增 `notify-email` 任务，仅在全部发布与同步任务成功后通过 QQ SMTP 发送通知邮件。
+- **修复提交钩子**：修复 `.githooks/pre-commit` 在 x64 Windows 下查找 `slint-lsp` 误选 `aarch64` 版本的问题。
+
+### 下载与校验
+
+- CNB 国内高速源：https://cnb.cool/rustpin.cnb/RustPin/-/releases/tag/v1.0.3
+- CNB 国内源（备用 / AtomGit）：https://atomgit.com/Just4Pepsi/RustPin/releases/tag/v1.0.3
+- GitHub Releases：https://github.com/just4pepsi/RustPin/releases/tag/v1.0.3
+- 产物清单：`rustpin-windows-x64.exe`（Windows x64 单文件便携版）、`SHA256SUMS` 与 `latest.json`
+
 ## [v1.0.2] - 2026-12-31 — 备用国内更新源、标注字体选择与录屏/OCR 体验优化
 
 ### ✨ 新增功能
