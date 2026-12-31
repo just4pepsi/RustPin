@@ -435,18 +435,26 @@ pub(in crate::settings_ui) fn spawn_pin_on_slint_thread(
         let created = DCompPinWindow::create(id, &state_rc.borrow());
         if let Some(dcomp_win) = created {
             let dcomp_rc = std::rc::Rc::new(dcomp_win);
-            SLINT_CTX.with(|slot| {
-                if let Some(ctx) = slot.borrow_mut().as_mut() {
-                    ctx.pin_wins.insert(
-                        id,
-                        PinSlot {
-                            win: PinWindowHandle::DComp(dcomp_rc.clone()),
-                            state: state_rc,
-                        },
-                    );
-                }
+            let overlay_active = SLINT_CTX.with(|slot| {
+                let mut borrow = slot.borrow_mut();
+                let Some(ctx) = borrow.as_mut() else {
+                    return false;
+                };
+                ctx.pin_wins.insert(
+                    id,
+                    PinSlot {
+                        win: PinWindowHandle::DComp(dcomp_rc.clone()),
+                        state: state_rc,
+                    },
+                );
+                ctx.overlay_slot.is_some()
             });
-            dcomp_rc.show();
+            // 截图翻译浮层期间贴出的对照原图不抢占蒙层焦点；常规 F3 贴图立即获取焦点以支持直按 Esc 关闭。
+            if overlay_active {
+                dcomp_rc.show();
+            } else {
+                dcomp_rc.show_and_focus();
+            }
             return;
         }
     }

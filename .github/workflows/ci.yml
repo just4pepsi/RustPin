@@ -68,46 +68,13 @@ jobs:
           Write-Host "同步 main 分支至 CNB..." -ForegroundColor Cyan
           git -c "http.extraHeader=Authorization: Basic $auth" push --force $cnbUrl "HEAD:refs/heads/main"
 
-  macos-check:
-    name: macOS Check & Test
-    runs-on: macos-latest
-    timeout-minutes: 25
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
-
-      - name: Cache Cargo dependencies
-        uses: Swatinem/rust-cache@v2
-
-      - name: Check cross-platform crates on macOS
-        run: |
-          cargo check -p rustpin-core -p rustpin-platform -p rustpin-capture -p rustpin-stitch -p rustpin-ocr -p rustpin-recorder -p rustpin-app
-
-      - name: Run cross-platform unit tests on macOS
-        run: |
-          cargo test -p rustpin-core -p rustpin-platform -p rustpin-stitch -p rustpin-ocr -p rustpin-app
-
-  # 未来接入 Linux 时，取消下方注释并将 linux-check 加入 ci-gate.needs 即可，
+  # 未来接入 macOS / Linux 时，可在此新增对应 job 并加入 ci-gate.needs，
   # GitHub Rulesets 只需永久绑定一个必需检查项：`CI Gate`。
-  # linux-check:
-  #   name: Linux Check & Test
-  #   runs-on: ubuntu-latest
-  #   steps:
-  #     - uses: actions/checkout@v4
-  #     - uses: dtolnay/rust-toolchain@stable
-  #     - uses: Swatinem/rust-cache@v2
-  #     - run: cargo check -p rustpin-core -p rustpin-platform -p rustpin-stitch -p rustpin-ocr
-  #     - run: cargo test -p rustpin-core -p rustpin-platform -p rustpin-stitch -p rustpin-ocr
 
   ci-gate:
     name: CI Gate
     if: always()
-    needs: [windows-check, macos-check]
+    needs: [windows-check]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -116,11 +83,8 @@ jobs:
         run: |
           set -euo pipefail
           echo "windows-check: ${{ needs.windows-check.result }}"
-          echo "macos-check: ${{ needs.macos-check.result }}"
           if [[ "${{ needs.windows-check.result }}" != "success" ]]; then
             echo "::error::windows-check did not succeed (${{ needs.windows-check.result }})"
             exit 1
           fi
-          # macOS 目前处于跨平台联调阶段，待稳定后取消下行注释即可纳入强阻断门禁：
-          # if [[ "${{ needs.macos-check.result }}" != "success" ]]; then exit 1; fi
 

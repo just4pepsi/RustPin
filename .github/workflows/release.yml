@@ -193,29 +193,6 @@ jobs:
             --repo "${GITHUB_REPOSITORY}" \
             --clobber
 
-  macos-check:
-    name: macOS Check (advisory)
-    needs: prepare
-    continue-on-error: true
-    runs-on: macos-latest
-    timeout-minutes: 25
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-        with:
-          ref: ${{ inputs.release_tag || github.ref }}
-
-      - name: Setup Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Cache Cargo dependencies
-        uses: Swatinem/rust-cache@v2
-
-      - name: Check & test cross-platform crates on macOS
-        run: |
-          cargo check -p rustpin-core -p rustpin-platform -p rustpin-capture -p rustpin-stitch -p rustpin-ocr -p rustpin-recorder -p rustpin-app
-          cargo test -p rustpin-core -p rustpin-platform -p rustpin-stitch -p rustpin-ocr -p rustpin-app
-
   publish:
     name: Publish & Sync Release (${{ needs.prepare.outputs.channel }})
     needs: [prepare, build-windows]

@@ -205,3 +205,131 @@ fn translated_canvas_supports_character_level_selection_and_soft_wrap_join() {
     assert!(flow.select_all());
     assert_eq!(flow.selected_text(), full);
 }
+
+#[test]
+fn per_char_digit_and_ascii_words_do_not_gain_extra_spaces() {
+    // 模拟微信本地 OCR（MMMojo）按单字符返回 words，即使字框之间存在一定间隔，
+    // 复制结果也必须严格与 line.text 一致，不得在连续数字或英文单词内插入空格。
+    let ocr = OcrResult {
+        lines: vec![OcrLine {
+            text: "编号 20261230 Hello World".into(),
+            bounds: PhysicalRect::new(0, 0, 320, 20),
+            words: vec![
+                OcrWord {
+                    text: "编".into(),
+                    bounds: PhysicalRect::new(0, 0, 18, 20),
+                },
+                OcrWord {
+                    text: "号".into(),
+                    bounds: PhysicalRect::new(18, 0, 18, 20),
+                },
+                OcrWord {
+                    text: "2".into(),
+                    bounds: PhysicalRect::new(44, 0, 10, 20),
+                },
+                OcrWord {
+                    text: "0".into(),
+                    bounds: PhysicalRect::new(56, 0, 10, 20),
+                },
+                OcrWord {
+                    text: "2".into(),
+                    bounds: PhysicalRect::new(68, 0, 10, 20),
+                },
+                OcrWord {
+                    text: "6".into(),
+                    bounds: PhysicalRect::new(80, 0, 10, 20),
+                },
+                OcrWord {
+                    text: "1".into(),
+                    bounds: PhysicalRect::new(98, 0, 6, 20),
+                },
+                OcrWord {
+                    text: "2".into(),
+                    bounds: PhysicalRect::new(110, 0, 10, 20),
+                },
+                OcrWord {
+                    text: "3".into(),
+                    bounds: PhysicalRect::new(122, 0, 10, 20),
+                },
+                OcrWord {
+                    text: "0".into(),
+                    bounds: PhysicalRect::new(134, 0, 10, 20),
+                },
+                OcrWord {
+                    text: "H".into(),
+                    bounds: PhysicalRect::new(154, 0, 12, 20),
+                },
+                OcrWord {
+                    text: "e".into(),
+                    bounds: PhysicalRect::new(166, 0, 10, 20),
+                },
+                OcrWord {
+                    text: "l".into(),
+                    bounds: PhysicalRect::new(176, 0, 5, 20),
+                },
+                OcrWord {
+                    text: "l".into(),
+                    bounds: PhysicalRect::new(181, 0, 5, 20),
+                },
+                OcrWord {
+                    text: "o".into(),
+                    bounds: PhysicalRect::new(186, 0, 10, 20),
+                },
+                OcrWord {
+                    text: "W".into(),
+                    bounds: PhysicalRect::new(206, 0, 14, 20),
+                },
+                OcrWord {
+                    text: "o".into(),
+                    bounds: PhysicalRect::new(220, 0, 10, 20),
+                },
+                OcrWord {
+                    text: "r".into(),
+                    bounds: PhysicalRect::new(230, 0, 8, 20),
+                },
+                OcrWord {
+                    text: "l".into(),
+                    bounds: PhysicalRect::new(238, 0, 5, 20),
+                },
+                OcrWord {
+                    text: "d".into(),
+                    bounds: PhysicalRect::new(243, 0, 10, 20),
+                },
+            ],
+        }],
+    };
+
+    let mut flow = OcrTextFlow::from_ocr_result(&ocr, PhysicalPoint::default());
+    assert!(flow.select_all());
+    assert_eq!(flow.selected_text(), "编号 20261230 Hello World");
+
+    // 仅划选连续数字区域，也应得到紧凑的 "20261230"。
+    flow.begin_drag(PhysicalPoint::new(45, 10));
+    flow.update_drag(PhysicalPoint::new(144, 10));
+    flow.end_drag();
+    assert_eq!(flow.selected_text(), "20261230");
+}
+
+#[test]
+fn misaligned_words_fall_back_to_authoritative_line_text() {
+    let ocr = OcrResult {
+        lines: vec![OcrLine {
+            text: "123456".into(),
+            bounds: PhysicalRect::new(0, 0, 90, 20),
+            words: vec![
+                OcrWord {
+                    text: "12".into(),
+                    bounds: PhysicalRect::new(0, 0, 30, 20),
+                },
+                OcrWord {
+                    text: "3".into(),
+                    bounds: PhysicalRect::new(30, 0, 15, 20),
+                },
+            ],
+        }],
+    };
+
+    let mut flow = OcrTextFlow::from_ocr_result(&ocr, PhysicalPoint::default());
+    assert!(flow.select_all());
+    assert_eq!(flow.selected_text(), "123456");
+}

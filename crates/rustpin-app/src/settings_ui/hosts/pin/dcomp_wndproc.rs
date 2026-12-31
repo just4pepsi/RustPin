@@ -7,8 +7,9 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     DefWindowProcW, GetCursorPos, KillTimer, LoadCursorW, SetCursor, HTCLIENT, HTTRANSPARENT,
-    IDC_SIZEALL, WM_CLOSE, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST, WM_RBUTTONUP, WM_SETCURSOR, WM_TIMER,
+    IDC_SIZEALL, WM_CLOSE, WM_ERASEBKGND, WM_IME_SETCONTEXT, WM_KEYDOWN, WM_LBUTTONDBLCLK,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST, WM_RBUTTONUP,
+    WM_SETCURSOR, WM_TIMER,
 };
 
 const WM_MOUSELEAVE: u32 = 0x02A3;
@@ -56,6 +57,7 @@ pub(super) unsafe extern "system" fn pin_wnd_proc(
 
     match msg {
         WM_ERASEBKGND => LRESULT(1),
+        WM_IME_SETCONTEXT => DefWindowProcW(hwnd, msg, wparam, LPARAM(0)),
         WM_NCHITTEST => {
             let sx = (lparam.0 & 0xFFFF) as i16 as i32;
             let sy = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;

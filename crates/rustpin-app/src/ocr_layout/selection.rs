@@ -493,6 +493,11 @@ fn build_line_chars(
     if line_bounds.width == 0 || line_bounds.height == 0 {
         return Vec::new();
     }
+    let trimmed = line.text.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+
     let mut valid_words: Vec<&rustpin_ocr::OcrWord> = line
         .words
         .iter()
@@ -501,54 +506,94 @@ fn build_line_chars(
 
     if !valid_words.is_empty() {
         valid_words.sort_by_key(|w| w.bounds.x);
-        let mut out = Vec::new();
-        let line_h = line_bounds.height as f32;
-        let mut prev_right: Option<i32> = None;
-        let mut prev_last_ch: Option<char> = None;
-
-        for w in valid_words {
-            let wx0 = origin.x + w.bounds.x;
-            let wx1 = (origin.x + w.bounds.right()).max(wx0 + 1);
-            let cur_first_ch = w.text.chars().next();
-
-            if let (Some(pr), Some(prev_ch), Some(cur_ch)) =
-                (prev_right, prev_last_ch, cur_first_ch)
-            {
-                let gap = wx0 - pr;
-                let both_ascii = prev_ch.is_ascii()
-                    && !prev_ch.is_whitespace()
-                    && cur_ch.is_ascii()
-                    && !cur_ch.is_whitespace();
-                let visible_space_gap = gap as f32 >= (line_h * 0.24).max(3.0)
-                    && !prev_ch.is_whitespace()
-                    && !cur_ch.is_whitespace();
-                if both_ascii || visible_space_gap {
-                    let sx0 = pr.min(wx0);
-                    let sx1 = wx0.max(sx0 + 1);
-                    out.push(TextCharSpan {
-                        ch: ' ',
-                        x0: sx0,
-                        x1: sx1,
-                    });
-                }
-            }
-
-            push_subdivided_chars(&mut out, &w.text, wx0, wx1);
-            prev_right = Some(wx1);
-            prev_last_ch = w.text.chars().last();
-        }
-        if !out.is_empty() {
-            return out;
+        if let Some(aligned) = align_line_text_with_words(trimmed, &valid_words, origin) {
+            return aligned;
         }
     }
 
-    let trimmed = line.text.trim();
-    if trimmed.is_empty() {
-        return Vec::new();
-    }
     let mut out = Vec::new();
     push_subdivided_chars(&mut out, trimmed, line_bounds.x, line_bounds.right());
     out
+}
+
+/// 以权威行文本 `trimmed` 为准，将其字符与有序词/字框逐一对齐。
+///
+/// 避免直接拼接词框时对逐字符输出（如本地 MMMojo OCR 的单数字/单字母框）误插空格，
+/// 同时精确保留 `trimmed` 中真实存在的空格位置及其对应水平区间。
+fn align_line_text_with_words(
+    trimmed: &str,
+    valid_words: &[&rustpin_ocr::OcrWord],
+    origin: PhysicalPoint,
+) -> Option<Vec<TextCharSpan>> {
+    let mut word_chars: Vec<TextCharSpan> = Vec::new();
+    let mut tmp = Vec::new();
+    for w in valid_words {
+        tmp.clear();
+        let wx0 = origin.x + w.bounds.x;
+        let wx1 = (origin.x + w.bounds.right()).max(wx0 + 1);
+        push_subdivided_chars(&mut tmp, &w.text, wx0, wx1);
+        for span in tmp.drain(..) {
+            if !span.ch.is_whitespace() {
+                word_chars.push(span);
+            }
+        }
+    }
+
+    let expected_count = trimmed.chars().filter(|c| !c.is_whitespace()).count();
+    if expected_count == 0 || word_chars.len() != expected_count {
+        return None;
+    }
+
+    let mut out: Vec<TextCharSpan> = Vec::with_capacity(trimmed.chars().count());
+    let mut wi = 0usize;
+    let mut pending_spaces = 0usize;
+    for ch in trimmed.chars() {
+        if ch.is_whitespace() {
+            pending_spaces += 1;
+            continue;
+        }
+        let span = word_chars[wi];
+        if span.ch != ch {
+            return None;
+        }
+        wi += 1;
+        if pending_spaces > 0 {
+            if let Some(prev_x1) = out.last().map(|p| p.x1) {
+                push_space_spans(&mut out, pending_spaces, prev_x1, span.x0);
+            }
+            pending_spaces = 0;
+        }
+        out.push(span);
+    }
+
+    (!out.is_empty()).then_some(out)
+}
+
+fn push_space_spans(out: &mut Vec<TextCharSpan>, count: usize, x0: i32, x1: i32) {
+    let sx0 = x0.min(x1);
+    let sx1 = x0.max(x1).max(sx0 + 1);
+    if count == 1 {
+        out.push(TextCharSpan {
+            ch: ' ',
+            x0: sx0,
+            x1: sx1,
+        });
+        return;
+    }
+    let span_w = (sx1 - sx0) as f32;
+    for i in 0..count {
+        let cx0 = sx0 + (span_w * (i as f32 / count as f32)).round() as i32;
+        let cx1 = if i + 1 == count {
+            sx1
+        } else {
+            sx0 + (span_w * ((i + 1) as f32 / count as f32)).round() as i32
+        };
+        out.push(TextCharSpan {
+            ch: ' ',
+            x0: cx0,
+            x1: cx1.max(cx0 + 1),
+        });
+    }
 }
 
 /// 将一段文本按视觉字宽权重切分为连续字符水平区间，保证无间隙且严格覆盖 `[x0, x1]`。

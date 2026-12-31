@@ -122,7 +122,8 @@ pub(in crate::render) fn compute_shortcut_guide_layout(
     if !trans_lbl.is_empty() {
         rows.push((trans_lbl, "识别翻译区域文字"));
     }
-    let pin_lbl = rustpin_platform::format_hotkey_display(&sc.pin);
+    let pin_hk = crate::config::current_pin_hotkey();
+    let pin_lbl = rustpin_platform::format_hotkey_display(&pin_hk);
     if !pin_lbl.is_empty() {
         rows.push((pin_lbl, "贴图"));
     }

@@ -167,6 +167,9 @@ impl AppController {
         if translation_changed {
             settings_ui::sync_quick_translate_config(&self.config.to_translation_config());
         }
+        if hotkeys_changed {
+            config::sync_runtime_pin_hotkey(&self.config.hotkey_pin);
+        }
         if sys_shortcuts_changed {
             config::sync_runtime_system_shortcuts(&self.config.sys_shortcuts);
             if record_ui::is_active() {

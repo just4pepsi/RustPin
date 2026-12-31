@@ -16,9 +16,9 @@ mod toolbar;
 pub use keys::{normalize_theme_color, parse_theme_color};
 pub use migrate::DataDirSwitchOutcome;
 pub use shortcuts::{
-    current_system_shortcuts, find_shortcut_conflict, matches_system_key, matches_system_mouse,
-    reset_global_shortcuts, reset_system_shortcuts, set_shortcut_value, shortcut_meta,
-    sync_runtime_system_shortcuts, SystemShortcuts,
+    current_pin_hotkey, current_system_shortcuts, find_shortcut_conflict, matches_system_key,
+    matches_system_mouse, reset_global_shortcuts, reset_system_shortcuts, set_shortcut_value,
+    shortcut_meta, sync_runtime_pin_hotkey, sync_runtime_system_shortcuts, SystemShortcuts,
 };
 pub use toolbar::{
     current_demo_toolbar_visible_actions, current_record_toolbar_visible_slots,

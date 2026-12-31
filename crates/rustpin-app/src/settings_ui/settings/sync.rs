@@ -480,23 +480,10 @@ pub(in crate::settings_ui) fn sync_shortcuts_to_ui(win: &SettingsWindow, cfg: &A
             &cfg.hotkey_delayed_capture,
         ),
         ("global_fullscreen", "截取全屏", "", &cfg.hotkey_fullscreen),
-        ("global_record", "屏幕录制", "", &cfg.hotkey_record),
-        (
-            "global_demo_canvas",
-            "演示画布",
-            "全屏桌面标注与白板演示",
-            &cfg.hotkey_demo_canvas,
-        ),
-        (
-            "global_image_editor",
-            "图片编辑",
-            "打开独立图像编辑器，支持导入或拖入图片",
-            &cfg.hotkey_image_editor,
-        ),
         (
             "global_pin",
-            "剪贴板贴图",
-            "将剪贴板中的图片、文本或色值贴到桌面",
+            "贴图",
+            "如果有正在截图中的选区，则贴图选区，否则贴图剪贴板内容",
             &cfg.hotkey_pin,
         ),
         (
@@ -510,6 +497,19 @@ pub(in crate::settings_ui) fn sync_shortcuts_to_ui(win: &SettingsWindow, cfg: &A
             "恢复上次关闭的贴图",
             "",
             &cfg.hotkey_restore_pin,
+        ),
+        ("global_record", "屏幕录制", "", &cfg.hotkey_record),
+        (
+            "global_demo_canvas",
+            "演示画布",
+            "全屏桌面标注与白板演示",
+            &cfg.hotkey_demo_canvas,
+        ),
+        (
+            "global_image_editor",
+            "图片编辑",
+            "打开独立图像编辑器，支持导入或拖入图片",
+            &cfg.hotkey_image_editor,
         ),
         (
             "global_open_history",
@@ -530,13 +530,12 @@ pub(in crate::settings_ui) fn sync_shortcuts_to_ui(win: &SettingsWindow, cfg: &A
             &cfg.hotkey_quick_translate,
         ),
     ];
-    let sys_common_rows: [(&str, &str, &str, &str); 6] = [
+    let sys_common_rows: [(&str, &str, &str, &str); 5] = [
+        ("sys_select_all", "全选", "", &sc.select_all),
         ("sys_copy", "复制", "", &sc.copy),
         ("sys_save", "保存", "", &sc.save),
         ("sys_undo", "撤销", "", &sc.undo),
         ("sys_redo", "重做", "", &sc.redo),
-        ("sys_pin", "贴图", "", &sc.pin),
-        ("sys_select_all", "全选", "", &sc.select_all),
     ];
     let sys_capture_rows: [(&str, &str, &str, &str); 9] = [
         (

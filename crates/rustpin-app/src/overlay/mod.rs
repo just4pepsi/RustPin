@@ -246,6 +246,47 @@ impl ActiveOverlay {
         ok
     }
 
+    /// 若当前截图会话存在有效选区（或翻译态选区），提交未完成文字并直接贴图选区；
+    /// 无选区时返回 `false`，交由调用方回退为贴图剪贴板内容。
+    pub fn confirm_pin_if_selected(&self) -> bool {
+        let (ok, should_notify) = if let Ok(mut guard) = self.shared.lock() {
+            let outcome = guard.core.as_mut().and_then(|core| {
+                let outcome = if core.session.ocr_overlay.mode
+                    == crate::session::OcrOverlayMode::Translated
+                    && !core.session.ocr_overlay.selection.is_empty()
+                {
+                    Some(CaptureOutcome::PinTranslatedImage(
+                        core.session.ocr_overlay.selection,
+                    ))
+                } else {
+                    core.session
+                        .selection
+                        .filter(|r| !r.is_empty())
+                        .map(CaptureOutcome::PinImage)
+                };
+                if outcome.is_some() && core.session.canvas.is_editing_text() {
+                    core.session.canvas.commit_text();
+                }
+                outcome
+            });
+            if let Some(outcome) = outcome {
+                guard.finish(outcome);
+                (true, guard.take_done_notification())
+            } else {
+                (false, false)
+            }
+        } else {
+            (false, false)
+        };
+        if ok {
+            crate::settings_ui::close_overlay(self.id);
+            if should_notify {
+                notify_controller_done();
+            }
+        }
+        ok
+    }
+
     pub fn take_result(mut self) -> (CapturedFrame, Option<CaptureOutcome>, AnnotationPrefs, u32) {
         self.closed = true;
         crate::settings_ui::close_overlay(self.id);
