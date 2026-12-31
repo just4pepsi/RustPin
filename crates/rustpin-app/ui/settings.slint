@@ -2,7 +2,10 @@ import { Palette, ToolbarSpec, TooltipHost } from "theme.slint";
 import { ActionButton, NavItem, Tag } from "components/common.slint";
 import { SelectOption } from "components/inputs.slint";
 import { SystemPage } from "pages/system_page.slint";
-import { AppearancePage, ToolbarSlotItem } from "pages/appearance/appearance_page.slint";
+import {
+    AppearancePage,
+    ToolbarSlotItem,
+} from "pages/appearance/appearance_page.slint";
 import { SavePage } from "pages/save_page.slint";
 import { OcrPage } from "pages/ocr_page.slint";
 import { TranslatePage } from "pages/translate_page.slint";
@@ -119,12 +122,12 @@ export component SettingsWindow inherits Window {
     property <image> current-app-icon: root.app-icon-key == "custom" && root.has-custom-icon
         ? root.icon-custom-preview
         : (root.app-icon-key == "stack"
-            ? @image-url("@/assets/app_icons/stack.svg")
-            : (root.app-icon-key == "r_blue"
-                ? @image-url("@/assets/app_icons/r_rustpin.svg")
-                : (Palette.dark
-                    ? @image-url("@/assets/app_icons/default_dark.svg")
-                    : @image-url("@/assets/icon.svg"))));
+        ? @image-url("@/assets/app_icons/stack.svg")
+        : (root.app-icon-key == "r_blue"
+        ? @image-url("@/assets/app_icons/r_rustpin.svg")
+        : (Palette.dark
+        ? @image-url("@/assets/app_icons/default_dark.svg")
+        : @image-url("@/assets/icon.svg"))));
     in-out property <string> pin-border-color: "";
     in-out property <string> pin-border-color-input: "#2589FF";
     in-out property <float> pin-border-hue: 212.0;
@@ -362,7 +365,7 @@ export component SettingsWindow inherits Window {
                     }
 
                     Text {
-                        text: "配置中心";
+                        text: "设置";
                         font-size: 12px;
                         color: Palette.text-muted;
                     }
