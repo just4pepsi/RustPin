@@ -3,16 +3,20 @@ use std::path::Path;
 
 use rustpin_core::CapturedFrame;
 use tracing::warn;
-use windows::core::HSTRING;
+use windows::core::{Interface, GUID, HSTRING, VARIANT};
 use windows::Win32::Media::MediaFoundation::{
-    IMFSinkWriter, MFAudioFormat_AAC, MFAudioFormat_PCM, MFCreateAttributes, MFCreateMediaType,
-    MFCreateMemoryBuffer, MFCreateSample, MFCreateSinkWriterFromURL, MFMediaType_Audio,
-    MFMediaType_Video, MFShutdown, MFStartup, MFVideoFormat_H264, MFVideoFormat_NV12,
-    MFVideoInterlace_Progressive, MFSTARTUP_NOSOCKET, MF_MT_ALL_SAMPLES_INDEPENDENT,
-    MF_MT_AUDIO_AVG_BYTES_PER_SECOND, MF_MT_AUDIO_BITS_PER_SAMPLE, MF_MT_AUDIO_BLOCK_ALIGNMENT,
-    MF_MT_AUDIO_NUM_CHANNELS, MF_MT_AUDIO_SAMPLES_PER_SECOND, MF_MT_AVG_BITRATE, MF_MT_FRAME_RATE,
-    MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE, MF_MT_MPEG2_PROFILE,
-    MF_MT_PIXEL_ASPECT_RATIO, MF_MT_SUBTYPE, MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, MF_VERSION,
+    eAVEncCommonRateControlMode_Quality, eAVEncH264VProfile_High, CODECAPI_AVEncCommonMaxBitRate,
+    CODECAPI_AVEncCommonQuality, CODECAPI_AVEncCommonQualityVsSpeed,
+    CODECAPI_AVEncCommonRateControlMode, CODECAPI_AVEncH264CABACEnable, CODECAPI_AVEncMPVGOPSize,
+    ICodecAPI, IMFAttributes, IMFSinkWriter, MFAudioFormat_AAC, MFAudioFormat_PCM,
+    MFCreateAttributes, MFCreateMediaType, MFCreateMemoryBuffer, MFCreateSample,
+    MFCreateSinkWriterFromURL, MFMediaType_Audio, MFMediaType_Video, MFShutdown, MFStartup,
+    MFVideoFormat_H264, MFVideoFormat_NV12, MFVideoInterlace_Progressive, MFSTARTUP_NOSOCKET,
+    MF_MT_ALL_SAMPLES_INDEPENDENT, MF_MT_AUDIO_AVG_BYTES_PER_SECOND, MF_MT_AUDIO_BITS_PER_SAMPLE,
+    MF_MT_AUDIO_BLOCK_ALIGNMENT, MF_MT_AUDIO_NUM_CHANNELS, MF_MT_AUDIO_SAMPLES_PER_SECOND,
+    MF_MT_AVG_BITRATE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE,
+    MF_MT_MPEG2_PROFILE, MF_MT_PIXEL_ASPECT_RATIO, MF_MT_SUBTYPE,
+    MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, MF_VERSION,
 };
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
 
@@ -20,9 +24,32 @@ use crate::audio::{
     AudioCapturer, AudioSource, AUDIO_BITS_PER_SAMPLE, AUDIO_CHANNELS, AUDIO_SAMPLE_RATE,
 };
 
-const H264_PROFILE_MAIN: u32 = 77;
+const H264_PROFILE_HIGH: u32 = eAVEncH264VProfile_High.0 as u32;
+/// 质量优先 VBR 目标质量（0..=100；70 为 MF 默认，65 在文字清晰度与体积间更均衡）。
+const H264_VBR_QUALITY: u32 = 65;
+/// 压缩率与编码速度折中值（0..=100）。
+const H264_QUALITY_VS_SPEED: u32 = 50;
+/// 1080p @ 30fps 桌面录屏参考码率（bps），同时作为不支持 Quality VBR 的硬件编码器回退目标。
+const REF_1080P_30FPS_BITRATE: f64 = 2_000_000.0;
+const REF_1080P_PIXELS: f64 = 1920.0 * 1080.0;
 const HNS_PER_MS: i64 = 10_000;
 const HNS_PER_SEC: i64 = 10_000_000;
+
+/// 按桌面录屏特性计算 H.264 参考平均码率（bps）。
+///
+/// 桌面画面帧间冗余高，码率随像素数线性缩放、随帧率按 `sqrt(fps)` 亚线性缩放，
+/// 避免高帧率或大分辨率下线性膨胀导致成片体积过大。
+pub fn calc_video_bitrate(width: u32, height: u32, fps: u32) -> u32 {
+    let pixels = (width as f64) * (height as f64);
+    let fps_scale = (fps.clamp(5, 60) as f64 / 30.0).sqrt();
+    let raw = REF_1080P_30FPS_BITRATE * (pixels / REF_1080P_PIXELS) * fps_scale;
+    (raw.round() as u64).clamp(250_000, 8_000_000) as u32
+}
+
+/// 计算 H.264 关键帧间隔（GOP 帧数）：约每 4 秒一个 IDR 帧，兼顾静止画面压缩率与拖拽定位响应。
+pub fn calc_gop_size(fps: u32) -> u32 {
+    fps.clamp(5, 60).saturating_mul(4).clamp(30, 240)
+}
 
 #[inline]
 const fn pack_u64(high: u32, low: u32) -> u64 {
@@ -262,9 +289,9 @@ impl Mp4Recorder {
         let writer = MFCreateSinkWriterFromURL(&url, None, attributes.as_ref())
             .map_err(|e| io::Error::other(format!("MFCreateSinkWriterFromURL failed: {e}")))?;
 
-        // 1. 视频输出轨（H.264）
-        let bitrate =
-            ((width as u64 * height as u64 * fps as u64) / 4).clamp(1_500_000, 12_000_000) as u32;
+        // 1. 视频输出轨（H.264 High Profile + 按桌面录屏优化的码率）
+        let bitrate = calc_video_bitrate(width, height, fps);
+        let gop_size = calc_gop_size(fps);
         let out_video = MFCreateMediaType()
             .map_err(|e| io::Error::other(format!("MFCreateMediaType failed: {e}")))?;
         out_video
@@ -277,13 +304,13 @@ impl Mp4Recorder {
             .and_then(|_| out_video.SetUINT64(&MF_MT_FRAME_SIZE, pack_u64(width, height)))
             .and_then(|_| out_video.SetUINT64(&MF_MT_FRAME_RATE, pack_u64(fps, 1)))
             .and_then(|_| out_video.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, pack_u64(1, 1)))
-            .and_then(|_| out_video.SetUINT32(&MF_MT_MPEG2_PROFILE, H264_PROFILE_MAIN))
+            .and_then(|_| out_video.SetUINT32(&MF_MT_MPEG2_PROFILE, H264_PROFILE_HIGH))
             .map_err(|e| io::Error::other(format!("config H.264 output type failed: {e}")))?;
         let video_stream = writer
             .AddStream(&out_video)
             .map_err(|e| io::Error::other(format!("AddStream(H.264) failed: {e}")))?;
 
-        // 2. 视频输入格式（NV12）
+        // 2. 视频输入格式（NV12）+ 质量优先 VBR 编码参数
         let in_video = MFCreateMediaType()
             .map_err(|e| io::Error::other(format!("MFCreateMediaType(NV12) failed: {e}")))?;
         in_video
@@ -296,9 +323,16 @@ impl Mp4Recorder {
             .and_then(|_| in_video.SetUINT64(&MF_MT_FRAME_RATE, pack_u64(fps, 1)))
             .and_then(|_| in_video.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, pack_u64(1, 1)))
             .map_err(|e| io::Error::other(format!("config NV12 input type failed: {e}")))?;
-        writer
-            .SetInputMediaType(video_stream, &in_video, None)
-            .map_err(|e| io::Error::other(format!("SetInputMediaType(NV12) failed: {e}")))?;
+
+        let enc_params = build_h264_encoding_params(bitrate, gop_size);
+        if let Err(err) = writer.SetInputMediaType(video_stream, &in_video, enc_params.as_ref()) {
+            warn!("SetInputMediaType with VBR params failed, retrying default params: {err}");
+            writer
+                .SetInputMediaType(video_stream, &in_video, None)
+                .map_err(|e| io::Error::other(format!("SetInputMediaType(NV12) failed: {e}")))?;
+        }
+        // 通过 ICodecAPI 逐项补充配置（包括需要 VT_BOOL 的 CABAC 开关），单项不支持时静默跳过。
+        configure_h264_codec_api(&writer, video_stream, bitrate, gop_size);
 
         // 3. 可选音频轨（AAC 128 kbps / PCM 48kHz 16-bit 双声道）
         let mut audio_stream = None;
@@ -510,4 +544,85 @@ unsafe fn write_mf_buffer(
         .WriteSample(stream_idx, &sample)
         .map_err(|e| io::Error::other(format!("WriteSample failed: {e}")))?;
     Ok(())
+}
+
+/// 构造传给 `SetInputMediaType` 的 H.264 编码属性集（质量优先 VBR + 长 GOP）。
+unsafe fn build_h264_encoding_params(bitrate: u32, gop_size: u32) -> Option<IMFAttributes> {
+    let mut attrs = None;
+    MFCreateAttributes(&mut attrs, 5).ok()?;
+    let attrs = attrs?;
+    let max_bitrate = bitrate.saturating_mul(2).clamp(500_000, 12_000_000);
+    let _ = attrs.SetUINT32(
+        &CODECAPI_AVEncCommonRateControlMode,
+        eAVEncCommonRateControlMode_Quality.0 as u32,
+    );
+    let _ = attrs.SetUINT32(&CODECAPI_AVEncCommonQuality, H264_VBR_QUALITY);
+    let _ = attrs.SetUINT32(&CODECAPI_AVEncCommonMaxBitRate, max_bitrate);
+    let _ = attrs.SetUINT32(&CODECAPI_AVEncMPVGOPSize, gop_size);
+    let _ = attrs.SetUINT32(&CODECAPI_AVEncCommonQualityVsSpeed, H264_QUALITY_VS_SPEED);
+    Some(attrs)
+}
+
+/// 通过 `ICodecAPI` 向底层 H.264 MFT 逐项下发高压缩参数（含需 `VT_BOOL` 的 CABAC 开关）。
+unsafe fn configure_h264_codec_api(
+    writer: &IMFSinkWriter,
+    video_stream: u32,
+    bitrate: u32,
+    gop_size: u32,
+) {
+    let mut raw: *mut std::ffi::c_void = std::ptr::null_mut();
+    let guid_null = GUID::zeroed();
+    if writer
+        .GetServiceForStream(video_stream, &guid_null, &ICodecAPI::IID, &mut raw)
+        .is_err()
+        || raw.is_null()
+    {
+        return;
+    }
+    let codec = ICodecAPI::from_raw(raw);
+    let max_bitrate = bitrate.saturating_mul(2).clamp(500_000, 12_000_000);
+
+    let _ = codec.SetValue(
+        &CODECAPI_AVEncCommonRateControlMode,
+        &VARIANT::from(eAVEncCommonRateControlMode_Quality.0 as u32),
+    );
+    let _ = codec.SetValue(
+        &CODECAPI_AVEncCommonQuality,
+        &VARIANT::from(H264_VBR_QUALITY),
+    );
+    let _ = codec.SetValue(&CODECAPI_AVEncCommonMaxBitRate, &VARIANT::from(max_bitrate));
+    let _ = codec.SetValue(&CODECAPI_AVEncMPVGOPSize, &VARIANT::from(gop_size));
+    let _ = codec.SetValue(
+        &CODECAPI_AVEncCommonQualityVsSpeed,
+        &VARIANT::from(H264_QUALITY_VS_SPEED),
+    );
+    // CABAC 熵编码相较 CAVLC 可在同等画质下再省约 15%–25% 码率，且需显式传 VT_BOOL。
+    let _ = codec.SetValue(&CODECAPI_AVEncH264CABACEnable, &VARIANT::from(true));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{calc_gop_size, calc_video_bitrate};
+
+    #[test]
+    fn bitrate_scales_sublinearly_with_fps_and_linearly_with_area() {
+        let br_1080_15 = calc_video_bitrate(1920, 1080, 15);
+        let br_1080_30 = calc_video_bitrate(1920, 1080, 30);
+        let br_1080_60 = calc_video_bitrate(1920, 1080, 60);
+        assert_eq!(br_1080_30, 2_000_000);
+        assert!(br_1080_15 < br_1080_30 && br_1080_15 > 1_200_000);
+        assert!(br_1080_60 > br_1080_30 && br_1080_60 < 3_000_000);
+
+        // 小区域与 4K 均落在合理上下界内
+        assert_eq!(calc_video_bitrate(320, 240, 15), 250_000);
+        assert_eq!(calc_video_bitrate(3840, 2160, 60), 8_000_000);
+    }
+
+    #[test]
+    fn gop_size_targets_four_seconds_with_bounds() {
+        assert_eq!(calc_gop_size(15), 60);
+        assert_eq!(calc_gop_size(30), 120);
+        assert_eq!(calc_gop_size(60), 240);
+        assert_eq!(calc_gop_size(5), 30);
+    }
 }

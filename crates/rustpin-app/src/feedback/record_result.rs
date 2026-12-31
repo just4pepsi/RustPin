@@ -81,7 +81,7 @@ pub(crate) fn prompt_move_recording_as(
     let default_name = src_path
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| format!("RustPin_Record.{def_ext}"));
+        .unwrap_or_else(|| format!("RustPin.{def_ext}"));
     let initial_dir = src_path.parent();
 
     let Some(dest_path) = rustpin_platform::save_file_dialog(

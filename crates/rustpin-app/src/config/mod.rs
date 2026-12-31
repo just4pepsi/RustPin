@@ -681,7 +681,7 @@ impl AppConfig {
     /// 按当前命名模板生成录屏成品文件名（不含目录）。
     pub fn format_record_filename(&self, ext: &str) -> String {
         let stem = self.render_save_name_stem();
-        format!("{stem}_Record.{ext}")
+        format!("{stem}.{ext}")
     }
 
     fn render_save_name_stem(&self) -> String {
