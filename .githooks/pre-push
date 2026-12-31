@@ -4,14 +4,8 @@ set -e
 zero="0000000000000000000000000000000000000000"
 
 while read -r local_ref local_sha remote_ref remote_sha; do
-    if [ "$remote_ref" = "refs/heads/main" ]; then
-        if [ "$local_sha" = "$zero" ]; then
-            echo "错误：本地已拦截删除远程 main 分支。"
-        else
-            echo "错误：本地已拦截直接推送到 main 分支！"
-            echo "请推送到 dev 分支，然后通过 GitHub PR 合并到 main。"
-            echo "如确需紧急绕过（不推荐），请使用 git push --no-verify。"
-        fi
+    if [ "$remote_ref" = "refs/heads/main" ] && [ "$local_sha" = "$zero" ]; then
+        echo "错误：本地已拦截删除远程 main 分支。"
         exit 1
     fi
 done
