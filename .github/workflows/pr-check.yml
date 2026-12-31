@@ -1,7 +1,7 @@
 name: PR Check
 
 # 轻量、零密钥、确定性的 PR 规范门禁：
-# 仅通过只读事件载荷校验目标分支、Conventional Commits 标题与描述完整性，不检出 PR 代码。
+# 仅通过只读事件载荷校验目标分支、中文类型前缀标题与描述完整性，不检出 PR 代码。
 on:
   pull_request:
     branches: [ dev, main, "release/**" ]
@@ -46,7 +46,7 @@ jobs:
               }
             }
 
-            // 2. PR 标题 Conventional Commits 校验（与 rustpin-commit 规范一致）
+            // 2. PR 标题中文类型前缀校验（与 rustpin-commit 规范一致）
             const isSyncPr =
               sameRepo &&
               (
@@ -54,17 +54,17 @@ jobs:
                 (baseRef === 'dev' && headRef === 'main')
               );
             const isDependabot = author === 'dependabot[bot]';
-            const conventionalRe =
-              /^(feat|fix|perf|refactor|style|docs|test|ci|build|chore)(\([a-z0-9._/-]+\))?!?: \S/;
+            const titleRe =
+              /^(新增|修复|优化|重构|样式|文档|测试|流水线|构建|发布)(：|: )\S/;
             const syncTitleRe = /^(Merge\b|Release\b)/i;
 
-            if (!isDependabot && !conventionalRe.test(title) && !(isSyncPr && syncTitleRe.test(title))) {
+            if (!isDependabot && !titleRe.test(title) && !(isSyncPr && syncTitleRe.test(title))) {
               errors.push(
-                `PR 标题不符合 Conventional Commits 规范：\`${title}\`\n` +
-                `  格式要求：<type>[(scope)]: <中文简明摘要>（英文小写前缀 + 半角冒号空格）\n` +
-                `  允许 type：feat | fix | perf | refactor | style | docs | test | ci | build | chore\n` +
-                `  推荐 scope：capture | canvas | pin | ocr | stitch | record | settings | updater | platform | release | ci | docs\n` +
-                `  正确示例：fix(stitch): 修复自动滚动长截图拼接残影`
+                `PR 标题不符合提交规范：\`${title}\`\n` +
+                `  格式要求：<类型>：<中文简明摘要>（仅使用中文类型前缀，推荐使用中文冒号 \`：\`）\n` +
+                `  允许类型：新增 | 修复 | 优化 | 重构 | 样式 | 文档 | 测试 | 流水线 | 构建 | 发布\n` +
+                `  正确示例：修复：自动滚动长截图拼接残影\n` +
+                `  禁止使用英文前缀（如 feat: / fix: / chore:）`
               );
             } else if (/[。.]$/.test(title)) {
               core.warning('建议 PR 标题末尾不加句号，以保持提交历史简洁一致。');

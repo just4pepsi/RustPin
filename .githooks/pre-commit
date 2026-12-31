@@ -1,0 +1,61 @@
+#!/bin/sh
+set -e
+
+repo_root=$(git rev-parse --show-toplevel)
+git_dir=$(git rev-parse --git-dir)
+branch=$(git rev-parse --abbrev-ref HEAD)
+
+# 1. 禁止在 main 分支直接提交（允许 merge 解决冲突后的合并提交）
+if [ "$branch" = "main" ] && [ ! -f "$git_dir/MERGE_HEAD" ]; then
+    echo "错误：禁止在 main 分支直接提交！"
+    echo "请切换到 dev 或功能分支提交，再通过 PR 合并到 main。"
+    echo "如确需紧急绕过（不推荐），请使用 git commit --no-verify。"
+    exit 1
+fi
+
+# 2. 格式化已暂存的 Rust 文件
+rs_files=$(git diff --cached --name-only --diff-filter=ACMR -- '*.rs')
+if [ -n "$rs_files" ]; then
+    if command -v rustfmt >/dev/null 2>&1; then
+        echo "$rs_files" | while IFS= read -r file; do
+            [ -f "$file" ] || continue
+            rustfmt --config-path "$repo_root/rustfmt.toml" "$file"
+            git add -- "$file"
+        done
+    else
+        echo "警告：未找到 rustfmt，跳过 Rust 代码格式化。"
+    fi
+fi
+
+# 3. 格式化已暂存的 Slint 文件
+slint_files=$(git diff --cached --name-only --diff-filter=ACMR -- '*.slint')
+if [ -n "$slint_files" ]; then
+    slint_lsp=""
+    if command -v slint-lsp >/dev/null 2>&1; then
+        slint_lsp=$(command -v slint-lsp)
+    else
+        # 自动查找 VS Code Slint 扩展内置的 slint-lsp（兼容 Windows / macOS / Linux 与扩展升级）
+        for candidate in \
+            "$HOME/.vscode/extensions"/slint.slint-*/bin/slint-lsp-x86_64-pc-windows-msvc.exe \
+            "$HOME/.vscode/extensions"/slint.slint-*/bin/slint-lsp-aarch64-pc-windows-msvc.exe \
+            "$HOME/.vscode/extensions"/slint.slint-*/bin/slint-lsp-x86_64-unknown-linux-gnu \
+            "$HOME/.vscode/extensions"/slint.slint-*/bin/"Slint Live Preview.app"/Contents/MacOS/slint-lsp
+        do
+            if [ -x "$candidate" ]; then
+                slint_lsp="$candidate"
+            fi
+        done
+    fi
+
+    if [ -n "$slint_lsp" ]; then
+        echo "$slint_files" | while IFS= read -r file; do
+            [ -f "$file" ] || continue
+            "$slint_lsp" format -i "$file"
+            git add -- "$file"
+        done
+    else
+        echo "警告：未找到 slint-lsp，跳过 Slint 代码格式化（可安装 VS Code Slint 扩展或 cargo install slint-lsp）。"
+    fi
+fi
+
+exit 0
