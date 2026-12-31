@@ -148,7 +148,7 @@ pub(super) unsafe fn draw_vector_item_d2d(
                 .round()
                 .clamp(11.0, 48.0);
             if let Some((layout, left, top, tw, th)) =
-                create_canvas_text_layout(dwrite, &label, font_px, true, false, None)
+                create_canvas_text_layout(dwrite, &label, font_px, "", true, false, None)
             {
                 set_text_mode(font_px);
                 brush.SetColor(&rgba_to_d2d(text_color));
@@ -169,6 +169,7 @@ pub(super) unsafe fn draw_vector_item_d2d(
             text,
             color,
             font_size,
+            font_family,
             bold,
             italic,
             outline,
@@ -184,6 +185,7 @@ pub(super) unsafe fn draw_vector_item_d2d(
                 text,
                 *color,
                 *font_size,
+                font_family,
                 *bold,
                 *italic,
                 *outline,
@@ -688,6 +690,7 @@ pub(super) unsafe fn draw_text_d2d(
     text: &str,
     color: Rgba,
     font_size: u32,
+    font_family: &str,
     bold: bool,
     italic: bool,
     outline: bool,
@@ -698,9 +701,15 @@ pub(super) unsafe fn draw_text_d2d(
     }
     let font_px = font_size.max(10) as f32;
     let inner_max = text_inner_wrap_width(max_width);
-    let Some((layout, _, _, _, _)) =
-        create_canvas_text_layout(dwrite, text, font_px, bold, italic, Some(inner_max))
-    else {
+    let Some((layout, _, _, _, _)) = create_canvas_text_layout(
+        dwrite,
+        text,
+        font_px,
+        font_family,
+        bold,
+        italic,
+        Some(inner_max),
+    ) else {
         return;
     };
     let draw_x = (pos.x + TEXT_BOX_PAD_X - origin.x) as f32;

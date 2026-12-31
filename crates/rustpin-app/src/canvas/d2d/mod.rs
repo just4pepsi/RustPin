@@ -459,6 +459,7 @@ pub(super) fn render_canvas_d2d(
                         &display,
                         edit.color,
                         edit.font_size,
+                        &edit.font_family,
                         edit.bold,
                         edit.italic,
                         edit.outline,

@@ -494,6 +494,9 @@ impl AppConfig {
                         cfg.annotation.text_size = n.clamp(12, 80);
                     }
                 }
+                "anno_text_font" => {
+                    cfg.annotation.text_font = unescape_toml(val);
+                }
                 "anno_text_bold" => {
                     if let Ok(b) = val.parse::<bool>() {
                         cfg.annotation.text_bold = b;

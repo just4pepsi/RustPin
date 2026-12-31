@@ -76,6 +76,26 @@ impl CaptureSession {
                     items,
                 })
             }
+            StylePopover::FontFamily => {
+                let picker = self.font_picker.as_ref()?;
+                let btn_rect = bar
+                    .items
+                    .iter()
+                    .find(|it| it.widget == StyleWidget::FontFamilyBtn)
+                    .map(|it| it.rect)
+                    .unwrap_or(bar.bar_rect);
+                let layout = super::super::font_list_popup_layout(btn_rect, mb, scale, picker);
+                Some(PopupLayout::FontList {
+                    rect: layout.rect,
+                    scale: layout.scale,
+                    items: layout.items,
+                    scroll_offset: layout.scroll_offset,
+                    total_count: layout.total_count,
+                    max_visible: layout.max_visible,
+                    highlight_idx: layout.highlight_idx,
+                    hovered_idx: layout.hovered_idx,
+                })
+            }
             StylePopover::StepFormat => {
                 let pad = (6.0 * scale).round() as i32;
                 let iw = (96.0 * scale).round() as i32;

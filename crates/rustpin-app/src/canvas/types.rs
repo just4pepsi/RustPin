@@ -176,6 +176,7 @@ pub fn compute_text_box_rect(
     fixed_width: bool,
     text: &str,
     font_size: u32,
+    font_family: &str,
     bold: bool,
     italic: bool,
     with_caret: bool,
@@ -192,8 +193,14 @@ pub fn compute_text_box_rect(
     } else {
         text.to_string()
     };
-    let (tw, th) =
-        crate::text::measure_canvas_text(&sample, font_px, bold, italic, Some(inner_max));
+    let (tw, th) = crate::text::measure_canvas_text(
+        &sample,
+        font_px,
+        font_family,
+        bold,
+        italic,
+        Some(inner_max),
+    );
     let min_h = (font_px * 1.32).ceil() as u32 + (TEXT_BOX_PAD_Y * 2) as u32;
     let box_h = (th.ceil() as u32 + (TEXT_BOX_PAD_Y * 2) as u32).max(min_h);
     let extra_italic = if italic {
@@ -221,6 +228,7 @@ pub struct TextEdit {
     pub text: String,
     pub color: Rgba,
     pub font_size: u32,
+    pub font_family: String,
     pub bold: bool,
     pub italic: bool,
     pub outline: bool,
@@ -236,6 +244,7 @@ impl TextEdit {
             self.fixed_width,
             &self.text,
             self.font_size,
+            &self.font_family,
             self.bold,
             self.italic,
             true,
@@ -400,6 +409,7 @@ pub enum Annotation {
         text: String,
         color: Rgba,
         font_size: u32,
+        font_family: String,
         bold: bool,
         italic: bool,
         outline: bool,
@@ -483,6 +493,7 @@ impl Annotation {
                 fixed_width,
                 text,
                 font_size,
+                font_family,
                 bold,
                 italic,
                 ..
@@ -493,6 +504,7 @@ impl Annotation {
                     *fixed_width,
                     text,
                     *font_size,
+                    font_family,
                     *bold,
                     *italic,
                     false,
@@ -546,6 +558,7 @@ impl Annotation {
                 fixed_width,
                 text,
                 font_size,
+                font_family,
                 bold,
                 italic,
                 ..
@@ -555,6 +568,7 @@ impl Annotation {
                 *fixed_width,
                 text,
                 *font_size,
+                font_family,
                 *bold,
                 *italic,
                 false,

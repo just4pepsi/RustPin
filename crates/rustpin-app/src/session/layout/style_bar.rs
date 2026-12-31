@@ -96,6 +96,10 @@ impl CaptureSession {
                 push_colors(&mut specs);
             }
             ToolKind::Text => {
+                specs.push(Some((
+                    StyleWidget::FontFamilyBtn,
+                    (144.0 * scale).round() as i32,
+                )));
                 specs.push(Some((StyleWidget::TextBold, sq)));
                 specs.push(Some((StyleWidget::TextItalic, sq)));
                 specs.push(Some((StyleWidget::TextOutline, sq)));
@@ -252,6 +256,42 @@ impl CaptureSession {
         })
     }
 
+    /// 根据拖拽中的指针 Y 坐标更新字体下拉列表滚动偏移。
+    pub(in crate::session) fn update_font_scroll_from_y(
+        &mut self,
+        pointer_y: i32,
+        grab_offset_y: i32,
+    ) {
+        if let Some(PopupLayout::FontList {
+            rect,
+            scale,
+            scroll_offset,
+            total_count,
+            max_visible,
+            ..
+        }) = self.popup_layout()
+        {
+            if let Some((hit_track, vis_thumb)) = crate::session::font_list_scrollbar_rects(
+                rect,
+                scale,
+                scroll_offset,
+                total_count,
+                max_visible,
+            ) {
+                if let Some(picker) = self.font_picker.as_mut() {
+                    picker.set_scroll_from_y(
+                        pointer_y,
+                        hit_track.y,
+                        hit_track.height as i32,
+                        vis_thumb.height as i32,
+                        grab_offset_y,
+                        total_count,
+                    );
+                }
+            }
+        }
+    }
+
     pub fn update_slider_from_x(&mut self, target: SliderTarget, x: i32) {
         if target == SliderTarget::MosaicStrength {
             if let Some(bar) = self.style_bar_layout() {
@@ -304,6 +344,30 @@ impl CaptureSession {
                 PopupLayout::ArrowStyles { items, .. } => {
                     if let Some((st, _)) = items.iter().find(|(_, r)| r.contains(pt)) {
                         return Some(StyleAction::SelectArrowStyle(*st));
+                    }
+                }
+                PopupLayout::FontList {
+                    rect,
+                    scale,
+                    items,
+                    scroll_offset,
+                    total_count,
+                    max_visible,
+                    ..
+                } => {
+                    if let Some((hit_track, _)) = crate::session::font_list_scrollbar_rects(
+                        rect,
+                        scale,
+                        scroll_offset,
+                        total_count,
+                        max_visible,
+                    ) {
+                        if hit_track.contains(pt) {
+                            return Some(StyleAction::DragFontScroll);
+                        }
+                    }
+                    if let Some((_, fam, _, _)) = items.iter().find(|(_, _, _, r)| r.contains(pt)) {
+                        return Some(StyleAction::SelectFont(fam.clone()));
                     }
                 }
                 PopupLayout::StepFormats { items, .. } => {
@@ -372,6 +436,10 @@ impl CaptureSession {
                 self.canvas.set_arrow_style(st);
                 self.style_popover = StylePopover::None;
             }
+            StyleAction::SelectFont(family) => {
+                self.canvas.set_text_font(family);
+                self.close_font_picker();
+            }
             StyleAction::SelectStepFormat(fmt) => {
                 self.canvas.set_step_format(fmt);
                 self.style_popover = StylePopover::None;
@@ -390,6 +458,42 @@ impl CaptureSession {
                 self.drag = DragMode::Sliding(target);
                 self.update_slider_from_x(target, pt.x);
             }
+            StyleAction::DragFontScroll => {
+                if let Some(PopupLayout::FontList {
+                    rect,
+                    scale,
+                    scroll_offset,
+                    total_count,
+                    max_visible,
+                    ..
+                }) = self.popup_layout()
+                {
+                    if let Some((hit_track, vis_thumb)) = crate::session::font_list_scrollbar_rects(
+                        rect,
+                        scale,
+                        scroll_offset,
+                        total_count,
+                        max_visible,
+                    ) {
+                        let grab_offset_y = if pt.y >= vis_thumb.y && pt.y < vis_thumb.bottom() {
+                            pt.y - vis_thumb.y
+                        } else {
+                            vis_thumb.height as i32 / 2
+                        };
+                        self.drag = DragMode::ScrollingFontList { grab_offset_y };
+                        if let Some(picker) = self.font_picker.as_mut() {
+                            picker.set_scroll_from_y(
+                                pt.y,
+                                hit_track.y,
+                                hit_track.height as i32,
+                                vis_thumb.height as i32,
+                                grab_offset_y,
+                                total_count,
+                            );
+                        }
+                    }
+                }
+            }
             StyleAction::Widget(w) => match w {
                 StyleWidget::ShapeRect => {
                     self.canvas.set_shape_kind(ShapeKind::Rect);
@@ -407,6 +511,7 @@ impl CaptureSession {
                     toggle_pop(&mut self.style_popover, StylePopover::ArrowStyle)
                 }
                 StyleWidget::ThicknessBtn | StyleWidget::FontSizeBtn | StyleWidget::StepSizeBtn => {
+                    self.close_font_picker();
                     // 悬浮已自动展开滑块，点击按钮时保持展开而非立即收起，便于用户点击或滚轮微调。
                     self.style_popover = StylePopover::Slider(SliderTarget::MainSize);
                 }
@@ -414,9 +519,27 @@ impl CaptureSession {
                     &mut self.style_popover,
                     StylePopover::Slider(SliderTarget::CornerRadius),
                 ),
-                StyleWidget::TextBold => self.canvas.toggle_text_bold(),
-                StyleWidget::TextItalic => self.canvas.toggle_text_italic(),
-                StyleWidget::TextOutline => self.canvas.toggle_text_outline(),
+                StyleWidget::FontFamilyBtn => {
+                    if self.is_font_picker_open() {
+                        if let Some(p) = self.font_picker.as_mut() {
+                            p.select_all_query();
+                        }
+                    } else {
+                        self.open_font_picker();
+                    }
+                }
+                StyleWidget::TextBold => {
+                    self.close_font_picker();
+                    self.canvas.toggle_text_bold();
+                }
+                StyleWidget::TextItalic => {
+                    self.close_font_picker();
+                    self.canvas.toggle_text_italic();
+                }
+                StyleWidget::TextOutline => {
+                    self.close_font_picker();
+                    self.canvas.toggle_text_outline();
+                }
                 StyleWidget::WatermarkTextPill => {
                     self.canvas.ensure_watermark();
                     self.canvas.editing_watermark = !self.canvas.editing_watermark;
@@ -518,6 +641,42 @@ impl CaptureSession {
             .map(|it| it.widget);
         self.hovered_style = hovered;
 
+        if self.is_font_picker_open() {
+            let next_hov = if let Some(PopupLayout::FontList {
+                rect,
+                scale,
+                items,
+                scroll_offset,
+                total_count,
+                max_visible,
+                ..
+            }) = self.popup_layout()
+            {
+                let on_scrollbar = crate::session::font_list_scrollbar_rects(
+                    rect,
+                    scale,
+                    scroll_offset,
+                    total_count,
+                    max_visible,
+                )
+                .is_some_and(|(hit_track, _)| hit_track.contains(pt));
+                if on_scrollbar {
+                    None
+                } else {
+                    items
+                        .iter()
+                        .find(|(_, _, _, r)| r.contains(pt))
+                        .map(|(abs_idx, _, _, _)| *abs_idx)
+                }
+            } else {
+                None
+            };
+            if let Some(picker) = self.font_picker.as_mut() {
+                picker.hovered_idx = next_hov;
+            }
+            return;
+        }
+
         match hovered {
             Some(
                 StyleWidget::ThicknessBtn | StyleWidget::FontSizeBtn | StyleWidget::StepSizeBtn,
@@ -607,6 +766,7 @@ impl CaptureSession {
                 || self.popup_layout().is_some_and(|p| match p {
                     PopupLayout::LineStyles { rect, .. }
                     | PopupLayout::ArrowStyles { rect, .. }
+                    | PopupLayout::FontList { rect, .. }
                     | PopupLayout::StepFormats { rect, .. }
                     | PopupLayout::MosaicEffects { rect, .. }
                     | PopupLayout::Slider { rect, .. } => rect.contains(self.cursor),

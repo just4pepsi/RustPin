@@ -272,6 +272,22 @@ pub(in crate::render) fn draw_style_bar(
                     },
                 });
             }
+            StyleWidget::FontFamilyBtn => {
+                let fp = session
+                    .is_font_picker_open()
+                    .then_some(session.font_picker.as_ref())
+                    .flatten();
+                super::font_picker::draw_font_family_btn(
+                    surface,
+                    &session.canvas.text_font,
+                    fp,
+                    local,
+                    cy,
+                    scale,
+                    is_hovered,
+                    texts,
+                );
+            }
             StyleWidget::TextBold => {
                 let active = session.canvas.text_bold;
                 let c = if active {

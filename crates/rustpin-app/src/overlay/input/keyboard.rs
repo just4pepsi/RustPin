@@ -23,6 +23,7 @@ impl OverlayShared {
         let can_dispatch = self.core.as_ref().is_some_and(|core| {
             core.session.color_picker.is_none()
                 && core.session.size_editor.is_none()
+                && !core.session.is_font_picker_open()
                 && !core.session.dragging_corner_slider
                 && !core.session.refresh_held
                 && !core.session.canvas.is_editing_text()
@@ -51,6 +52,7 @@ impl OverlayShared {
         let can_dispatch = self.core.as_ref().is_some_and(|core| {
             core.session.color_picker.is_none()
                 && core.session.size_editor.is_none()
+                && !core.session.is_font_picker_open()
                 && !core.session.dragging_corner_slider
                 && !core.session.refresh_held
                 && !core.session.canvas.is_editing_text()
@@ -413,6 +415,105 @@ impl OverlayShared {
                             self.mark_dirty();
                         }
                     }
+                }
+                _ => {}
+            }
+            return self.take_effects();
+        }
+
+        // 字体搜索下拉框打开时优先拦截所有键盘输入（避免写入正在编辑的文字标注框）。
+        if core.session.is_font_picker_open() {
+            match key {
+                OverlayKey::Escape => {
+                    core.session.close_font_picker();
+                    self.mark_dirty();
+                }
+                OverlayKey::Return => {
+                    if let Some(fam) = core
+                        .session
+                        .font_picker
+                        .as_ref()
+                        .and_then(|p| p.confirm_highlighted())
+                    {
+                        core.session.canvas.set_text_font(fam);
+                    }
+                    core.session.close_font_picker();
+                    self.mark_dirty();
+                }
+                OverlayKey::Up | OverlayKey::Down => {
+                    let delta = if key == OverlayKey::Up { -1 } else { 1 };
+                    let total = core
+                        .session
+                        .font_picker
+                        .as_ref()
+                        .map_or(0, |p| p.items().len());
+                    if core
+                        .session
+                        .font_picker
+                        .as_mut()
+                        .is_some_and(|p| p.move_highlight(delta, total))
+                    {
+                        self.mark_dirty();
+                    }
+                }
+                OverlayKey::PageUp | OverlayKey::PageDown => {
+                    let step = crate::session::FONT_LIST_MAX_VISIBLE as i32;
+                    let delta = if key == OverlayKey::PageUp {
+                        -step
+                    } else {
+                        step
+                    };
+                    let total = core
+                        .session
+                        .font_picker
+                        .as_ref()
+                        .map_or(0, |p| p.items().len());
+                    if core
+                        .session
+                        .font_picker
+                        .as_mut()
+                        .is_some_and(|p| p.move_highlight(delta, total))
+                    {
+                        self.mark_dirty();
+                    }
+                }
+                OverlayKey::Backspace => {
+                    if core
+                        .session
+                        .font_picker
+                        .as_mut()
+                        .is_some_and(|p| p.backspace())
+                    {
+                        self.mark_dirty();
+                    }
+                }
+                OverlayKey::Char(ch) if ctrl_down && ch.eq_ignore_ascii_case(&'a') => {
+                    if let Some(p) = core.session.font_picker.as_mut() {
+                        p.select_all_query();
+                        self.mark_dirty();
+                    }
+                }
+                OverlayKey::Char(ch) if ctrl_down && ch.eq_ignore_ascii_case(&'v') => {
+                    if let Ok(Some(ClipboardContent::Text(text))) = read_clipboard_content() {
+                        if core
+                            .session
+                            .font_picker
+                            .as_mut()
+                            .is_some_and(|p| p.paste_text(&text))
+                        {
+                            self.mark_dirty();
+                        }
+                    }
+                }
+                OverlayKey::Char(ch)
+                    if !ctrl_down
+                        && core
+                            .session
+                            .font_picker
+                            .as_mut()
+                            .is_some_and(|p| p.push_char(ch)) =>
+                {
+                    self.mark_dirty();
                 }
                 _ => {}
             }

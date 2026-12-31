@@ -155,14 +155,27 @@ pub(super) fn draw_annotation(
             text,
             color,
             font_size,
+            font_family,
             bold,
             italic,
             outline,
             ..
         } => {
             draw_text_label(
-                *pos, *max_width, text, *color, *font_size, *bold, *italic, *outline, bgra, width,
-                height, origin, clip,
+                *pos,
+                *max_width,
+                text,
+                *color,
+                *font_size,
+                font_family,
+                *bold,
+                *italic,
+                *outline,
+                bgra,
+                width,
+                height,
+                origin,
+                clip,
             );
         }
         Annotation::Step {

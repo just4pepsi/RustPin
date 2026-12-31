@@ -5,7 +5,8 @@ use rustpin_platform::enumerate_monitors;
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::UI::Input::Ime::{
-    ImmGetContext, ImmReleaseContext, ImmSetCompositionWindow, CFS_POINT, COMPOSITIONFORM,
+    ImmGetContext, ImmReleaseContext, ImmSetCandidateWindow, ImmSetCompositionWindow,
+    CANDIDATEFORM, CFS_CANDIDATEPOS, CFS_POINT, COMPOSITIONFORM,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetCapture, GetKeyState, ReleaseCapture, SetCapture, SetFocus, VK_BACK, VK_CONTROL, VK_DOWN,
@@ -83,6 +84,7 @@ fn dismiss_or_exit_interactive(st: &mut ActiveAnnotState) {
         return;
     }
     if st.session.style_popover != StylePopover::None {
+        st.session.close_font_picker();
         st.session.style_popover = StylePopover::None;
         st.present();
         return;
@@ -195,6 +197,11 @@ pub(super) unsafe extern "system" fn annot_wnd_proc(
                     st.present();
                     return;
                 }
+                if st.session.is_font_picker_open() {
+                    st.session.close_font_picker();
+                    st.present();
+                    return;
+                }
                 st.session.style_popover = StylePopover::None;
                 st.session.on_left_down(pt);
                 st.present();
@@ -269,6 +276,22 @@ pub(super) unsafe extern "system" fn annot_wnd_proc(
                     if st.hwnd != hwnd || !st.interactive {
                         return;
                     }
+                    if st.session.is_font_picker_open() {
+                        let total = st
+                            .session
+                            .font_picker
+                            .as_ref()
+                            .map_or(0, |p| p.items().len());
+                        if st
+                            .session
+                            .font_picker
+                            .as_mut()
+                            .is_some_and(|p| p.scroll_by(-step * 2, total))
+                        {
+                            st.present();
+                        }
+                        return;
+                    }
                     if st.session.handle_wheel(step) {
                         st.present();
                     }
@@ -285,15 +308,23 @@ pub(super) unsafe extern "system" fn annot_wnd_proc(
             if let Some((px, py, ph)) = target {
                 let himc = ImmGetContext(hwnd);
                 if !himc.0.is_null() {
+                    let anchor = POINT {
+                        x: px,
+                        y: py + ph as i32 + 4,
+                    };
                     let cf = COMPOSITIONFORM {
                         dwStyle: CFS_POINT,
-                        ptCurrentPos: POINT {
-                            x: px,
-                            y: py + ph as i32 + 4,
-                        },
+                        ptCurrentPos: anchor,
+                        ..Default::default()
+                    };
+                    let cand = CANDIDATEFORM {
+                        dwIndex: 0,
+                        dwStyle: CFS_CANDIDATEPOS,
+                        ptCurrentPos: anchor,
                         ..Default::default()
                     };
                     let _ = ImmSetCompositionWindow(himc, &cf);
+                    let _ = ImmSetCandidateWindow(himc, &cand);
                     let _ = ImmReleaseContext(hwnd, himc);
                 }
             }
@@ -323,6 +354,17 @@ pub(super) unsafe extern "system" fn annot_wnd_proc(
                         .is_some_and(|p| p.push_char(ch))
                     {
                         st.session.sync_color_picker_preview();
+                        st.present();
+                    }
+                    return;
+                }
+                if st.session.is_font_picker_open() {
+                    if st
+                        .session
+                        .font_picker
+                        .as_mut()
+                        .is_some_and(|p| p.push_char(ch))
+                    {
                         st.present();
                     }
                     return;
@@ -428,6 +470,67 @@ pub(super) unsafe extern "system" fn annot_wnd_proc(
                                     st.session.sync_color_picker_preview();
                                 }
                                 ok
+                            } else {
+                                false
+                            }
+                        }
+                        _ => false,
+                    };
+                    if changed {
+                        st.present();
+                    }
+                    return;
+                }
+                if st.session.is_font_picker_open() {
+                    let total = st
+                        .session
+                        .font_picker
+                        .as_ref()
+                        .map_or(0, |p| p.items().len());
+                    let changed = match vk {
+                        x if x == VK_BACK.0 => st
+                            .session
+                            .font_picker
+                            .as_mut()
+                            .is_some_and(|p| p.backspace()),
+                        x if x == VK_RETURN.0 => {
+                            if let Some(fam) = st
+                                .session
+                                .font_picker
+                                .as_ref()
+                                .and_then(|p| p.confirm_highlighted())
+                            {
+                                st.session.canvas.set_text_font(fam);
+                            }
+                            st.session.close_font_picker();
+                            true
+                        }
+                        x if x == VK_UP.0 => st
+                            .session
+                            .font_picker
+                            .as_mut()
+                            .is_some_and(|p| p.move_highlight(-1, total)),
+                        x if x == VK_DOWN.0 => st
+                            .session
+                            .font_picker
+                            .as_mut()
+                            .is_some_and(|p| p.move_highlight(1, total)),
+                        x if ctrl && x == b'A' as u16 => {
+                            if let Some(p) = st.session.font_picker.as_mut() {
+                                p.select_all_query();
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                        x if ctrl && x == b'V' as u16 => {
+                            if let Ok(Some(rustpin_platform::ClipboardContent::Text(text))) =
+                                rustpin_platform::read_clipboard_content()
+                            {
+                                st.session
+                                    .font_picker
+                                    .as_mut()
+                                    .is_some_and(|p| p.paste_text(&text))
                             } else {
                                 false
                             }

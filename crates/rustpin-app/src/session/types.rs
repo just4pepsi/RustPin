@@ -184,6 +184,9 @@ pub enum DragMode {
     AdjustingCornerRadius,
     AdjustingSelectionCornerRadius,
     Sliding(SliderTarget),
+    ScrollingFontList {
+        grab_offset_y: i32,
+    },
     MovingColorPicker {
         origin: PhysicalPoint,
         grab: PhysicalPoint,
@@ -289,6 +292,7 @@ pub enum StylePopover {
     None,
     LineStyle,
     ArrowStyle,
+    FontFamily,
     StepFormat,
     MosaicEffect,
     Slider(SliderTarget),
@@ -303,6 +307,7 @@ pub enum StyleWidget {
     ArrowStylePill,
     ThicknessBtn,
     CornerRadiusBtn,
+    FontFamilyBtn,
     TextBold,
     TextItalic,
     TextOutline,
@@ -337,6 +342,7 @@ impl StyleWidget {
             Self::ShapeFill => Some("填充"),
             Self::LineStylePill => Some("线条样式"),
             Self::ArrowStylePill => Some("箭头样式"),
+            Self::FontFamilyBtn => Some("字体（点击选择或输入搜索）"),
             Self::TextBold => Some("加粗"),
             Self::TextItalic => Some("斜体"),
             Self::TextOutline => Some("文字描边"),
@@ -378,16 +384,18 @@ pub struct StyleBarLayout {
     pub dividers: Vec<i32>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StyleAction {
     Widget(StyleWidget),
     SelectLineStyle(LineStyle),
     SelectArrowStyle(ArrowStyle),
+    SelectFont(String),
     SelectStepFormat(StepFormat),
     SelectMosaicEffect(MosaicEffect),
     SetCornerRadius(u32),
     SetCornerRadiusFull,
     DragSlider(SliderTarget),
+    DragFontScroll,
 }
 
 pub enum PopupLayout {
@@ -398,6 +406,17 @@ pub enum PopupLayout {
     ArrowStyles {
         rect: PhysicalRect,
         items: [(ArrowStyle, PhysicalRect); 8],
+    },
+    FontList {
+        rect: PhysicalRect,
+        scale: f32,
+        /// `(绝对索引, family, display, row_rect)`
+        items: Vec<(usize, String, String, PhysicalRect)>,
+        scroll_offset: usize,
+        total_count: usize,
+        max_visible: usize,
+        highlight_idx: usize,
+        hovered_idx: Option<usize>,
     },
     StepFormats {
         rect: PhysicalRect,

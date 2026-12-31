@@ -1,5 +1,6 @@
 //! 截图会话交互状态机模块（与 Win32 窗口完全解耦）。
 
+mod font_picker;
 mod interaction;
 mod layout;
 mod ocr_overlay;
@@ -8,6 +9,10 @@ mod pickers;
 mod tests;
 mod types;
 
+pub use font_picker::{
+    font_list_popup_layout, font_list_scrollbar_rects, FontListLayout, FontPickerState,
+    FONT_LIST_MAX_VISIBLE,
+};
 pub use ocr_overlay::{OcrChipAction, OcrOverlayMode, OcrOverlayState};
 pub use types::*;
 
@@ -57,6 +62,7 @@ pub struct CaptureSession {
     pub hovered_action: Option<ToolbarAction>,
     pub hovered_style: Option<StyleWidget>,
     pub style_popover: StylePopover,
+    pub font_picker: Option<FontPickerState>,
     pub color_picker: Option<ColorPickerState>,
     pub size_editor: Option<SizeEditorState>,
     pub hovered_size_badge: bool,
@@ -115,6 +121,7 @@ impl CaptureSession {
             hovered_action: None,
             hovered_style: None,
             style_popover: StylePopover::None,
+            font_picker: None,
             color_picker: None,
             size_editor: None,
             hovered_size_badge: false,
@@ -316,6 +323,7 @@ impl CaptureSession {
         c.line_style = prefs.line_style;
         c.arrow_style = prefs.arrow_style;
         c.text_size = prefs.text_size.clamp(12, 80);
+        c.text_font = prefs.text_font.clone();
         c.text_bold = prefs.text_bold;
         c.text_italic = prefs.text_italic;
         c.text_outline = prefs.text_outline;
@@ -360,6 +368,7 @@ impl CaptureSession {
             line_style: c.line_style,
             arrow_style: c.arrow_style,
             text_size: c.text_size,
+            text_font: c.text_font.clone(),
             text_bold: c.text_bold,
             text_italic: c.text_italic,
             text_outline: c.text_outline,
@@ -473,6 +482,24 @@ impl CaptureSession {
             && self.size_editor.is_none()
             && self.canvas.active_tool.is_none()
             && !self.canvas.is_editing_text()
+    }
+
+    pub fn is_font_picker_open(&self) -> bool {
+        self.style_popover == StylePopover::FontFamily && self.font_picker.is_some()
+    }
+
+    pub fn open_font_picker(&mut self) {
+        self.toolbar_menu = ToolbarMenu::None;
+        self.hovered_style = Some(StyleWidget::FontFamilyBtn);
+        self.font_picker = Some(FontPickerState::open(&self.canvas.text_font));
+        self.style_popover = StylePopover::FontFamily;
+    }
+
+    pub fn close_font_picker(&mut self) {
+        if self.style_popover == StylePopover::FontFamily {
+            self.style_popover = StylePopover::None;
+        }
+        self.font_picker = None;
     }
 
     pub fn desktop_bounds(&self) -> PhysicalRect {

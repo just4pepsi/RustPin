@@ -63,10 +63,12 @@ impl ParleyEngine {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn build_layout(
         &mut self,
         text: &str,
         font_px: f32,
+        font_family: Option<&str>,
         weight: FontWeight,
         italic: bool,
         mono: bool,
@@ -75,7 +77,14 @@ impl ParleyEngine {
         let mut builder = self
             .layout_cx
             .ranged_builder(&mut self.font_cx, text, 1.0, false);
-        let family_list: Vec<FontFamilyName<'_>> = if mono {
+        let custom = font_family.map(str::trim).filter(|s| !s.is_empty());
+        let family_list: Vec<FontFamilyName<'_>> = if let Some(name) = custom {
+            vec![
+                FontFamilyName::Named(Cow::Borrowed(name)),
+                FontFamilyName::Named(Cow::Borrowed(FONT_UI_FAMILY)),
+                FontFamilyName::Generic(GenericFamily::SansSerif),
+            ]
+        } else if mono {
             vec![
                 FontFamilyName::Named(Cow::Borrowed(FONT_MONO_FAMILY)),
                 FontFamilyName::Generic(GenericFamily::Monospace),
@@ -257,7 +266,7 @@ pub fn measure_text_width(text: &str, style: TextStyle, scale: f32) -> f32 {
             return cached;
         }
         let (font_px, weight, mono) = style_spec(style, scale);
-        let layout = eng.build_layout(text, font_px, weight, false, mono, None);
+        let layout = eng.build_layout(text, font_px, None, weight, false, mono, None);
         let w = layout.full_width().max(layout.width());
         if eng.width_cache.len() >= 512 {
             eng.width_cache.clear();
@@ -299,6 +308,7 @@ pub fn layout_multiline_lines(
         let layout = eng.build_layout(
             text,
             font_px,
+            None,
             weight,
             false,
             false,
@@ -351,6 +361,7 @@ pub fn measure_multiline_text(
         let layout = eng.build_layout(
             text,
             font_px,
+            None,
             weight,
             false,
             false,
@@ -434,10 +445,11 @@ fn collect_placed_glyphs(
     out
 }
 
-/// 跨平台测量画布标注文字（支持粗斜体与按宽度自动换行）的排版尺寸 `(width, height)`。
+/// 跨平台测量画布标注文字（支持自定义字体族、粗斜体与按宽度自动换行）的排版尺寸 `(width, height)`。
 pub fn measure_canvas_text_parley(
     text: &str,
     font_px: f32,
+    font_family: &str,
     bold: bool,
     italic: bool,
     max_width: Option<f32>,
@@ -455,6 +467,7 @@ pub fn measure_canvas_text_parley(
         let layout = eng.build_layout(
             text,
             px,
+            Some(font_family),
             weight,
             italic,
             false,
@@ -468,9 +481,11 @@ pub fn measure_canvas_text_parley(
 
 /// 跨平台生成灰度抗锯齿文字 Alpha 掩码（`R=G=B` 无彩边），支持单行或按最大宽度自动换行。
 /// 返回 `(mask, width, height, offset_x, offset_y)`，其中 `offset_x/offset_y` 为布局原点在掩码中的像素偏移。
+#[allow(clippy::too_many_arguments)]
 pub fn rasterize_text_mask_wrapped(
     text: &str,
     font_px: i32,
+    font_family: &str,
     bold: bool,
     italic: bool,
     max_width: Option<f32>,
@@ -488,6 +503,7 @@ pub fn rasterize_text_mask_wrapped(
         let layout = eng.build_layout(
             text,
             font_px.max(10) as f32,
+            Some(font_family),
             weight,
             italic,
             false,
@@ -555,7 +571,7 @@ pub fn rasterize_text_mask(
     italic: bool,
     centered: bool,
 ) -> Option<(Vec<u8>, usize, usize)> {
-    rasterize_text_mask_wrapped(text, font_px, bold, italic, None, centered)
+    rasterize_text_mask_wrapped(text, font_px, "", bold, italic, None, centered)
         .map(|(mask, w, h, _, _)| (mask, w, h))
 }
 
@@ -607,6 +623,7 @@ pub fn draw_multiline_text_bgra_clipped(
         let layout = eng.build_layout(
             text,
             font_px,
+            None,
             weight,
             false,
             false,
@@ -689,18 +706,19 @@ fn blend_glyphs_bgra(
 fn ellipsize_to_width(
     eng: &mut ParleyEngine,
     text: &str,
+    font_family: Option<&str>,
     style: TextStyle,
     scale: f32,
     max_w: f32,
 ) -> String {
     let (font_px, weight, mono) = style_spec(style, scale);
-    let full = eng.build_layout(text, font_px, weight, false, mono, None);
+    let full = eng.build_layout(text, font_px, font_family, weight, false, mono, None);
     if full.full_width().max(full.width()) <= max_w {
         return text.to_string();
     }
     let ellipsis = "…";
     let ell_w = {
-        let l = eng.build_layout(ellipsis, font_px, weight, false, mono, None);
+        let l = eng.build_layout(ellipsis, font_px, font_family, weight, false, mono, None);
         l.full_width().max(l.width())
     };
     let budget = (max_w - ell_w).max(0.0);
@@ -708,7 +726,7 @@ fn ellipsize_to_width(
     for ch in text.chars() {
         let prev_len = out.len();
         out.push(ch);
-        let l = eng.build_layout(&out, font_px, weight, false, mono, None);
+        let l = eng.build_layout(&out, font_px, font_family, weight, false, mono, None);
         if l.full_width().max(l.width()) > budget {
             out.truncate(prev_len);
             break;
@@ -716,6 +734,38 @@ fn ellipsize_to_width(
     }
     out.push_str(ellipsis);
     out
+}
+
+/// 使用指定字体族在 BGRA 缓冲上绘制单行左对齐省略文本（用于字体下拉框自身字体预览）。
+#[allow(clippy::too_many_arguments)]
+pub fn draw_font_preview_bgra(
+    bgra: &mut [u8],
+    buf_w: usize,
+    buf_h: usize,
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+    text: &str,
+    font_family: &str,
+    style: TextStyle,
+    scale: f32,
+    color: Rgba,
+) {
+    if text.is_empty() || width <= 0 || height <= 0 || buf_w == 0 || buf_h == 0 {
+        return;
+    }
+    with_engine(|eng| {
+        let custom = (!font_family.trim().is_empty()).then_some(font_family.trim());
+        let clipped = ellipsize_to_width(eng, text, custom, style, scale, width as f32);
+        let (font_px, weight, mono) = style_spec(style, scale);
+        let layout = eng.build_layout(&clipped, font_px, custom, weight, false, mono, None);
+        let text_h = layout.height();
+        let origin_y = y + ((height as f32 - text_h) * 0.5).round() as i32;
+        let clip = (x, y - 4, x + width, y + height + 4);
+        let glyphs = collect_placed_glyphs(&mut eng.scale_cx, &mut eng.glyph_cache, &layout);
+        blend_glyphs_bgra(bgra, buf_w, buf_h, x, origin_y, clip, &glyphs, color);
+    });
 }
 
 /// 在纯 BGRA 像素缓冲上批量绘制 `TextRun`（全平台替代 Win32 `FontSet::draw_runs`）。
@@ -732,6 +782,7 @@ pub fn draw_runs_bgra(bgra: &mut [u8], buf_w: usize, buf_h: usize, scale: f32, r
                 Cow::Owned(ellipsize_to_width(
                     eng,
                     &run.text,
+                    None,
                     run.style,
                     scale,
                     run.width as f32,
@@ -740,7 +791,7 @@ pub fn draw_runs_bgra(bgra: &mut [u8], buf_w: usize, buf_h: usize, scale: f32, r
                 Cow::Borrowed(run.text.as_str())
             };
             let (font_px, weight, mono) = style_spec(run.style, scale);
-            let layout = eng.build_layout(&text, font_px, weight, false, mono, None);
+            let layout = eng.build_layout(&text, font_px, None, weight, false, mono, None);
             let text_w = layout.full_width().max(layout.width());
             let text_h = layout.height();
             let origin_x = match run.align {

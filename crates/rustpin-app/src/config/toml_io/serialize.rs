@@ -331,6 +331,10 @@ impl AppConfig {
             arrow_style_key(a.arrow_style)
         ));
         out.push_str(&format!("anno_text_size = {}\n", a.text_size));
+        out.push_str(&format!(
+            "anno_text_font = \"{}\"\n",
+            escape_toml(&a.text_font)
+        ));
         out.push_str(&format!("anno_text_bold = {}\n", a.text_bold));
         out.push_str(&format!("anno_text_italic = {}\n", a.text_italic));
         out.push_str(&format!("anno_text_outline = {}\n", a.text_outline));

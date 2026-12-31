@@ -3,6 +3,9 @@
 //! 跨平台文本测量、灰度抗锯齿掩码光栅化与 BGRA 批量绘制已统一迁移至 [`crate::text_engine`]（`parley + swash`）。
 
 pub(crate) mod engine;
+pub mod fonts;
+
+pub use fonts::{list_system_fonts, resolve_font_display, SystemFont};
 
 #[cfg(target_os = "windows")]
 use std::cell::RefCell;
@@ -64,6 +67,38 @@ pub struct TextRun {
     pub style: TextStyle,
     pub align: TextAlign,
     pub color: Rgba,
+}
+
+/// 在纯 BGRA 表面上使用指定系统字体族渲染单行预览文本（供字体下拉框逐项预览真实字形）。
+#[allow(clippy::too_many_arguments)]
+pub fn draw_font_preview_bgra(
+    bgra: &mut [u8],
+    buf_w: usize,
+    buf_h: usize,
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+    text: &str,
+    font_family: &str,
+    style: TextStyle,
+    scale: f32,
+    color: Rgba,
+) {
+    crate::text_engine::draw_font_preview_bgra(
+        bgra,
+        buf_w,
+        buf_h,
+        x,
+        y,
+        width,
+        height,
+        text,
+        font_family,
+        style,
+        scale,
+        color,
+    );
 }
 
 #[cfg(target_os = "windows")]
@@ -193,12 +228,14 @@ pub(crate) fn with_canvas_d2d<R>(
     })
 }
 
-/// 为画布标注文字（文本/序号）创建 DirectWrite 文本布局及准确排版度量（支持按最大宽度自动换行）。
+/// 为画布标注文字（文本/序号）创建 DirectWrite 文本布局及准确排版度量（支持自定义字体族与按最大宽度自动换行）。
 #[cfg(target_os = "windows")]
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn create_canvas_text_layout(
     dwrite: &IDWriteFactory,
     text: &str,
     font_px: f32,
+    font_family: &str,
     bold: bool,
     italic: bool,
     max_width: Option<f32>,
@@ -207,7 +244,13 @@ pub(crate) fn create_canvas_text_layout(
     if wide.is_empty() {
         return None;
     }
-    let wide_family: Vec<u16> = FONT_UI_FAMILY
+    let trimmed_family = font_family.trim();
+    let eff_family = if trimmed_family.is_empty() {
+        FONT_UI_FAMILY
+    } else {
+        trimmed_family
+    };
+    let wide_family: Vec<u16> = eff_family
         .encode_utf16()
         .chain(std::iter::once(0))
         .collect();
@@ -253,6 +296,7 @@ pub(crate) fn create_canvas_text_layout(
 pub fn measure_canvas_text(
     text: &str,
     font_px: f32,
+    font_family: &str,
     bold: bool,
     italic: bool,
     max_width: Option<f32>,
@@ -262,13 +306,14 @@ pub fn measure_canvas_text(
         return (0.0, (px * 1.32).ceil());
     }
     #[cfg(target_os = "windows")]
-    if let Some((_, _, _, tw, th)) =
-        with_dwrite(|eng| create_canvas_text_layout(&eng.dwrite, text, px, bold, italic, max_width))
-            .flatten()
+    if let Some((_, _, _, tw, th)) = with_dwrite(|eng| {
+        create_canvas_text_layout(&eng.dwrite, text, px, font_family, bold, italic, max_width)
+    })
+    .flatten()
     {
         return (tw, th.max(px * 1.2));
     }
-    crate::text_engine::measure_canvas_text_parley(text, px, bold, italic, max_width)
+    crate::text_engine::measure_canvas_text_parley(text, px, font_family, bold, italic, max_width)
 }
 
 #[cfg(target_os = "windows")]
@@ -288,16 +333,24 @@ pub fn measure_text_width(text: &str, style: TextStyle, scale: f32) -> f32 {
 }
 
 /// 跨平台离屏灰度抗锯齿渲染支持自动换行的多行文字遮罩，返回 `(mask, w, h, offset_x, offset_y)`。
+#[allow(clippy::too_many_arguments)]
 pub fn rasterize_text_mask_wrapped(
     text: &str,
     font_px: i32,
+    font_family: &str,
     bold: bool,
     italic: bool,
     max_width: Option<f32>,
     centered: bool,
 ) -> Option<(Vec<u8>, usize, usize, i32, i32)> {
     crate::text_engine::rasterize_text_mask_wrapped(
-        text, font_px, bold, italic, max_width, centered,
+        text,
+        font_px,
+        font_family,
+        bold,
+        italic,
+        max_width,
+        centered,
     )
 }
 

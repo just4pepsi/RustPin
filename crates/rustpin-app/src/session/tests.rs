@@ -285,6 +285,7 @@ fn text_bold_and_italic_render_distinctly_for_entire_box() {
             text: "测试文字\nAbc123".into(),
             color: Rgba::new(0x00, 0x00, 0x00, 0xFF),
             font_size: 36,
+            font_family: String::new(),
             bold,
             italic,
             outline: false,
@@ -334,15 +335,36 @@ fn text_bold_and_italic_render_distinctly_for_entire_box() {
         );
 
     // 同时验证 Parley + Swash 软件光栅化路径的粗体与斜体。
-    let (m_norm, _, _, _, _) =
-        crate::text::rasterize_text_mask_wrapped("测试Abc", 36, false, false, Some(280.0), false)
-            .unwrap();
-    let (m_bold, _, _, _, _) =
-        crate::text::rasterize_text_mask_wrapped("测试Abc", 36, true, false, Some(280.0), false)
-            .unwrap();
-    let (m_ital, iw, ih, _, _) =
-        crate::text::rasterize_text_mask_wrapped("测试Abc", 36, false, true, Some(280.0), false)
-            .unwrap();
+    let (m_norm, _, _, _, _) = crate::text::rasterize_text_mask_wrapped(
+        "测试Abc",
+        36,
+        "",
+        false,
+        false,
+        Some(280.0),
+        false,
+    )
+    .unwrap();
+    let (m_bold, _, _, _, _) = crate::text::rasterize_text_mask_wrapped(
+        "测试Abc",
+        36,
+        "",
+        true,
+        false,
+        Some(280.0),
+        false,
+    )
+    .unwrap();
+    let (m_ital, iw, ih, _, _) = crate::text::rasterize_text_mask_wrapped(
+        "测试Abc",
+        36,
+        "",
+        false,
+        true,
+        Some(280.0),
+        false,
+    )
+    .unwrap();
     let sum_norm: u64 = m_norm.iter().map(|&v| v as u64).sum();
     let sum_bold: u64 = m_bold.iter().map(|&v| v as u64).sum();
     assert!(
@@ -353,6 +375,169 @@ fn text_bold_and_italic_render_distinctly_for_entire_box() {
         iw > 0 && ih > 0 && m_ital != m_norm,
         "Parley italic mask should differ from normal"
     );
+}
+
+#[test]
+fn font_picker_search_and_navigation_behave_like_combo_box() {
+    use crate::text::SystemFont;
+    let fonts = vec![
+        SystemFont {
+            family: "Microsoft YaHei".into(),
+            display: "微软雅黑".into(),
+        },
+        SystemFont {
+            family: "SimSun".into(),
+            display: "宋体".into(),
+        },
+        SystemFont {
+            family: "Consolas".into(),
+            display: "Consolas".into(),
+        },
+        SystemFont {
+            family: "Arial".into(),
+            display: "Arial".into(),
+        },
+    ];
+
+    let mut picker = FontPickerState::open("SimSun");
+    assert!(picker.select_all);
+    // 初始全选态展示完整列表（含首项「默认字体」）。
+    let initial = picker.items_from(&fonts);
+    assert_eq!(initial.len(), 5);
+
+    // 首次输入中文关键字立即替换原选区并过滤。
+    assert!(picker.push_char('雅'));
+    assert!(!picker.select_all);
+    let zh = picker.items_from(&fonts);
+    assert!(zh.iter().any(|(fam, _)| fam == "Microsoft YaHei"));
+    assert!(!zh.iter().any(|(fam, _)| fam == "SimSun"));
+
+    // 退格后按英文家族名忽略大小写匹配。
+    assert!(picker.backspace());
+    assert!(picker.paste_text("cons"));
+    let en = picker.items_from(&fonts);
+    assert_eq!(en, vec![("Consolas".to_string(), "Consolas".to_string())]);
+
+    // 方向键与滚动边界钳位。
+    picker.select_all_query();
+    assert!(picker.backspace());
+    let all = picker.items_from(&fonts);
+    assert_eq!(all.len(), 5);
+    assert!(picker.move_highlight(2, all.len()));
+    assert_eq!(picker.highlight_idx, 2);
+    assert!(!picker.move_highlight(-10, all.len()) || picker.highlight_idx == 0);
+    assert_eq!(picker.highlight_idx, 0);
+
+    // 滚动条几何与拖拽线性映射校验。
+    let pop = PhysicalRect::new(100, 100, 236, 264);
+    assert!(font_list_scrollbar_rects(pop, 1.0, 0, 5, FONT_LIST_MAX_VISIBLE).is_none());
+    let (track, thumb) =
+        font_list_scrollbar_rects(pop, 1.0, 0, 40, FONT_LIST_MAX_VISIBLE).expect("scrollbar rects");
+    assert!(track.width >= 12 && thumb.height >= 18);
+    assert_eq!(thumb.y, track.y);
+    // 验证列表行宽与右侧滚动条保留明确间距，不发生重叠。
+    let layout = crate::session::font_list_popup_layout(
+        PhysicalRect::new(100, 100, 144, 30),
+        PhysicalRect::new(0, 0, 1280, 800),
+        1.0,
+        &picker,
+    );
+    let (pop_track, pop_thumb) = crate::session::font_list_scrollbar_rects(
+        layout.rect,
+        layout.scale,
+        layout.scroll_offset,
+        layout.total_count,
+        layout.max_visible,
+    )
+    .expect("popup scrollbar rects");
+    let first_row = layout.items[0].3;
+    assert!(
+        first_row.right() < pop_thumb.x && first_row.right() <= pop_track.x + 2,
+        "row right ({}) should stay clear of scrollbar thumb x ({})",
+        first_row.right(),
+        pop_thumb.x
+    );
+    assert!(picker.set_scroll_from_y(
+        track.bottom(),
+        track.y,
+        track.height as i32,
+        thumb.height as i32,
+        0,
+        40,
+    ));
+    assert_eq!(picker.scroll_offset, 40 - FONT_LIST_MAX_VISIBLE);
+    assert!(picker.set_scroll_from_y(
+        track.y,
+        track.y,
+        track.height as i32,
+        thumb.height as i32,
+        0,
+        40,
+    ));
+    assert_eq!(picker.scroll_offset, 0);
+}
+
+#[test]
+fn text_font_dropdown_sits_next_to_bold_and_updates_active_text() {
+    let mut session = dummy_demo_session();
+    session.demo_canvas_mode = false;
+    session.selection = Some(PhysicalRect::new(100, 100, 600, 400));
+    session.canvas.select_tool(ToolKind::Text);
+
+    // 字体下拉框应紧邻加粗按钮左侧。
+    let bar = session.style_bar_layout().expect("text style bar");
+    let font_pos = bar
+        .items
+        .iter()
+        .position(|it| it.widget == StyleWidget::FontFamilyBtn)
+        .expect("font dropdown in text style bar");
+    let bold_pos = bar
+        .items
+        .iter()
+        .position(|it| it.widget == StyleWidget::TextBold)
+        .expect("bold toggle in text style bar");
+    assert_eq!(font_pos + 1, bold_pos);
+    assert_eq!(
+        StyleWidget::FontFamilyBtn.tooltip_label(),
+        Some("字体（点击选择或输入搜索）")
+    );
+
+    // 修改字体同步更新正在编辑的文本框与提交后的图元。
+    session
+        .canvas
+        .begin_text_box(PhysicalPoint::new(140, 140), 260, true);
+    for ch in "FontTest".chars() {
+        session.canvas.push_text_char(ch);
+    }
+    session.canvas.set_text_font("Consolas".into());
+    assert_eq!(
+        session.canvas.editing_text.as_ref().unwrap().font_family,
+        "Consolas"
+    );
+    session.canvas.commit_text();
+    match &session.canvas.items[0] {
+        crate::canvas::Annotation::Text { font_family, .. } => {
+            assert_eq!(font_family, "Consolas");
+        }
+        _ => panic!("expected text annotation"),
+    }
+
+    // 再次选中已有文本框时恢复其字体到样式条状态。
+    session.canvas.set_text_font("Arial".into());
+    assert!(session
+        .canvas
+        .select_text_at(PhysicalPoint::new(160, 160))
+        .is_some());
+    assert_eq!(session.canvas.text_font, "Consolas");
+
+    // 验证配置 TOML 持久化往返（含向后兼容缺省空串）。
+    let mut cfg = crate::config::AppConfig::default();
+    cfg.annotation.text_font = "Microsoft YaHei".into();
+    let toml = cfg.to_toml_string();
+    let parsed = crate::config::AppConfig::from_toml_str(&toml);
+    assert_eq!(parsed.annotation.text_font, "Microsoft YaHei");
+    let legacy = crate::config::AppConfig::from_toml_str("anno_text_bold = false\n");
+    assert_eq!(legacy.annotation.text_font, "");
 }
 
 #[test]

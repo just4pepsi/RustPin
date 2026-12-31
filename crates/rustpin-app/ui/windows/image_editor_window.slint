@@ -167,7 +167,15 @@ export component ImageEditorWindow inherits Window {
                 root.key-action("\n", false, false);
             }
             key-pressed(event) => {
-                if event.text == "\u{001b}" || event.text == "\u{0008}" {
+                if event.text == "\u{001b}"
+                    || event.text == "\u{0008}"
+                    || event.text == "\u{f700}"
+                    || event.text == "\u{f701}"
+                    || event.text == "\u{f72c}"
+                    || event.text == "\u{f72d}"
+                    || event.modifiers.control
+                    || event.modifiers.meta
+                {
                     root.key-action(
                         event.text,
                         event.modifiers.control || event.modifiers.meta,

@@ -274,24 +274,36 @@ fn sync_overlay_ime_enabled(id: u64) {
         let (next_saved, next_mode) = apply_hwnd_ime_state(hwnd, saved, mode, want_ime);
         updates.push((hwnd, next_saved, next_mode));
     }
-    SLINT_CTX.with(|ctx_slot| {
-        if let Some(slot) = ctx_slot
-            .borrow_mut()
-            .as_mut()
-            .and_then(|c| c.overlay_slot.as_mut())
-        {
-            if !slot.shared.lock().is_ok_and(|g| g.id == id) {
-                return;
-            }
-            for (hwnd, next_saved, next_mode) in updates {
-                if let Some(entry) = slot.entries.iter_mut().find(|e| e.win.hwnd == hwnd) {
-                    entry.win.saved_himc = next_saved;
-                    entry.win.saved_ime_mode = next_mode;
-                    entry.win.ime_enabled = want_ime;
-                }
+    let ime_targets = SLINT_CTX.with(|ctx_slot| {
+        let mut borrow = ctx_slot.borrow_mut();
+        let Some(slot) = borrow.as_mut().and_then(|c| c.overlay_slot.as_mut()) else {
+            return Vec::new();
+        };
+        let Ok(guard) = slot.shared.lock() else {
+            return Vec::new();
+        };
+        if guard.id != id {
+            return Vec::new();
+        }
+        let mut list = Vec::with_capacity(updates.len());
+        for (hwnd, next_saved, next_mode) in updates {
+            if let Some(entry) = slot.entries.iter_mut().find(|e| e.win.hwnd == hwnd) {
+                entry.win.saved_himc = next_saved;
+                entry.win.saved_ime_mode = next_mode;
+                entry.win.ime_enabled = want_ime;
+                let target = want_ime
+                    .then(|| guard.ime_target_with_font(entry.monitor_index))
+                    .flatten();
+                list.push((hwnd, target));
             }
         }
+        list
     });
+    // 必须在更新 `ime_enabled` 并释放 `SLINT_CTX` 借用后再通知系统恢复/隐藏 IME UI，
+    // 否则先前 WM_SETFOCUS 时被清空的 `ISC_SHOWUIALL` 标志不会被 Windows 重新下发，导致候选框与拼音串完全不显示。
+    for (hwnd, target) in ime_targets {
+        notify_hwnd_ime_context(hwnd, want_ime, target);
+    }
 }
 
 pub(super) fn apply_overlay_effects(id: u64, effects: OverlayEffects) {

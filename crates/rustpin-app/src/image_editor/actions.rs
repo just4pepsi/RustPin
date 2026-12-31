@@ -3,6 +3,7 @@
 use rustpin_core::{PhysicalPoint, PhysicalRect};
 
 use crate::canvas::{MosaicEffect, ShapeKind, StrokeMode, ToolKind};
+use crate::session::{font_list_scrollbar_rects, FontPickerState};
 
 use super::render::{EditorControl, RenderScope};
 use super::state::{CropHandle, StripAxisMode, StripOrientation, StripSelection};
@@ -28,17 +29,20 @@ impl EditorSession {
                 EditorAction::None
             }
             EditorControl::Tool(tool) => {
+                self.font_picker = None;
                 self.doc.toggle_tool(tool);
                 self.relayout();
                 EditorAction::None
             }
             EditorControl::Undo => {
+                self.font_picker = None;
                 if self.doc.undo() {
                     self.relayout();
                 }
                 EditorAction::None
             }
             EditorControl::Redo => {
+                self.font_picker = None;
                 if self.doc.redo() {
                     self.relayout();
                 }
@@ -54,6 +58,7 @@ impl EditorSession {
             EditorControl::Save => EditorAction::Save(self.doc.export_frame()),
             EditorControl::Copy => EditorAction::Copy(self.doc.export_frame()),
             EditorControl::StyleColor(idx) => {
+                self.close_font_picker();
                 if let Some(&c) = self.doc.canvas.palette.get(idx) {
                     self.doc.canvas.set_color(c);
                 }
@@ -87,23 +92,81 @@ impl EditorSession {
                 self.doc.canvas.set_mosaic_effect(MosaicEffect::Blur);
                 EditorAction::None
             }
+            EditorControl::StyleTextFont => {
+                if let Some(picker) = self.font_picker.as_mut() {
+                    picker.select_all_query();
+                } else {
+                    self.font_picker = Some(FontPickerState::open(&self.doc.canvas.text_font));
+                    self.relayout();
+                }
+                EditorAction::None
+            }
+            EditorControl::FontListItem(abs_idx) => {
+                if let Some(fam) = self
+                    .font_picker
+                    .as_ref()
+                    .and_then(|p| p.items().get(abs_idx).map(|(f, _)| f.clone()))
+                {
+                    self.doc.canvas.set_text_font(fam);
+                }
+                self.close_font_picker();
+                EditorAction::None
+            }
+            EditorControl::FontListScroll => {
+                if let Some(pop) = &self.layout.font_popup {
+                    if let Some((hit_track, vis_thumb)) = font_list_scrollbar_rects(
+                        pop.rect,
+                        pop.scale,
+                        pop.scroll_offset,
+                        pop.total_count,
+                        pop.max_visible,
+                    ) {
+                        let pt_y = self.last_pointer.y;
+                        let grab_offset_y = if pt_y >= vis_thumb.y && pt_y < vis_thumb.bottom() {
+                            pt_y - vis_thumb.y
+                        } else {
+                            vis_thumb.height as i32 / 2
+                        };
+                        self.drag = DragAction::ScrollingFontList { grab_offset_y };
+                        let total = pop.total_count;
+                        if let Some(picker) = self.font_picker.as_mut() {
+                            picker.set_scroll_from_y(
+                                pt_y,
+                                hit_track.y,
+                                hit_track.height as i32,
+                                vis_thumb.height as i32,
+                                grab_offset_y,
+                                total,
+                            );
+                        }
+                        self.relayout();
+                    }
+                }
+                EditorAction::None
+            }
+            EditorControl::FontListBody => EditorAction::None,
             EditorControl::StyleTextBold => {
+                self.close_font_picker();
                 self.doc.canvas.toggle_text_bold();
                 EditorAction::None
             }
             EditorControl::StyleTextItalic => {
+                self.close_font_picker();
                 self.doc.canvas.toggle_text_italic();
                 EditorAction::None
             }
             EditorControl::StyleTextOutline => {
+                self.close_font_picker();
                 self.doc.canvas.toggle_text_outline();
                 EditorAction::None
             }
             EditorControl::StyleSizeMinus => {
+                self.close_font_picker();
                 self.doc.canvas.adjust_thickness(-1);
                 EditorAction::None
             }
             EditorControl::StyleSizePlus => {
+                self.close_font_picker();
                 self.doc.canvas.adjust_thickness(1);
                 EditorAction::None
             }
@@ -337,12 +400,46 @@ impl EditorSession {
                 self.doc.canvas.update_draw(anchor_img, cur);
                 true
             }
+            DragAction::ScrollingFontList { grab_offset_y } => {
+                let changed = if let Some(pop) = &self.layout.font_popup {
+                    if let Some((hit_track, vis_thumb)) = font_list_scrollbar_rects(
+                        pop.rect,
+                        pop.scale,
+                        pop.scroll_offset,
+                        pop.total_count,
+                        pop.max_visible,
+                    ) {
+                        let total = pop.total_count;
+                        self.font_picker.as_mut().is_some_and(|picker| {
+                            picker.set_scroll_from_y(
+                                pt.y,
+                                hit_track.y,
+                                hit_track.height as i32,
+                                vis_thumb.height as i32,
+                                grab_offset_y,
+                                total,
+                            )
+                        })
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                };
+                if changed {
+                    self.relayout();
+                }
+                changed
+            }
         }
     }
 
     pub(super) fn finish_drag(&mut self) -> Option<RenderScope> {
         let scope = match self.drag {
-            DragAction::Idle | DragAction::TitleDrag | DragAction::Panning { .. } => None,
+            DragAction::Idle
+            | DragAction::TitleDrag
+            | DragAction::Panning { .. }
+            | DragAction::ScrollingFontList { .. } => None,
             DragAction::Annotating { .. } => {
                 self.doc.canvas.finish_draw();
                 Some(RenderScope::Full)

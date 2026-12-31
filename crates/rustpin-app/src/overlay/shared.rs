@@ -372,11 +372,12 @@ impl OverlayShared {
             .map(MonitorFrame::slint_image)
     }
 
-    /// 当前是否处于需要接收可打印字符输入的状态（文字标注、水印编辑、尺寸输入条或调色板输入框）。
+    /// 当前是否处于需要接收可打印字符输入的状态（文字标注、字体搜索框、水印编辑、尺寸输入条或调色板输入框）。
     #[cfg(target_os = "windows")]
     pub fn is_text_input_active(&self) -> bool {
         self.session().is_some_and(|s| {
             s.canvas.is_editing_text()
+                || s.is_font_picker_open()
                 || s.size_editor.is_some()
                 || s.color_picker
                     .as_ref()
@@ -384,10 +385,86 @@ impl OverlayShared {
         })
     }
 
-    /// 返回当前文字标注或水印文字编辑位置在指定显示器局部物理坐标下的 `(x, y, height)`（供 IME 候选框定位）。
+    /// 返回当前字体搜索框、文字标注或水印文字编辑位置在指定显示器局部物理坐标下的 `(x, y, box_h, font_px)`（供 Windows IME 定位与字体缩放）。
+    #[cfg(target_os = "windows")]
+    pub fn ime_target_with_font(&self, monitor_index: usize) -> Option<(i32, i32, u32, u32)> {
+        let core = self.core.as_ref()?;
+        let mon = core.session.monitors.get(monitor_index)?;
+        let mb = mon.bounds;
+        let scale = mon.scale_factor().clamp(1.0, 3.0);
+        let ui_font_px = (13.0 * scale).round().clamp(12.0, 36.0) as u32;
+        if core.session.is_font_picker_open() {
+            if let Some(bar) = core.session.style_bar_layout() {
+                if let Some(item) = bar
+                    .items
+                    .iter()
+                    .find(|it| it.widget == crate::session::StyleWidget::FontFamilyBtn)
+                {
+                    let anchor = PhysicalPoint::new(item.rect.x, item.rect.y);
+                    if mb.contains(anchor) {
+                        return Some((
+                            item.rect.x - mb.x + (6.0 * scale).round() as i32,
+                            item.rect.y - mb.y,
+                            item.rect.height,
+                            ui_font_px,
+                        ));
+                    }
+                }
+            }
+        }
+        if let Some(edit) = &core.session.canvas.editing_text {
+            let rect = edit.box_rect();
+            let anchor = PhysicalPoint::new(rect.x, rect.bottom());
+            if mb.contains(edit.pos) || mb.contains(anchor) {
+                return Some((
+                    rect.x - mb.x + crate::canvas::TEXT_BOX_PAD_X,
+                    rect.y - mb.y,
+                    rect.height,
+                    edit.font_size.clamp(14, 48),
+                ));
+            }
+        }
+        if core.session.canvas.editing_watermark {
+            if let Some(bar) = core.session.style_bar_layout() {
+                if let Some(item) = bar
+                    .items
+                    .iter()
+                    .find(|it| it.widget == crate::session::StyleWidget::WatermarkTextPill)
+                {
+                    let anchor = PhysicalPoint::new(item.rect.x, item.rect.y);
+                    if mb.contains(anchor) {
+                        return Some((
+                            item.rect.x - mb.x + (6.0 * scale).round() as i32,
+                            item.rect.y - mb.y,
+                            item.rect.height,
+                            ui_font_px,
+                        ));
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// 返回当前字体搜索框、文字标注或水印文字编辑位置在指定显示器局部物理坐标下的 `(x, y, height)`（供非 Windows 宿主定位）。
+    #[cfg(not(target_os = "windows"))]
     pub fn ime_target(&self, monitor_index: usize) -> Option<(i32, i32, u32)> {
         let core = self.core.as_ref()?;
         let mb = core.session.monitors.get(monitor_index)?.bounds;
+        if core.session.is_font_picker_open() {
+            if let Some(bar) = core.session.style_bar_layout() {
+                if let Some(item) = bar
+                    .items
+                    .iter()
+                    .find(|it| it.widget == crate::session::StyleWidget::FontFamilyBtn)
+                {
+                    let anchor = PhysicalPoint::new(item.rect.x, item.rect.y);
+                    if mb.contains(anchor) {
+                        return Some((item.rect.x - mb.x, item.rect.y - mb.y, item.rect.height));
+                    }
+                }
+            }
+        }
         if let Some(edit) = &core.session.canvas.editing_text {
             let rect = edit.box_rect();
             let anchor = PhysicalPoint::new(rect.x, rect.bottom());
@@ -466,6 +543,10 @@ impl OverlayShared {
                 Some(SizeEditorHit::ConfirmBtn) => OverlayCursor::Hand,
                 _ => OverlayCursor::Arrow,
             }
+        } else if s.is_font_picker_open()
+            && s.hovered_style == Some(crate::session::StyleWidget::FontFamilyBtn)
+        {
+            OverlayCursor::IBeam
         } else if s.hit_toolbar(gp).is_some()
             || s.hit_style_bar(gp).is_some()
             || s.hit_top_badge(gp).is_some()

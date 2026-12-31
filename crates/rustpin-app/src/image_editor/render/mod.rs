@@ -9,12 +9,12 @@ mod viewport;
 pub use cache::{CompositeCache, EditorBackBuffer, RenderScope};
 pub use layout::{compute_empty_layout, EditorControl, EditorLayout};
 
-use rustpin_core::{PhysicalRect, Rgba};
+use rustpin_core::{PhysicalPoint, PhysicalRect, Rgba};
 
 use crate::floating_ui::{draw_tooltip_card, measure_tooltip};
 use crate::icons::{draw_app_icon, draw_minimize_icon, draw_toolbar_icon_sized};
-use crate::render::Surface;
-use crate::session::ToolbarAction;
+use crate::render::{draw_font_list_popup, Surface};
+use crate::session::{FontPickerState, ToolbarAction};
 use crate::text::{TextAlign, TextRun, TextStyle};
 use crate::theme::{
     CONTROL_BORDER, DANGER_BTN_HOVER, TEXT_HINT, TEXT_MUTED, TOOLBAR_ACTIVE, TOOLBAR_BORDER,
@@ -245,6 +245,7 @@ pub fn render_empty_editor_to_backbuffer(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn render_editor_to_backbuffer(
     backbuffer: &mut EditorBackBuffer,
     layout: &EditorLayout,
@@ -252,6 +253,9 @@ pub fn render_editor_to_backbuffer(
     cache: &mut CompositeCache,
     topmost: bool,
     hovered: Option<EditorControl>,
+    font_picker: Option<&FontPickerState>,
+    cursor: PhysicalPoint,
+    dragging_font_scroll: bool,
     scope: RenderScope,
 ) {
     let w = layout.width;
@@ -271,6 +275,9 @@ pub fn render_editor_to_backbuffer(
             cache,
             topmost,
             hovered,
+            font_picker,
+            cursor,
+            dragging_font_scroll,
             scope,
             &mut texts,
         );
@@ -286,7 +293,7 @@ pub fn render_editor_to_backbuffer(
         );
     }
 
-    if scope == RenderScope::Full {
+    if scope == RenderScope::Full && layout.font_popup.is_none() {
         let tooltip_target = hovered.and_then(|id| {
             let (label, keys) = id.tooltip_parts(topmost)?;
             let hit = layout.hits.iter().find(|h| h.id == id)?;
@@ -337,6 +344,9 @@ fn rasterize_editor_pixels(
     cache: &mut CompositeCache,
     topmost: bool,
     hovered: Option<EditorControl>,
+    font_picker: Option<&FontPickerState>,
+    cursor: PhysicalPoint,
+    dragging_font_scroll: bool,
     scope: RenderScope,
     texts: &mut Vec<TextRun>,
 ) {
@@ -529,17 +539,45 @@ fn rasterize_editor_pixels(
         });
     }
 
-    // 6. 悬浮二级选项条（选中条带裁切或标注工具时展示）
+    // 6. 悬浮二级选项条与字体下拉列表弹层（选中条带裁切或标注工具时展示）
     if let Some(bar_rc) = layout.style_bar_rect {
         match doc.active_tool {
             Some(EditorTool::StripCut) => {
                 draw_strip_axis_bar(surface, bar_rc, layout, doc, hovered, texts);
             }
             Some(EditorTool::Annotate(kind)) => {
-                draw_annotation_style_bar(surface, bar_rc, layout, doc, kind, hovered, texts);
+                draw_annotation_style_bar(
+                    surface,
+                    bar_rc,
+                    layout,
+                    doc,
+                    kind,
+                    hovered,
+                    font_picker,
+                    texts,
+                );
             }
             Some(EditorTool::RectCrop) | None => {}
         }
+    }
+    if let Some(pop) = &layout.font_popup {
+        let mb = PhysicalRect::new(0, 0, w.max(1) as u32, h.max(1) as u32);
+        draw_font_list_popup(
+            surface,
+            &doc.canvas.text_font,
+            mb,
+            pop.scale,
+            pop.rect,
+            &pop.items,
+            pop.scroll_offset,
+            pop.total_count,
+            pop.max_visible,
+            pop.highlight_idx,
+            pop.hovered_idx,
+            cursor,
+            dragging_font_scroll,
+            texts,
+        );
     }
 
     if scope == RenderScope::CanvasOnly {

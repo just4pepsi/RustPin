@@ -274,6 +274,7 @@ impl AnnotationCanvas {
                     fixed_width,
                     text,
                     font_size,
+                    font_family,
                     bold,
                     italic,
                     ..
@@ -284,6 +285,7 @@ impl AnnotationCanvas {
                         *fixed_width,
                         text,
                         *font_size,
+                        font_family,
                         *bold,
                         *italic,
                         false,
@@ -318,6 +320,7 @@ impl AnnotationCanvas {
             text,
             color,
             font_size,
+            font_family,
             bold,
             italic,
             outline,
@@ -327,6 +330,7 @@ impl AnnotationCanvas {
         };
         self.color = color;
         self.text_size = font_size;
+        self.text_font = font_family.clone();
         self.text_bold = bold;
         self.text_italic = italic;
         self.text_outline = outline;
@@ -337,6 +341,7 @@ impl AnnotationCanvas {
             text,
             color,
             font_size,
+            font_family,
             bold,
             italic,
             outline,
@@ -440,6 +445,11 @@ impl AnnotationCanvas {
         }
     }
 
+    pub fn set_text_font(&mut self, family: String) {
+        self.text_font = family;
+        self.sync_active_text();
+    }
+
     pub fn toggle_text_bold(&mut self) {
         self.text_bold = !self.text_bold;
         self.sync_active_text();
@@ -455,15 +465,17 @@ impl AnnotationCanvas {
         self.sync_active_text();
     }
 
-    /// 将当前样式条的加粗/斜体/描边/字号/颜色同步应用到整个活动文本框的所有内容（不偏移文本框左上角位置）。
+    /// 将当前样式条的字体/加粗/斜体/描边/字号/颜色同步应用到整个活动文本框的所有内容（不偏移文本框左上角位置）。
     fn sync_active_text(&mut self) {
         if let Some(edit) = self.editing_text.as_mut() {
+            edit.font_family = self.text_font.clone();
             edit.bold = self.text_bold;
             edit.italic = self.text_italic;
             edit.outline = self.text_outline;
             edit.font_size = self.text_size;
             edit.color = self.color;
         } else if let Some(Annotation::Text {
+            font_family,
             bold,
             italic,
             outline,
@@ -472,6 +484,7 @@ impl AnnotationCanvas {
             ..
         }) = self.last_drawn_index.and_then(|i| self.items.get_mut(i))
         {
+            *font_family = self.text_font.clone();
             *bold = self.text_bold;
             *italic = self.text_italic;
             *outline = self.text_outline;

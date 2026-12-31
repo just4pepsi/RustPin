@@ -1,9 +1,11 @@
 //! 二级样式条脏区收集与渲染入口。
 
 mod bar;
+mod font_picker;
 mod popup;
 
 pub(super) use bar::draw_style_bar;
+pub(crate) use font_picker::{draw_font_family_btn, draw_font_list_popup};
 
 use rustpin_core::PhysicalRect;
 
@@ -75,6 +77,7 @@ pub(super) fn collect_style_bar_bounds(
         let (gr, extra_caret) = match pop {
             PopupLayout::LineStyles { rect, .. }
             | PopupLayout::ArrowStyles { rect, .. }
+            | PopupLayout::FontList { rect, .. }
             | PopupLayout::StepFormats { rect, .. }
             | PopupLayout::MosaicEffects { rect, .. } => (*rect, 0),
             PopupLayout::Slider { rect, .. } => (*rect, (5.5 * scale).round().max(4.0) as i32 + 3),

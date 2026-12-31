@@ -337,6 +337,7 @@ impl CaptureSession {
                 | DragMode::MovingWatermark { .. }
                 | DragMode::AdjustingCornerRadius
                 | DragMode::Sliding(_)
+                | DragMode::ScrollingFontList { .. }
                 | DragMode::MovingColorPicker { .. }
                 | DragMode::ColorPickerSv
                 | DragMode::ColorPickerHue

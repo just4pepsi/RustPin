@@ -4,7 +4,7 @@ use rustpin_core::PhysicalPoint;
 
 use crate::canvas::ToolKind;
 
-use super::render::RenderScope;
+use super::render::{EditorControl, RenderScope};
 use super::state::{CropHandle, EditorTool, StripAxisMode, StripOrientation};
 use super::{DragAction, EditorAction, EditorCursor, EditorSession};
 
@@ -14,6 +14,12 @@ impl EditorSession {
         if matches!(self.drag, DragAction::TitleDrag) {
             return;
         }
+        if let DragAction::ScrollingFontList { .. } = self.drag {
+            if self.update_drag(pt, shift) {
+                self.mark_full_dirty();
+            }
+            return;
+        }
         if !matches!(self.drag, DragAction::Idle) {
             if self.update_drag(pt, shift) {
                 self.mark_canvas_dirty();
@@ -21,6 +27,24 @@ impl EditorSession {
             return;
         }
         let next_hov = self.layout.hit_test(pt).map(|h| h.id);
+        let font_hov_changed = if let Some(picker) = self.font_picker.as_mut() {
+            let next_idx = match next_hov {
+                Some(EditorControl::FontListItem(idx)) => Some(idx),
+                _ => None,
+            };
+            let ch = picker.hovered_idx != next_idx;
+            picker.hovered_idx = next_idx;
+            ch
+        } else {
+            false
+        };
+        if font_hov_changed {
+            self.relayout();
+            self.hovered = next_hov;
+            self.hovered_handle = None;
+            self.mark_full_dirty();
+            return;
+        }
         let next_handle =
             if !self.empty_mode && next_hov.is_none() && self.layout.canvas_rect.contains(pt) {
                 match self.doc.active_tool {
@@ -80,6 +104,12 @@ impl EditorSession {
             let action = self.handle_control_click(hit.id);
             self.mark_full_dirty();
             return action;
+        }
+
+        if self.font_picker.is_some() {
+            self.close_font_picker();
+            self.mark_full_dirty();
+            return EditorAction::None;
         }
 
         if self.layout.is_titlebar_drag_area(pt) {
@@ -247,6 +277,15 @@ impl EditorSession {
         if delta_y_logical.abs() < 0.01 {
             return;
         }
+        if let Some(picker) = self.font_picker.as_mut() {
+            let total = picker.items().len();
+            let step = if delta_y_logical > 0.0 { -2 } else { 2 };
+            if picker.scroll_by(step, total) {
+                self.relayout();
+                self.mark_full_dirty();
+            }
+            return;
+        }
         if shift && matches!(self.doc.active_tool, Some(EditorTool::Annotate(_))) {
             if self
                 .doc
@@ -287,8 +326,18 @@ impl EditorSession {
         }
     }
 
-    /// 返回当前文字标注编辑位置在编辑窗口客户区物理像素下的 `(x, y, height)`（供 IME 候选框定位）。
+    /// 返回当前字体搜索框或文字标注编辑位置在编辑窗口客户区物理像素下的 `(x, y, height)`（供 IME 候选框定位）。
     pub fn ime_target(&self) -> Option<(i32, i32, u32)> {
+        if self.font_picker.is_some() {
+            if let Some(hit) = self
+                .layout
+                .hits
+                .iter()
+                .find(|h| h.id == EditorControl::StyleTextFont)
+            {
+                return Some((hit.rect.x, hit.rect.y, hit.rect.height));
+            }
+        }
         let edit = self.doc.canvas.editing_text.as_ref()?;
         let (sx, sy, _, _) = self.doc.viewport.image_screen_rect(
             self.layout.canvas_rect,
@@ -306,6 +355,85 @@ impl EditorSession {
     pub fn key_action(&mut self, text: &str, ctrl: bool, shift: bool) -> EditorAction {
         let mut dirty = false;
         let mut action = EditorAction::None;
+
+        // 字体搜索下拉框打开时优先处理搜索与方向键选字输入。
+        if self.font_picker.is_some() {
+            if text == "\n" || text == "\r" {
+                if let Some(fam) = self
+                    .font_picker
+                    .as_ref()
+                    .and_then(|p| p.confirm_highlighted())
+                {
+                    self.doc.canvas.set_text_font(fam);
+                }
+                self.close_font_picker();
+                self.mark_full_dirty();
+            } else if text == "\u{1b}" {
+                self.close_font_picker();
+                self.mark_full_dirty();
+            } else if text == "\u{8}" {
+                if self.font_picker.as_mut().is_some_and(|p| p.backspace()) {
+                    self.relayout();
+                    self.mark_full_dirty();
+                }
+            } else if text == "\u{f700}" || text == "\u{f701}" {
+                let delta = if text == "\u{f700}" { -1 } else { 1 };
+                let total = self.font_picker.as_ref().map_or(0, |p| p.items().len());
+                if self
+                    .font_picker
+                    .as_mut()
+                    .is_some_and(|p| p.move_highlight(delta, total))
+                {
+                    self.relayout();
+                    self.mark_full_dirty();
+                }
+            } else if text == "\u{f72c}" || text == "\u{f72d}" {
+                let step = crate::session::FONT_LIST_MAX_VISIBLE as i32;
+                let delta = if text == "\u{f72c}" { -step } else { step };
+                let total = self.font_picker.as_ref().map_or(0, |p| p.items().len());
+                if self
+                    .font_picker
+                    .as_mut()
+                    .is_some_and(|p| p.move_highlight(delta, total))
+                {
+                    self.relayout();
+                    self.mark_full_dirty();
+                }
+            } else if ctrl && text.eq_ignore_ascii_case("a") {
+                if let Some(p) = self.font_picker.as_mut() {
+                    p.select_all_query();
+                    self.relayout();
+                    self.mark_full_dirty();
+                }
+            } else if ctrl && text.eq_ignore_ascii_case("v") {
+                if let Ok(Some(rustpin_platform::ClipboardContent::Text(raw))) =
+                    rustpin_platform::read_clipboard_content()
+                {
+                    if self
+                        .font_picker
+                        .as_mut()
+                        .is_some_and(|p| p.paste_text(&raw))
+                    {
+                        self.relayout();
+                        self.mark_full_dirty();
+                    }
+                }
+            } else if !ctrl {
+                let mut changed = false;
+                if let Some(p) = self.font_picker.as_mut() {
+                    for ch in text.chars() {
+                        if p.push_char(ch) {
+                            changed = true;
+                        }
+                    }
+                }
+                if changed {
+                    self.relayout();
+                    self.mark_full_dirty();
+                }
+            }
+            return EditorAction::None;
+        }
 
         // Slint 特殊按键字符编码：\n/\r=Enter, \u{1b}=Esc, \u{8}=Backspace
         if text == "\n" || text == "\r" {

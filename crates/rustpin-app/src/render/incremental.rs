@@ -353,9 +353,23 @@ pub fn render_monitor_incremental(
                         line_style: c.line_style,
                         arrow_style: c.arrow_style,
                         text_size: c.text_size,
+                        text_font: c.text_font.clone(),
                         text_bold: c.text_bold,
                         text_italic: c.text_italic,
                         text_outline: c.text_outline,
+                        font_picker_state: session.font_picker.as_ref().map(|p| {
+                            (
+                                p.query.clone(),
+                                p.select_all,
+                                p.highlight_idx,
+                                p.scroll_offset,
+                                p.hovered_idx,
+                            )
+                        }),
+                        font_scroll_dragging: matches!(
+                            session.drag,
+                            crate::session::DragMode::ScrollingFontList { .. }
+                        ),
                         watermark_text: c.watermark_text.clone(),
                         watermark_size: c.watermark_size,
                         watermark_opacity: c.watermark_opacity,

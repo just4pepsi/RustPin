@@ -59,6 +59,7 @@ impl AnnotationCanvas {
                 e.editing_index,
             )
                 .hash(&mut h);
+            e.font_family.hash(&mut h);
             (e.color.r, e.color.g, e.color.b, e.color.a).hash(&mut h);
             e.text.hash(&mut h);
         }
@@ -303,6 +304,7 @@ impl AnnotationCanvas {
                 &display,
                 edit.color,
                 edit.font_size,
+                &edit.font_family,
                 edit.bold,
                 edit.italic,
                 edit.outline,
@@ -465,6 +467,7 @@ fn hash_annotation(item: &Annotation, h: &mut DefaultHasher) {
             text,
             color,
             font_size,
+            font_family,
             bold,
             italic,
             outline,
@@ -481,6 +484,7 @@ fn hash_annotation(item: &Annotation, h: &mut DefaultHasher) {
                 outline,
             )
                 .hash(h);
+            font_family.hash(h);
             (color.r, color.g, color.b, color.a).hash(h);
             text.hash(h);
         }

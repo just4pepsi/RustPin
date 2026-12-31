@@ -9,6 +9,7 @@ mod primitives;
 mod record_annot;
 mod shape_handles;
 mod style_bar;
+pub(crate) use style_bar::{draw_font_family_btn, draw_font_list_popup};
 mod surface;
 mod toolbar;
 

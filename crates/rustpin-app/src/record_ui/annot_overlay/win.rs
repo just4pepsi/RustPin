@@ -337,6 +337,18 @@ impl ActiveAnnotState {
     }
 
     pub(in crate::record_ui) fn ime_target(&self) -> Option<(i32, i32, u32)> {
+        if self.session.is_font_picker_open() {
+            let sb = self.session.style_bar_layout()?;
+            let btn = sb
+                .items
+                .iter()
+                .find(|it| it.widget == crate::session::StyleWidget::FontFamilyBtn)?;
+            return Some((
+                btn.rect.x - self.bounds.x,
+                btn.rect.y - self.bounds.y,
+                btn.rect.height,
+            ));
+        }
         if self.session.canvas.editing_watermark {
             let sb = self.session.style_bar_layout()?;
             let pill = sb

@@ -64,6 +64,11 @@ impl OverlayShared {
             self.mark_dirty();
             return self.take_effects();
         }
+        if core.session.is_font_picker_open() {
+            core.session.close_font_picker();
+            self.mark_dirty();
+            return self.take_effects();
+        }
         core.session.style_popover = StylePopover::None;
         if let Some(action) = core.session.hit_toolbar(pt) {
             self.execute_toolbar_action(action);
@@ -353,6 +358,22 @@ impl OverlayShared {
                 return self.take_effects();
             }
             let step = if delta_y > 0.0 { 1 } else { -1 };
+            if core.session.is_font_picker_open() {
+                let total = core
+                    .session
+                    .font_picker
+                    .as_ref()
+                    .map_or(0, |p| p.items().len());
+                if core
+                    .session
+                    .font_picker
+                    .as_mut()
+                    .is_some_and(|p| p.scroll_by(-step * 2, total))
+                {
+                    self.mark_dirty();
+                }
+                return self.take_effects();
+            }
             let on_corner = core
                 .session
                 .hit_top_badge(cursor)

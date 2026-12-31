@@ -3,6 +3,9 @@
 use rustpin_core::{PhysicalPoint, PhysicalRect, Rgba};
 
 use crate::canvas::ToolKind;
+use crate::session::{
+    font_list_popup_layout, font_list_scrollbar_rects, FontListLayout, FontPickerState,
+};
 use crate::text::{measure_text_width, TextStyle};
 use crate::theme::ToolbarTheme;
 
@@ -37,6 +40,7 @@ pub enum EditorControl {
     StyleMosaicBrush,
     StyleMosaicPixelate,
     StyleMosaicBlur,
+    StyleTextFont,
     StyleTextBold,
     StyleTextItalic,
     StyleTextOutline,
@@ -45,6 +49,9 @@ pub enum EditorControl {
     StyleStripAuto,
     StyleStripRow,
     StyleStripColumn,
+    FontListItem(usize),
+    FontListScroll,
+    FontListBody,
 }
 
 impl EditorControl {
@@ -83,6 +90,7 @@ impl EditorControl {
             Self::StyleMosaicBrush => Some(("画笔涂抹打码", &[])),
             Self::StyleMosaicPixelate => Some(("像素马赛克", &[])),
             Self::StyleMosaicBlur => Some(("高斯模糊", &[])),
+            Self::StyleTextFont => Some(("字体（点击选择或输入搜索）", &[])),
             Self::StyleTextBold => Some(("加粗", &[])),
             Self::StyleTextItalic => Some(("斜体", &[])),
             Self::StyleTextOutline => Some(("文字描边", &[])),
@@ -91,7 +99,12 @@ impl EditorControl {
             Self::StyleStripAuto => Some(("自动按拖拽方向裁切行或列", &[])),
             Self::StyleStripRow => Some(("锁定裁剪行（删减横向整行）", &[])),
             Self::StyleStripColumn => Some(("锁定裁剪列（删减纵向整列）", &[])),
-            Self::ConfirmCut | Self::StyleColor(_) | Self::Tool(EditorTool::Annotate(_)) => None,
+            Self::ConfirmCut
+            | Self::StyleColor(_)
+            | Self::Tool(EditorTool::Annotate(_))
+            | Self::FontListItem(_)
+            | Self::FontListScroll
+            | Self::FontListBody => None,
         }
     }
 }
@@ -111,12 +124,23 @@ pub struct EditorLayout {
     pub footer_h: i32,
     pub canvas_rect: PhysicalRect,
     pub style_bar_rect: Option<PhysicalRect>,
+    pub font_popup: Option<FontListLayout>,
     pub dividers: Vec<i32>,
     pub hits: Vec<ControlHit>,
 }
 
 impl EditorLayout {
     pub fn compute(width: i32, height: i32, scale: f32, doc: &ImageEditorDoc) -> Self {
+        Self::compute_with_font_picker(width, height, scale, doc, None)
+    }
+
+    pub fn compute_with_font_picker(
+        width: i32,
+        height: i32,
+        scale: f32,
+        doc: &ImageEditorDoc,
+        font_picker: Option<&FontPickerState>,
+    ) -> Self {
         let s = scale.clamp(1.0, 3.0);
         let title_h = (42.0 * s).round() as i32;
         let footer_h = (48.0 * s).round() as i32;
@@ -237,6 +261,44 @@ impl EditorLayout {
             });
         }
 
+        // 6. 字体下拉列表弹层（文字工具激活且下拉框打开时叠加在最顶层）
+        let mut font_popup = None;
+        if doc.active_tool == Some(EditorTool::Annotate(ToolKind::Text)) {
+            if let Some(picker) = font_picker {
+                if let Some(btn_rc) = hits
+                    .iter()
+                    .find(|h| h.id == EditorControl::StyleTextFont)
+                    .map(|h| h.rect)
+                {
+                    let bounds = PhysicalRect::new(0, 0, width.max(1) as u32, height.max(1) as u32);
+                    let pop = font_list_popup_layout(btn_rc, bounds, s, picker);
+                    hits.push(ControlHit {
+                        id: EditorControl::FontListBody,
+                        rect: pop.rect,
+                    });
+                    if let Some((hit_track, _)) = font_list_scrollbar_rects(
+                        pop.rect,
+                        pop.scale,
+                        pop.scroll_offset,
+                        pop.total_count,
+                        pop.max_visible,
+                    ) {
+                        hits.push(ControlHit {
+                            id: EditorControl::FontListScroll,
+                            rect: hit_track,
+                        });
+                    }
+                    for &(abs_idx, _, _, item_rc) in &pop.items {
+                        hits.push(ControlHit {
+                            id: EditorControl::FontListItem(abs_idx),
+                            rect: item_rc,
+                        });
+                    }
+                    font_popup = Some(pop);
+                }
+            }
+        }
+
         Self {
             scale: s,
             width,
@@ -245,6 +307,7 @@ impl EditorLayout {
             footer_h,
             canvas_rect,
             style_bar_rect,
+            font_popup,
             dividers,
             hits,
         }
@@ -349,7 +412,8 @@ fn layout_annotation_style_bar(
     } else if kind == ToolKind::Mosaic {
         inner_w += btn * 2 + gap + div_w + (54.0 * s).round() as i32 * 2 + gap + div_w;
     } else if kind == ToolKind::Text {
-        inner_w += btn * 3 + gap * 2 + div_w;
+        let font_w = (136.0 * s).round() as i32;
+        inner_w += font_w + gap + btn * 3 + gap * 2 + div_w;
     }
 
     if has_colors {
@@ -404,6 +468,12 @@ fn layout_annotation_style_bar(
         }
         cx = cx - gap + div_w;
     } else if kind == ToolKind::Text {
+        let font_w = (136.0 * s).round() as i32;
+        hits.push(ControlHit {
+            id: EditorControl::StyleTextFont,
+            rect: PhysicalRect::new(cx, by, font_w as u32, btn as u32),
+        });
+        cx += font_w + gap;
         for ctrl in [
             EditorControl::StyleTextBold,
             EditorControl::StyleTextItalic,
@@ -491,6 +561,7 @@ pub fn compute_empty_layout(width: i32, height: i32, scale: f32) -> EditorLayout
         footer_h,
         canvas_rect,
         style_bar_rect: None,
+        font_popup: None,
         dividers: Vec::new(),
         hits,
     }

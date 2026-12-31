@@ -333,6 +333,9 @@ impl CaptureSession {
             DragMode::Sliding(target) => {
                 self.update_slider_from_x(target, pt.x);
             }
+            DragMode::ScrollingFontList { grab_offset_y } => {
+                self.update_font_scroll_from_y(pt.y, grab_offset_y);
+            }
             DragMode::MovingColorPicker { origin, grab } => {
                 if let Some(picker) = self.color_picker.as_mut() {
                     picker.move_to(
@@ -408,6 +411,7 @@ impl CaptureSession {
         if matches!(
             drag,
             DragMode::Sliding(_)
+                | DragMode::ScrollingFontList { .. }
                 | DragMode::MovingShape { .. }
                 | DragMode::ResizingShape { .. }
                 | DragMode::MovingMosaicRect { .. }

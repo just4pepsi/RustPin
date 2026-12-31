@@ -39,6 +39,8 @@ pub struct AnnotationCanvas {
     pub line_style: LineStyle,
     pub arrow_style: ArrowStyle,
     pub text_size: u32,
+    /// 当前文字标注字体标准家族名；空串表示跟随系统默认 UI 字体。
+    pub text_font: String,
     pub text_bold: bool,
     pub text_italic: bool,
     pub text_outline: bool,
@@ -84,6 +86,7 @@ impl Default for AnnotationCanvas {
             line_style: LineStyle::Solid,
             arrow_style: ArrowStyle::OpenSingle,
             text_size: 50,
+            text_font: String::new(),
             text_bold: true,
             text_italic: false,
             text_outline: true,
@@ -342,6 +345,7 @@ impl AnnotationCanvas {
             text: String::new(),
             color: self.color,
             font_size: self.text_size,
+            font_family: self.text_font.clone(),
             bold: self.text_bold,
             italic: self.text_italic,
             outline: self.text_outline,
@@ -382,6 +386,7 @@ impl AnnotationCanvas {
                             text,
                             color,
                             font_size,
+                            font_family,
                             bold,
                             italic,
                             outline,
@@ -391,6 +396,7 @@ impl AnnotationCanvas {
                             && *text == edit.text
                             && *color == edit.color
                             && *font_size == edit.font_size
+                            && *font_family == edit.font_family
                             && *bold == edit.bold
                             && *italic == edit.italic
                             && *outline == edit.outline
@@ -403,6 +409,7 @@ impl AnnotationCanvas {
                             text: edit.text,
                             color: edit.color,
                             font_size: edit.font_size,
+                            font_family: edit.font_family,
                             bold: edit.bold,
                             italic: edit.italic,
                             outline: edit.outline,
@@ -427,6 +434,7 @@ impl AnnotationCanvas {
                 text: edit.text,
                 color: edit.color,
                 font_size: edit.font_size,
+                font_family: edit.font_family,
                 bold: edit.bold,
                 italic: edit.italic,
                 outline: edit.outline,

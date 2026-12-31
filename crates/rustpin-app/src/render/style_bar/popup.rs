@@ -76,6 +76,37 @@ pub(super) fn draw_style_popup(
                 );
             }
         }
+        PopupLayout::FontList {
+            rect,
+            scale: pop_scale,
+            items,
+            scroll_offset,
+            total_count,
+            max_visible,
+            highlight_idx,
+            hovered_idx,
+        } => {
+            let dragging_scroll = matches!(
+                session.drag,
+                crate::session::DragMode::ScrollingFontList { .. }
+            );
+            super::font_picker::draw_font_list_popup(
+                surface,
+                &session.canvas.text_font,
+                mb,
+                pop_scale,
+                rect,
+                &items,
+                scroll_offset,
+                total_count,
+                max_visible,
+                highlight_idx,
+                hovered_idx,
+                session.cursor,
+                dragging_scroll,
+                texts,
+            );
+        }
         PopupLayout::StepFormats { rect, items } => {
             let local_pop =
                 PhysicalRect::new(rect.x - mb.x, rect.y - mb.y, rect.width, rect.height);

@@ -1,35 +1,38 @@
 //! Windows GDI 蒙层底层缓冲、复用窗口池与按键/光标辅助类型。
 
+use std::cell::Cell;
 use std::ptr::null_mut;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use rustpin_core::PhysicalRect;
 use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_TRANSITIONS_FORCEDISABLED};
 use windows::Win32::Graphics::Gdi::{
     CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, SelectObject, BITMAPINFO,
-    BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ,
+    BITMAPINFOHEADER, BI_RGB, CLEARTYPE_QUALITY, DEFAULT_CHARSET, DIB_RGB_COLORS, FW_NORMAL,
+    HBITMAP, HDC, HGDIOBJ, LOGFONTW,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::Ime::{
     ImmAssociateContext, ImmAssociateContextEx, ImmGetContext, ImmGetConversionStatus,
-    ImmGetDefaultIMEWnd, ImmGetVirtualKey, ImmReleaseContext, ImmSetConversionStatus,
-    ImmSetOpenStatus, HIMC, IACE_DEFAULT, IME_CMODE_ALPHANUMERIC, IME_CONVERSION_MODE,
-    IME_SENTENCE_MODE,
+    ImmGetDefaultIMEWnd, ImmGetVirtualKey, ImmReleaseContext, ImmSetCandidateWindow,
+    ImmSetCompositionFontW, ImmSetCompositionWindow, ImmSetConversionStatus, ImmSetOpenStatus,
+    CANDIDATEFORM, CFS_EXCLUDE, CFS_POINT, COMPOSITIONFORM, HIMC, IACE_DEFAULT,
+    IME_CMODE_ALPHANUMERIC, IME_CONVERSION_MODE, IME_SENTENCE_MODE,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    ActivateKeyboardLayout, GetKeyboardLayout, MapVirtualKeyW, UnregisterHotKey,
-    ACTIVATE_KEYBOARD_LAYOUT_FLAGS, MAPVK_VSC_TO_VK, VK_BACK, VK_DELETE, VK_DOWN, VK_END,
-    VK_ESCAPE, VK_F2, VK_HOME, VK_LEFT, VK_NEXT, VK_OEM_COMMA, VK_OEM_MINUS, VK_OEM_PERIOD,
+    ActivateKeyboardLayout, GetFocus, GetKeyboardLayout, MapVirtualKeyW, SetFocus,
+    UnregisterHotKey, ACTIVATE_KEYBOARD_LAYOUT_FLAGS, MAPVK_VSC_TO_VK, VK_BACK, VK_DELETE, VK_DOWN,
+    VK_END, VK_ESCAPE, VK_F2, VK_HOME, VK_LEFT, VK_NEXT, VK_OEM_COMMA, VK_OEM_MINUS, VK_OEM_PERIOD,
     VK_PRIOR, VK_PROCESSKEY, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_TAB, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DestroyWindow, GetWindowThreadProcessId, LoadCursorW, RegisterClassW,
-    SendMessageTimeoutW, SetCursor, CS_DBLCLKS, IDC_ARROW, IDC_CROSS, IDC_HAND, IDC_IBEAM,
-    IDC_SIZEALL, IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, SMTO_ABORTIFHUNG, WNDCLASSW,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    SendMessageTimeoutW, SendMessageW, SetCursor, CS_DBLCLKS, IDC_ARROW, IDC_CROSS, IDC_HAND,
+    IDC_IBEAM, IDC_SIZEALL, IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, SMTO_ABORTIFHUNG,
+    WM_IME_SETCONTEXT, WNDCLASSW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 use super::wndproc::overlay_wnd_proc;
@@ -128,6 +131,93 @@ const IMC_SETCONVERSIONMODE: usize = 0x0002;
 const IMC_GETOPENSTATUS: usize = 0x0005;
 const IMC_SETOPENSTATUS: usize = 0x0006;
 const IME_CTRL_TIMEOUT_MS: u32 = 20;
+/// Win32 `ISC_SHOWUIALL`：允许系统与第三方输入法显示组合串、候选框与引导界面。
+const ISC_SHOWUIALL: isize = 0xC000_000Fu32 as isize;
+
+thread_local! {
+    /// 正在为重新激活 TSF 候选框而执行瞬时焦点重入（期间忽略 `WM_KILLFOCUS` 副作用）。
+    static REACQUIRING_IME_FOCUS: Cell<bool> = const { Cell::new(false) };
+}
+
+pub(super) fn is_reacquiring_ime_focus() -> bool {
+    REACQUIRING_IME_FOCUS.with(Cell::get)
+}
+
+/// 将输入法组合串字体（按 DPI 缩放）、组合位置与候选框避让区域同步至目标输入框。
+pub(super) fn position_hwnd_ime_window(hwnd: HWND, target: (i32, i32, u32, u32)) {
+    let (px, py, box_h, font_px) = target;
+    let anchor = POINT {
+        x: px,
+        y: py + box_h as i32 + 4,
+    };
+    let mut lf = LOGFONTW {
+        lfHeight: -(font_px.clamp(12, 48) as i32),
+        lfWeight: FW_NORMAL.0 as i32,
+        lfCharSet: DEFAULT_CHARSET,
+        lfQuality: CLEARTYPE_QUALITY,
+        ..Default::default()
+    };
+    for (dst, src) in lf
+        .lfFaceName
+        .iter_mut()
+        .zip(crate::theme::FONT_UI_FAMILY.encode_utf16())
+    {
+        *dst = src;
+    }
+    unsafe {
+        let himc = ImmGetContext(hwnd);
+        if !himc.0.is_null() {
+            let _ = ImmSetCompositionFontW(himc, &lf);
+            let comp = COMPOSITIONFORM {
+                dwStyle: CFS_POINT,
+                ptCurrentPos: anchor,
+                ..Default::default()
+            };
+            let cand = CANDIDATEFORM {
+                dwIndex: 0,
+                dwStyle: CFS_EXCLUDE,
+                ptCurrentPos: anchor,
+                rcArea: RECT {
+                    left: px,
+                    top: py,
+                    right: px + 16,
+                    bottom: py + box_h as i32 + 4,
+                },
+            };
+            let _ = ImmSetCompositionWindow(himc, &comp);
+            let _ = ImmSetCandidateWindow(himc, &cand);
+            let _ = ImmReleaseContext(hwnd, himc);
+        }
+    }
+}
+
+/// 通知窗口重新启用或关闭 IME UI 上下文；在已聚焦窗口上动态开启 IME 时，
+/// 通过一次无副作用的 `SetFocus(NULL) -> SetFocus(hwnd)` 触发 Win10/11 TSF 重新挂载现代候选框工具条。
+pub(super) fn notify_hwnd_ime_context(
+    hwnd: HWND,
+    enabled: bool,
+    target: Option<(i32, i32, u32, u32)>,
+) {
+    if hwnd.0.is_null() {
+        return;
+    }
+    unsafe {
+        if enabled && GetFocus() == hwnd {
+            REACQUIRING_IME_FOCUS.with(|f| f.set(true));
+            let _ = SetFocus(HWND::default());
+            let _ = SetFocus(hwnd);
+            REACQUIRING_IME_FOCUS.with(|f| f.set(false));
+        } else {
+            let flags = if enabled { ISC_SHOWUIALL } else { 0 };
+            let _ = SendMessageW(hwnd, WM_IME_SETCONTEXT, WPARAM(1), LPARAM(flags));
+        }
+    }
+    if enabled {
+        if let Some(t) = target {
+            position_hwnd_ime_window(hwnd, t);
+        }
+    }
+}
 
 /// 截图前或退出文字输入态时的输入法开关与转换模式快照。
 #[derive(Debug, Clone, Copy, Default)]

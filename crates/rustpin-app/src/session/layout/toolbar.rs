@@ -39,6 +39,7 @@ impl CaptureSession {
                 | DragMode::AdjustingCornerRadius
                 | DragMode::AdjustingSelectionCornerRadius
                 | DragMode::Sliding(_)
+                | DragMode::ScrollingFontList { .. }
                 | DragMode::MovingColorPicker { .. }
                 | DragMode::ColorPickerSv
                 | DragMode::ColorPickerHue

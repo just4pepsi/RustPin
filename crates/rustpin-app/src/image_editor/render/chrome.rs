@@ -9,8 +9,8 @@ use crate::icons::{
     draw_shape_ellipse_icon, draw_shape_rect_icon, draw_strip_cut_icon, draw_text_bold_icon,
     draw_text_italic_icon, draw_text_outline_icon, draw_toolbar_icon_sized,
 };
-use crate::render::Surface;
-use crate::session::ToolbarAction;
+use crate::render::{draw_font_family_btn, Surface};
+use crate::session::{FontPickerState, ToolbarAction};
 use crate::text::{TextAlign, TextRun, TextStyle};
 use crate::theme::{
     ToolbarTheme, CONTROL_BORDER, DANGER_BTN_HOVER, TEXT_HINT, TEXT_MUTED, TOOLBAR_ACTIVE,
@@ -113,6 +113,7 @@ pub(super) fn draw_strip_axis_bar(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn draw_annotation_style_bar(
     surface: &mut Surface<'_>,
     bar_rc: PhysicalRect,
@@ -120,6 +121,7 @@ pub(super) fn draw_annotation_style_bar(
     doc: &ImageEditorDoc,
     kind: ToolKind,
     hovered: Option<EditorControl>,
+    font_picker: Option<&FontPickerState>,
     texts: &mut Vec<TextRun>,
 ) {
     let s = layout.scale;
@@ -221,6 +223,18 @@ pub(super) fn draw_annotation_style_bar(
                     align: TextAlign::Center,
                     color: toolbar_icon_color(active, false),
                 });
+            }
+            EditorControl::StyleTextFont => {
+                draw_font_family_btn(
+                    surface,
+                    &doc.canvas.text_font,
+                    font_picker,
+                    hit.rect,
+                    cy,
+                    s,
+                    hov,
+                    texts,
+                );
             }
             EditorControl::StyleTextBold => {
                 let active = doc.canvas.text_bold;

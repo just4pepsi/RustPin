@@ -13,6 +13,7 @@ pub(in crate::canvas) fn draw_text_label(
     text: &str,
     color: Rgba,
     font_size: u32,
+    font_family: &str,
     bold: bool,
     italic: bool,
     outline: bool,
@@ -26,9 +27,15 @@ pub(in crate::canvas) fn draw_text_label(
         return;
     }
     let inner_max = text_inner_wrap_width(max_width);
-    let Some((mask, mw, mh, off_x, off_y)) =
-        rasterize_text_mask_wrapped(text, font_size as i32, bold, italic, Some(inner_max), false)
-    else {
+    let Some((mask, mw, mh, off_x, off_y)) = rasterize_text_mask_wrapped(
+        text,
+        font_size as i32,
+        font_family,
+        bold,
+        italic,
+        Some(inner_max),
+        false,
+    ) else {
         return;
     };
     let lx = pos.x + TEXT_BOX_PAD_X - origin.x - off_x;
