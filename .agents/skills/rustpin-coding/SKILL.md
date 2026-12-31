@@ -21,6 +21,11 @@ description: >-
 - `crates/rustpin-recorder`：原生 MP4 / GIF 录屏编码与音频采集。
 - `crates/rustpin-app`：主事件循环、Slint 声明式 UI、D2D/软渲染画布与标注、配置持久化、外观主题与在线更新。
 
+### 跨平台抽象与分阶段实现策略
+
+- **先抽象层、后平台实现**：涉及系统能力（窗口、托盘、热键、剪贴板、截屏、OCR、录屏、IME、文件对话框等）的新功能或重构时，先在门面或 trait 层定义清晰的跨平台抽象接口，业务与状态机逻辑尽量保持零 Win32 依赖。
+- **当前优先实现 Windows**：现阶段**先落地并维护 Windows 平台实现**（通过 `#[cfg(target_os = "windows")]` 挂载到 `win/` 或 `platform/windows/`）；**macOS 与 Linux 实现暂不实现**，仅在必要位置保留最小占位/空实现或返回不支持错误（避免强行编写未经实机验证的跨平台半成品代码）。
+
 ### 轻量单文件与体积约束
 
 - Release 构建开启 `opt-level = "z"`、`lto = "fat"`、`strip = "symbols"`、`panic = "abort"`，并通过 `/DELAYLOAD` 延迟加载重型系统 DLL（`d2d1`/`dxgi`/`dwrite`/`mfplat` 等），配合精简内嵌资源控制便携单文件体积（当前含 Slint 渲染引擎与界面资源约 ~9 MB 级）。
