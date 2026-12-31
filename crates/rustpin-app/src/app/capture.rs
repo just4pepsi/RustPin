@@ -201,9 +201,7 @@ fn handle_capture_outcome(
             });
             match write_image_to_clipboard(&cropped) {
                 Ok(()) => {
-                    if quick_copy {
-                        toast::show_capture_copied();
-                    }
+                    toast::show_capture_copied();
                     info!(
                         width = cropped.width(),
                         height = cropped.height(),
@@ -213,9 +211,7 @@ fn handle_capture_outcome(
                 }
                 Err(err) => {
                     error!("clipboard write failed: {err}");
-                    if quick_copy {
-                        toast::show_pill_error("写入剪贴板失败".into());
-                    }
+                    toast::show_pill_error("写入剪贴板失败".into());
                 }
             }
         }
@@ -308,32 +304,6 @@ fn handle_capture_outcome(
             });
             with_controller(|c| c.spawn_pin(cropped));
         }
-        CaptureOutcome::CopyText(rect) => {
-            if editing_pin.is_none() {
-                with_controller_mut(|c| c.remember_selection(rect));
-            }
-            let Some(cropped) = capture_image(snapshot, rect) else {
-                return;
-            };
-            let Some(ocr_cfg) = with_controller(|c| c.config.to_ocr_config()) else {
-                return;
-            };
-            toast::show_pill_loading("正在识别文字...".into());
-            std::thread::spawn(move || {
-                let result = match rustpin_ocr::OcrManager::new(ocr_cfg)
-                    .recognize_with_auto_refresh(&cropped)
-                {
-                    Ok((res, _, updated)) => {
-                        if let Some(detected) = updated {
-                            controller_bus::send(ControllerMsg::LocalOcrPathsUpdated(detected));
-                        }
-                        Ok(res.full_text())
-                    }
-                    Err(e) => Err(e.to_string()),
-                };
-                controller_bus::send(ControllerMsg::CopyTextDone(result));
-            });
-        }
         CaptureOutcome::TranslateImage(rect) => {
             if editing_pin.is_none() {
                 with_controller_mut(|c| c.remember_selection(rect));
@@ -346,7 +316,7 @@ fn handle_capture_outcome(
             else {
                 return;
             };
-            match translate_ui::spawn_translate_window(cropped, ocr_cfg, trans_cfg) {
+            match translate_ui::spawn_translate_window(cropped, ocr_cfg, trans_cfg, true) {
                 Ok(()) => info!("opened screenshot translation window"),
                 Err(err) => error!("failed to open translation window: {err}"),
             }

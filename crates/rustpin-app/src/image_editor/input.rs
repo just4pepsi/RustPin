@@ -365,6 +365,7 @@ impl EditorSession {
                     .and_then(|p| p.confirm_highlighted())
                 {
                     self.doc.canvas.set_text_font(fam);
+                    self.doc.persist_text_style();
                 }
                 self.close_font_picker();
                 self.mark_full_dirty();

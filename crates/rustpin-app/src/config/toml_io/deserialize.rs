@@ -17,6 +17,7 @@ impl AppConfig {
         let mut cfg = Self::default();
         let mut has_interval = false;
         let mut shortcuts_v2 = false;
+        let mut has_sys_ocr = false;
         let mut record_order_had_legacy_style = false;
         let mut has_save_name_template = false;
         let mut legacy_file_prefix: Option<String> = None;
@@ -38,6 +39,9 @@ impl AppConfig {
             let key = k.trim();
             let val = v.trim();
             if apply_system_shortcuts_table_value(&mut cfg, &table, key, val) {
+                if key == "ocr" {
+                    has_sys_ocr = true;
+                }
                 continue;
             }
             if apply_translation_table_value(&mut cfg, &table, key, val) {
@@ -613,6 +617,13 @@ impl AppConfig {
                 cfg.hotkey_toggle_pins = DEFAULT_TOGGLE_PINS_HOTKEY.into();
             }
         }
+        // 旧配置无 ocr 字段且用户已把默认 O 绑给其他互斥操作时置空，避免升级后冲突。
+        if !has_sys_ocr
+            && super::super::find_shortcut_conflict(&cfg, "sys_ocr", &cfg.sys_shortcuts.ocr)
+                .is_some()
+        {
+            cfg.sys_shortcuts.ocr.clear();
+        }
         cfg.toolbar_order = super::super::normalize_toolbar_order(&cfg.toolbar_order);
         cfg.toolbar_hidden =
             super::super::normalize_toolbar_hidden(&cfg.toolbar_hidden, &cfg.toolbar_order);
@@ -667,6 +678,8 @@ fn apply_system_shortcuts_table_value(
     let sc = &mut cfg.sys_shortcuts;
     match key {
         "copy" => sc.copy = value,
+        // 已移除独立 copy_text 系统快捷键，静默忽略以兼容旧配置
+        "copy_text" => {}
         "save" => sc.save = value,
         "undo" => sc.undo = value,
         "redo" => sc.redo = value,
@@ -678,6 +691,7 @@ fn apply_system_shortcuts_table_value(
         "repeat_selection" => sc.repeat_selection = value,
         "ruler" => sc.ruler = value,
         "copy_color" => sc.copy_color = value,
+        "ocr" => sc.ocr = value,
         "translate" => sc.translate = value,
         "long_screenshot" => sc.long_screenshot = value,
         "record_selection" => sc.record_selection = value,

@@ -155,6 +155,7 @@ pub(super) fn execute_pin_action(id: u64, action: &str) {
             match other {
                 "copy" => crate::pin::copy_pin(&st),
                 "ocr" => crate::pin::ocr_pin(&st),
+                "translate" => crate::pin::translate_pin(&st),
                 "qr" => crate::pin::scan_pin_qr(&st),
                 "rotate_cw" => {
                     if let Some(f) = crate::pin::rotate_frame_cw(&st.frame) {
@@ -590,8 +591,12 @@ pub(in crate::settings_ui) fn spawn_pin_on_slint_thread(
                 execute_pin_action(id, "save");
                 return;
             }
-            if crate::config::matches_system_key(&sc.translate, vk, ctrl, false, shift) {
+            if crate::config::matches_system_key(&sc.ocr, vk, ctrl, false, shift) {
                 execute_pin_action(id, "ocr");
+                return;
+            }
+            if crate::config::matches_system_key(&sc.translate, vk, ctrl, false, shift) {
+                execute_pin_action(id, "translate");
                 return;
             }
         }

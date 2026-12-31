@@ -59,6 +59,7 @@ pub struct SystemShortcuts {
     pub repeat_selection: String,
     pub ruler: String,
     pub copy_color: String,
+    pub ocr: String,
     pub translate: String,
     pub long_screenshot: String,
     pub record_selection: String,
@@ -85,6 +86,7 @@ impl Default for SystemShortcuts {
             repeat_selection: "Shift+R".into(),
             ruler: "M".into(),
             copy_color: "C".into(),
+            ocr: "O".into(),
             translate: "T".into(),
             long_screenshot: "L".into(),
             record_selection: "G".into(),
@@ -233,7 +235,7 @@ pub const ALL_SHORTCUTS: &[ShortcutMeta] = &[
         label: "重做",
         scope: ShortcutScope::SystemCommon,
     },
-    // 系统 · 截图与标注（9 项）
+    // 系统 · 截图与标注（10 项）
     ShortcutMeta {
         id: "sys_toggle_snap",
         label: "切换窗口吸附",
@@ -260,8 +262,13 @@ pub const ALL_SHORTCUTS: &[ShortcutMeta] = &[
         scope: ShortcutScope::SystemCapture,
     },
     ShortcutMeta {
+        id: "sys_ocr",
+        label: "识别文字",
+        scope: ShortcutScope::SystemCapture,
+    },
+    ShortcutMeta {
         id: "sys_translate",
-        label: "翻译 / OCR 贴字",
+        label: "翻译",
         scope: ShortcutScope::SystemCapture,
     },
     ShortcutMeta {
@@ -341,6 +348,7 @@ pub fn get_shortcut_value<'a>(cfg: &'a AppConfig, id: &str) -> Option<&'a str> {
         "sys_repeat_selection" => &cfg.sys_shortcuts.repeat_selection,
         "sys_ruler" => &cfg.sys_shortcuts.ruler,
         "sys_copy_color" => &cfg.sys_shortcuts.copy_color,
+        "sys_ocr" => &cfg.sys_shortcuts.ocr,
         "sys_translate" => &cfg.sys_shortcuts.translate,
         "sys_long_screenshot" => &cfg.sys_shortcuts.long_screenshot,
         "sys_record_selection" => &cfg.sys_shortcuts.record_selection,
@@ -381,6 +389,7 @@ pub fn set_shortcut_value(cfg: &mut AppConfig, id: &str, value: String) -> bool 
         "sys_repeat_selection" => &mut cfg.sys_shortcuts.repeat_selection,
         "sys_ruler" => &mut cfg.sys_shortcuts.ruler,
         "sys_copy_color" => &mut cfg.sys_shortcuts.copy_color,
+        "sys_ocr" => &mut cfg.sys_shortcuts.ocr,
         "sys_translate" => &mut cfg.sys_shortcuts.translate,
         "sys_long_screenshot" => &mut cfg.sys_shortcuts.long_screenshot,
         "sys_record_selection" => &mut cfg.sys_shortcuts.record_selection,
@@ -568,6 +577,12 @@ mod tests {
         assert_eq!(parsed.sys_shortcuts.copy, "Alt+C");
         assert_eq!(parsed.sys_shortcuts.rec_system_audio, "MouseX2");
 
+        // 旧版配置已将 translate 改为 O 且无 ocr 字段时，升级后应避免默认 O 与之冲突
+        let custom_trans = "shortcuts_v2 = true\n[system_shortcuts]\ntranslate = \"O\"\n";
+        let upgraded_ocr = AppConfig::from_toml_str(custom_trans);
+        assert_eq!(upgraded_ocr.sys_shortcuts.translate, "O");
+        assert_eq!(upgraded_ocr.sys_shortcuts.ocr, "");
+
         // 旧版无 shortcuts_v2 标记且包含废弃 hotkey_capture_extra 与 system_shortcuts.pin 的配置应平滑迁移
         let legacy = "hotkey_capture = \"\"\nhotkey_capture_extra = \"F2|Ctrl+F1\"\nhotkey_pin = \"\"\n[system_shortcuts]\npin = \"F2\"\n";
         let migrated = AppConfig::from_toml_str(legacy);
@@ -607,5 +622,32 @@ mod tests {
         assert_eq!(upgraded.hotkey_clipboard_popup, "Alt+V");
         assert_eq!(upgraded.hotkey_quick_translate, "Alt+C");
         assert_eq!(upgraded.translation_target_lang, "fr");
+    }
+
+    #[test]
+    fn default_shortcuts_are_omitted_from_toml_and_overrides_persist() {
+        let default_toml = AppConfig::default().to_toml_string();
+        assert!(!default_toml.contains("hotkey_capture ="));
+        assert!(!default_toml.contains("hotkey_pin ="));
+        assert!(!default_toml.contains("[system_shortcuts]"));
+
+        let mut custom = AppConfig::default();
+        custom.hotkey_capture.clear();
+        custom.sys_shortcuts.ocr = "Alt+O".into();
+        custom.sys_shortcuts.translate.clear();
+        let custom_toml = custom.to_toml_string();
+        assert!(custom_toml.contains("hotkey_capture = \"\""));
+        assert!(!custom_toml.contains("hotkey_pin ="));
+        assert!(custom_toml.contains("[system_shortcuts]"));
+        assert!(custom_toml.contains("ocr = \"Alt+O\""));
+        assert!(custom_toml.contains("translate = \"\""));
+        assert!(!custom_toml.contains("copy ="));
+
+        let parsed = AppConfig::from_toml_str(&custom_toml);
+        assert_eq!(parsed.hotkey_capture, "");
+        assert_eq!(parsed.hotkey_pin, DEFAULT_PIN_HOTKEY);
+        assert_eq!(parsed.sys_shortcuts.ocr, "Alt+O");
+        assert_eq!(parsed.sys_shortcuts.translate, "");
+        assert_eq!(parsed.sys_shortcuts.copy, "Ctrl+C");
     }
 }

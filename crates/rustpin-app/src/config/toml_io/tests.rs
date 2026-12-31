@@ -83,4 +83,22 @@ fn round_trips_appearance_fields_and_clamps_bounds() {
     assert_eq!(parsed_tb.demo_toolbar_order[0], "whiteboard");
     assert_eq!(parsed_tb.demo_toolbar_order.len(), 14);
     assert_eq!(parsed_tb.demo_toolbar_hidden, vec!["step".to_string()]);
+
+    // 默认工具栏顺序与默认隐藏集合不写入 TOML；主动清空录屏默认隐藏项时写入空串以保持生效。
+    let default_toml = AppConfig::default().to_toml_string();
+    assert!(!default_toml.contains("toolbar_order ="));
+    assert!(!default_toml.contains("toolbar_hidden ="));
+    assert!(!default_toml.contains("record_toolbar_order ="));
+    assert!(!default_toml.contains("record_toolbar_hidden ="));
+    assert!(!default_toml.contains("demo_toolbar_order ="));
+    assert!(!default_toml.contains("demo_toolbar_hidden ="));
+
+    let show_all_rec = AppConfig {
+        record_toolbar_hidden: Vec::new(),
+        ..AppConfig::default()
+    };
+    let show_all_toml = show_all_rec.to_toml_string();
+    assert!(show_all_toml.contains("record_toolbar_hidden = \"\""));
+    let parsed_show_all = AppConfig::from_toml_str(&show_all_toml);
+    assert!(parsed_show_all.record_toolbar_hidden.is_empty());
 }

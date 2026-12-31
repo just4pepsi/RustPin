@@ -190,6 +190,7 @@ pub(in crate::settings_ui) fn open_translate_on_slint_thread(req: TranslateOpenR
     let state_rc = std::rc::Rc::new(RefCell::new(crate::translate_ui::TranslateState::new(
         req.frame,
         req.translate_config,
+        req.auto_translate,
     )));
 
     // 根据原图与主屏逻辑尺寸设置舒适的初始窗口大小
@@ -490,6 +491,12 @@ pub(in crate::settings_ui) fn handle_translate_ocr_done(
         };
         let mut st = entry.state.borrow_mut();
         st.apply_ocr_result(provider, result);
+        if st.auto_translate && st.ocr_error.is_none() && !st.source_full_text().trim().is_empty() {
+            st.auto_translate = false;
+            st.show_translation_pane = true;
+            st.show_compare_pane = true;
+            spawn_translate_worker(id, &mut st, false);
+        }
         if let Some(w) = entry.win.upgrade() {
             sync_translate_ui(&w, &st);
         }

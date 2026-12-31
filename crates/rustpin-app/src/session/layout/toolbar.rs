@@ -520,11 +520,7 @@ impl CaptureSession {
                 self.toolbar_menu = ToolbarMenu::None;
                 self.selection.map(CaptureOutcome::RecordScreen)
             }
-            ToolbarAction::CopyText => {
-                self.toolbar_menu = ToolbarMenu::None;
-                self.confirm_copy_text()
-            }
-            ToolbarAction::Translate => {
+            ToolbarAction::Ocr | ToolbarAction::Translate => {
                 self.toolbar_menu = ToolbarMenu::None;
                 self.confirm_translate()
             }

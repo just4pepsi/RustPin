@@ -37,6 +37,7 @@ pub(crate) struct TranslateState {
     pub ocr_loading: bool,
     pub trans_loading: bool,
     pub trans_failed: bool,
+    pub auto_translate: bool,
     pub loading_frame: u8,
     pub ocr_error: Option<String>,
     /// 原文流式逐字划选状态机（坐标空间为图片局部像素 `0..frame_w, 0..frame_h`）。
@@ -56,7 +57,11 @@ pub(crate) struct TranslateState {
 }
 
 impl TranslateState {
-    pub(crate) fn new(frame: CapturedFrame, translate_config: TranslationConfig) -> Self {
+    pub(crate) fn new(
+        frame: CapturedFrame,
+        translate_config: TranslationConfig,
+        auto_translate: bool,
+    ) -> Self {
         let frame_w = frame.width().max(1);
         let frame_h = frame.height().max(1);
         Self {
@@ -68,6 +73,7 @@ impl TranslateState {
             ocr_loading: true,
             trans_loading: false,
             trans_failed: false,
+            auto_translate,
             loading_frame: 0,
             ocr_error: None,
             flow: OcrTextFlow::default(),
@@ -373,6 +379,7 @@ pub fn spawn_translate_window(
     frame: CapturedFrame,
     ocr_config: OcrConfig,
     translate_config: TranslationConfig,
+    auto_translate: bool,
 ) -> Result<(), PlatformError> {
     let id = NEXT_TRANSLATE_ID.fetch_add(1, Ordering::Relaxed);
     crate::settings_ui::open_translate_window(crate::settings_ui::TranslateOpenRequest {
@@ -380,6 +387,7 @@ pub fn spawn_translate_window(
         frame,
         ocr_config,
         translate_config,
+        auto_translate,
     })
 }
 

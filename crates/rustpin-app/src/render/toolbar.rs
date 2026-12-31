@@ -210,8 +210,9 @@ pub(super) fn draw_toolbar(
         let active = matches!(
             btn.action,
             ToolbarAction::Tool(t) if session.canvas.active_tool == Some(t)
-        ) || (btn.action == ToolbarAction::Translate
-            && session.ocr_overlay.is_active())
+        ) || (btn.action == ToolbarAction::Ocr && session.ocr_overlay.is_ocr_active())
+            || (btn.action == ToolbarAction::Translate
+                && session.ocr_overlay.is_translate_active())
             || (btn.action == ToolbarAction::ToggleWhiteboard && session.whiteboard_mode);
         let disabled = (btn.action == ToolbarAction::Undo && !session.canvas.can_undo())
             || (btn.action == ToolbarAction::ClearCanvas && !session.canvas.has_renderables());

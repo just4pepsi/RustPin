@@ -188,6 +188,8 @@ pub(crate) struct TranslateOpenRequest {
     pub frame: rustpin_core::CapturedFrame,
     pub ocr_config: rustpin_ocr::OcrConfig,
     pub translate_config: rustpin_ocr::TranslationConfig,
+    /// OCR 完成后是否自动接续翻译并展开译文栏。
+    pub auto_translate: bool,
 }
 
 pub(crate) fn open_translate_window(req: TranslateOpenRequest) -> Result<(), PlatformError> {

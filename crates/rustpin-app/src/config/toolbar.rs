@@ -47,7 +47,7 @@ pub const DEFAULT_TOOLBAR_ORDER: [&str; 16] = [
     "undo",
     "long_screenshot",
     "record_screen",
-    "copy_text",
+    "ocr",
     "translate",
     "pin",
     "save",
@@ -165,11 +165,11 @@ pub const TOOLBAR_SLOTS: [ToolbarSlotMeta; 16] = [
         action: Some(ToolbarAction::RecordScreen),
     },
     ToolbarSlotMeta {
-        key: "copy_text",
-        label: "文字识别",
+        key: "ocr",
+        label: "识别文字",
         icon_id: 10,
         group: 2,
-        action: Some(ToolbarAction::CopyText),
+        action: Some(ToolbarAction::Ocr),
     },
     ToolbarSlotMeta {
         key: "translate",
@@ -445,12 +445,21 @@ pub fn toolbar_action_group(action: ToolbarAction) -> u8 {
     }
 }
 
+fn canonical_toolbar_key(kind: ToolbarKind, key: &str) -> &str {
+    // 兼容旧配置：将已移除的 "copy_text" 原位映射为 "ocr"，保持「识别文字」在原有位置。
+    if kind == ToolbarKind::Screenshot && key == "copy_text" {
+        "ocr"
+    } else {
+        key
+    }
+}
+
 /// 归一化指定工具栏按钮顺序：过滤无效与重复 key，并把缺失的默认按钮按原序追加到末尾。
 pub fn normalize_toolbar_order_for(kind: ToolbarKind, raw: &[String]) -> Vec<String> {
     let slots = toolbar_slots_for(kind);
     let mut out = Vec::with_capacity(slots.len());
     for item in raw {
-        let key = item.trim();
+        let key = canonical_toolbar_key(kind, item.trim());
         if toolbar_slot_meta_for(kind, key).is_some()
             && !out.iter().any(|existing: &String| existing == key)
         {
@@ -473,7 +482,7 @@ pub fn normalize_toolbar_hidden_for(
 ) -> Vec<String> {
     let mut out = Vec::new();
     for item in raw {
-        let key = item.trim();
+        let key = canonical_toolbar_key(kind, item.trim());
         if toolbar_slot_meta_for(kind, key).is_some()
             && !out.iter().any(|existing: &String| existing == key)
         {
@@ -663,6 +672,27 @@ mod tests {
         assert_eq!(norm[0], "copy");
         assert_eq!(norm[1], "pin");
         assert_eq!(norm[2], "shape");
+
+        // 旧配置中的 "copy_text" 应原位迁移为 "ocr"，避免掉到工具栏末尾
+        let legacy: Vec<String> = vec![
+            "shape",
+            "copy_text",
+            "translate",
+            "pin",
+            "save",
+            "cancel",
+            "copy",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+        let migrated = normalize_toolbar_order(&legacy);
+        assert_eq!(migrated[1], "ocr");
+        assert_eq!(migrated[2], "translate");
+        // 若已显式包含 "ocr"，不重复插入
+        let both = vec!["ocr".into(), "copy_text".into(), "translate".into()];
+        let deduped = normalize_toolbar_order(&both);
+        assert_eq!(deduped.iter().filter(|k| k.as_str() == "ocr").count(), 1);
     }
 
     #[test]
@@ -685,7 +715,7 @@ mod tests {
     #[test]
     fn hide_guards_against_empty_toolbar() {
         let order = default_toolbar_order();
-        let mut hidden: Vec<String> = DEFAULT_TOOLBAR_ORDER[..15]
+        let mut hidden: Vec<String> = DEFAULT_TOOLBAR_ORDER[..DEFAULT_TOOLBAR_ORDER.len() - 1]
             .iter()
             .map(|s| (*s).into())
             .collect();

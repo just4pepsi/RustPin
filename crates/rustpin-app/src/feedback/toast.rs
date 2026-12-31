@@ -42,12 +42,7 @@ pub fn show_update_toast(title: String, subtitle: String) {
     });
 }
 
-/// 在屏幕中上方弹出带旋转加载动画的 Slint 提示胶囊（直到后续提示或隐藏替换）。
-pub fn show_pill_loading(text: String) {
-    show_pill_loading_ms(text, 0);
-}
-
-/// 同 [`show_pill_loading`]，但可指定最大停留时长（毫秒），避免异常时常驻。
+/// 在屏幕中上方弹出带旋转加载动画的 Slint 提示胶囊（可指定最大停留时长，避免异常时常驻）。
 pub fn show_pill_loading_ms(text: String, ms: u32) {
     settings_ui::show_banner(BannerRequest::Text {
         text,

@@ -532,12 +532,17 @@ pub(in crate::settings_ui) fn sync_shortcuts_to_ui(win: &SettingsWindow, cfg: &A
     ];
     let sys_common_rows: [(&str, &str, &str, &str); 5] = [
         ("sys_select_all", "全选", "", &sc.select_all),
-        ("sys_copy", "复制", "", &sc.copy),
+        (
+            "sys_copy",
+            "复制",
+            "默认复制图片；在识别文字或翻译状态下复制选中或全部文字",
+            &sc.copy,
+        ),
         ("sys_save", "保存", "", &sc.save),
         ("sys_undo", "撤销", "", &sc.undo),
         ("sys_redo", "重做", "", &sc.redo),
     ];
-    let sys_capture_rows: [(&str, &str, &str, &str); 9] = [
+    let sys_capture_rows: [(&str, &str, &str, &str); 10] = [
         (
             "sys_toggle_snap",
             "切换窗口吸附",
@@ -564,9 +569,15 @@ pub(in crate::settings_ui) fn sync_shortcuts_to_ui(win: &SettingsWindow, cfg: &A
         ),
         ("sys_copy_color", "复制色值", "", &sc.copy_color),
         (
+            "sys_ocr",
+            "识别文字",
+            "在截图或贴图中识别文字并支持划选复制（不自动翻译）",
+            &sc.ocr,
+        ),
+        (
             "sys_translate",
-            "翻译 / OCR 贴字",
-            "识别选区文字并支持行内翻译与贴字",
+            "翻译",
+            "识别文字并直接显示译文，再次按键切换或关闭",
             &sc.translate,
         ),
         ("sys_long_screenshot", "长截图", "", &sc.long_screenshot),

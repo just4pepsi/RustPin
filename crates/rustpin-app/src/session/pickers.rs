@@ -545,11 +545,6 @@ impl CaptureSession {
         (!rect.is_empty()).then_some(CaptureOutcome::PinImage(rect))
     }
 
-    pub fn confirm_copy_text(&self) -> Option<CaptureOutcome> {
-        let rect = self.target_rect_or_desktop();
-        (!rect.is_empty()).then_some(CaptureOutcome::CopyText(rect))
-    }
-
     pub fn confirm_translate(&self) -> Option<CaptureOutcome> {
         let rect = self.target_rect_or_desktop();
         (!rect.is_empty()).then_some(CaptureOutcome::TranslateImage(rect))

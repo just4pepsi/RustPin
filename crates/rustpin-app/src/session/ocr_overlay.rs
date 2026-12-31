@@ -38,6 +38,8 @@ pub struct OcrChipBarLayout {
 #[derive(Debug, Clone)]
 pub struct OcrOverlayState {
     pub mode: OcrOverlayMode,
+    /// OCR 识别完成后是否自动接续翻译（区分「文字识别」与「翻译」入口）。
+    pub auto_translate: bool,
     pub selection: PhysicalRect,
     /// 0.0..1.0 扫描动画相位，由墙钟时间驱动持续滚动。
     pub anim_phase: f32,
@@ -61,6 +63,7 @@ impl Default for OcrOverlayState {
     fn default() -> Self {
         Self {
             mode: OcrOverlayMode::Hidden,
+            auto_translate: false,
             selection: PhysicalRect::default(),
             anim_phase: 0.0,
             scan_started: None,
@@ -96,6 +99,20 @@ impl OcrOverlayState {
         )
     }
 
+    /// 是否处于「文字识别（OCR 原文）」激活态（供工具栏高亮）。
+    pub fn is_ocr_active(&self) -> bool {
+        self.mode == OcrOverlayMode::Source
+            || (self.mode == OcrOverlayMode::LoadingOcr && !self.auto_translate)
+    }
+
+    /// 是否处于「翻译」激活态（供工具栏高亮）。
+    pub fn is_translate_active(&self) -> bool {
+        matches!(
+            self.mode,
+            OcrOverlayMode::Translated | OcrOverlayMode::LoadingTranslate
+        ) || (self.mode == OcrOverlayMode::LoadingOcr && self.auto_translate)
+    }
+
     pub fn is_dragging(&self) -> bool {
         self.flow.dragging || self.trans_flow.dragging
     }
@@ -116,10 +133,11 @@ impl OcrOverlayState {
         self.revision = self.revision.wrapping_add(1);
     }
 
-    pub fn begin_ocr(&mut self, selection: PhysicalRect) {
+    pub fn begin_ocr(&mut self, selection: PhysicalRect, auto_translate: bool) {
         let rev = self.revision.wrapping_add(1);
         *self = Self {
             mode: OcrOverlayMode::LoadingOcr,
+            auto_translate,
             selection,
             anim_phase: 0.0,
             scan_started: Some(Instant::now()),
@@ -190,6 +208,7 @@ impl OcrOverlayState {
 
     pub fn switch_to_source(&mut self) {
         if !self.flow.is_empty() {
+            self.auto_translate = false;
             self.scan_started = None;
             self.mode = OcrOverlayMode::Source;
             self.trans_flow.dragging = false;

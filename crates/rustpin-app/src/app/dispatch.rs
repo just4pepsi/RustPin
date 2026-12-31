@@ -386,23 +386,6 @@ fn dispatch_controller_msg(msg: ControllerMsg) {
         ControllerMsg::OpenUpdateSettings => {
             dispatch_app_event(AppEvent::OpenUpdateSettings);
         }
-        ControllerMsg::CopyTextDone(result) => match result {
-            Ok(text) => {
-                let trimmed = text.trim();
-                if trimmed.is_empty() {
-                    toast::show_pill_error("未识别到文字".into());
-                } else if write_text_to_clipboard(trimmed).is_ok() {
-                    toast::show_pill_success("已复制识别文字".into());
-                    info!(len = trimmed.len(), "copied OCR text to clipboard");
-                } else {
-                    toast::show_pill_error("写入剪贴板失败".into());
-                }
-            }
-            Err(err) => {
-                warn!("copy OCR text failed: {err}");
-                toast::show_pill_error("识别文字失败".into());
-            }
-        },
         ControllerMsg::LocalOcrPathsUpdated(detected) => {
             let updated_cfg = with_controller_mut(|c| {
                 let mut changed = false;

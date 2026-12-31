@@ -222,7 +222,7 @@ pub(crate) fn draw_toolbar_icon_sized(
         ToolbarAction::ClearCanvas => LucideIcon::Trash2,
         ToolbarAction::LongScreenshot => LucideIcon::SquareArrowDownExit,
         ToolbarAction::RecordScreen => LucideIcon::Video,
-        ToolbarAction::CopyText => LucideIcon::ScanText,
+        ToolbarAction::Ocr => LucideIcon::ScanText,
         ToolbarAction::Translate => LucideIcon::Languages,
         ToolbarAction::Pin => LucideIcon::Pin,
         ToolbarAction::Save => LucideIcon::Download,

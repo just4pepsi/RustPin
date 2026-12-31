@@ -263,6 +263,13 @@ impl ImageEditorDoc {
         let orig_origin = PhysicalPoint::new(frame.bounds.x, frame.bounds.y);
         frame.bounds.x = 0;
         frame.bounds.y = 0;
+        let mut canvas = AnnotationCanvas::default();
+        let prefs = crate::config::AppConfig::load().annotation;
+        canvas.text_font = prefs.text_font;
+        canvas.text_size = prefs.text_size;
+        canvas.text_bold = prefs.text_bold;
+        canvas.text_italic = prefs.text_italic;
+        canvas.text_outline = prefs.text_outline;
         Self {
             frame,
             orig_origin,
@@ -271,11 +278,37 @@ impl ImageEditorDoc {
             active_tool: None,
             strip_axis: StripAxisMode::Auto,
             viewport: ViewportTransform::default(),
-            canvas: AnnotationCanvas::default(),
+            canvas,
             strip: None,
             crop_rect: None,
             image_undo: Vec::new(),
             image_redo: Vec::new(),
+        }
+    }
+
+    /// 将当前文本样式偏好（字体 / 加粗 / 斜体 / 描边）持久化到配置，与截图和录屏保持同步。
+    pub fn persist_text_style(&self) {
+        let mut cfg = crate::config::AppConfig::load();
+        let mut changed = false;
+        let a = &mut cfg.annotation;
+        if a.text_font != self.canvas.text_font {
+            a.text_font = self.canvas.text_font.clone();
+            changed = true;
+        }
+        if a.text_bold != self.canvas.text_bold {
+            a.text_bold = self.canvas.text_bold;
+            changed = true;
+        }
+        if a.text_italic != self.canvas.text_italic {
+            a.text_italic = self.canvas.text_italic;
+            changed = true;
+        }
+        if a.text_outline != self.canvas.text_outline {
+            a.text_outline = self.canvas.text_outline;
+            changed = true;
+        }
+        if changed {
+            let _ = cfg.save();
         }
     }
 

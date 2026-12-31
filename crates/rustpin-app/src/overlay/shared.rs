@@ -251,11 +251,19 @@ impl OverlayShared {
             if epoch == self.ocr_epoch {
                 match result {
                     Ok(res) => {
-                        let applied = self
-                            .session_mut()
-                            .is_some_and(|s| s.ocr_overlay.apply_ocr_result(res));
-                        if !applied {
-                            crate::toast::show_pill_error("未识别到文字".into());
+                        let applied = self.session_mut().map(|s| {
+                            let auto_translate = std::mem::take(&mut s.ocr_overlay.auto_translate);
+                            (s.ocr_overlay.apply_ocr_result(res), auto_translate)
+                        });
+                        match applied {
+                            Some((true, true)) => {
+                                // 从「翻译」入口触发时无缝接续翻译，免去在原文视图多点一次。
+                                self.start_inline_translation();
+                            }
+                            Some((true, false)) => {}
+                            _ => {
+                                crate::toast::show_pill_error("未识别到文字".into());
+                            }
                         }
                     }
                     Err(err) => {

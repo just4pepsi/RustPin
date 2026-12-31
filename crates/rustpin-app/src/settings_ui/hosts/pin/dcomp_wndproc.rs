@@ -223,8 +223,12 @@ pub(super) unsafe extern "system" fn pin_wnd_proc(
                 execute_pin_action(id, "save");
                 return LRESULT(0);
             }
-            if crate::config::matches_system_key(&sc.translate, vk, ctrl, false, shift) {
+            if crate::config::matches_system_key(&sc.ocr, vk, ctrl, false, shift) {
                 execute_pin_action(id, "ocr");
+                return LRESULT(0);
+            }
+            if crate::config::matches_system_key(&sc.translate, vk, ctrl, false, shift) {
+                execute_pin_action(id, "translate");
                 return LRESULT(0);
             }
             match (vk as u8, ctrl, shift) {

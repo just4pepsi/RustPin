@@ -108,6 +108,7 @@ impl EditorSession {
                     .and_then(|p| p.items().get(abs_idx).map(|(f, _)| f.clone()))
                 {
                     self.doc.canvas.set_text_font(fam);
+                    self.doc.persist_text_style();
                 }
                 self.close_font_picker();
                 EditorAction::None
@@ -148,16 +149,19 @@ impl EditorSession {
             EditorControl::StyleTextBold => {
                 self.close_font_picker();
                 self.doc.canvas.toggle_text_bold();
+                self.doc.persist_text_style();
                 EditorAction::None
             }
             EditorControl::StyleTextItalic => {
                 self.close_font_picker();
                 self.doc.canvas.toggle_text_italic();
+                self.doc.persist_text_style();
                 EditorAction::None
             }
             EditorControl::StyleTextOutline => {
                 self.close_font_picker();
                 self.doc.canvas.toggle_text_outline();
+                self.doc.persist_text_style();
                 EditorAction::None
             }
             EditorControl::StyleSizeMinus => {

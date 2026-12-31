@@ -89,7 +89,7 @@ impl OverlayShared {
         if hit(&sc.copy) {
             if core.session.ocr_overlay.is_ready() {
                 self.copy_ocr_overlay_text();
-            } else if let Some(outcome) = core.session.confirm_copy_text() {
+            } else if let Some(outcome) = core.session.confirm_copy() {
                 self.finish(outcome);
             }
             return true;
@@ -149,8 +149,12 @@ impl OverlayShared {
             }
             return true;
         }
+        if hit(&sc.ocr) {
+            self.activate_inline_ocr();
+            return true;
+        }
         if hit(&sc.translate) {
-            self.toggle_inline_ocr_translate();
+            self.activate_inline_translate();
             return true;
         }
         if hit(&sc.long_screenshot) {
