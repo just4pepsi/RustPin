@@ -354,3 +354,57 @@ fn text_bold_and_italic_render_distinctly_for_entire_box() {
         "Parley italic mask should differ from normal"
     );
 }
+
+#[test]
+fn double_click_copies_outside_annotations_and_preserves_annotation_hits() {
+    let sel = PhysicalRect::new(100, 100, 500, 400);
+    let mut session = dummy_demo_session();
+    session.demo_canvas_mode = false;
+    session.selection = Some(sel);
+    session.canvas.active_tool = None;
+
+    // 1. 矩形标注模式：画一个矩形后，双击矩形边框应保留编辑而不复制；双击选区内空白处应复制截图。
+    session.canvas.active_tool = Some(ToolKind::Shape);
+    session.canvas.shape_kind = crate::canvas::ShapeKind::Rect;
+    session.on_left_down(PhysicalPoint::new(150, 150));
+    session.on_left_up(PhysicalPoint::new(280, 260));
+    assert_eq!(session.canvas.items.len(), 1);
+    assert_eq!(session.on_double_click(PhysicalPoint::new(150, 200)), None);
+    assert_eq!(
+        session.on_double_click(PhysicalPoint::new(450, 350)),
+        Some(CaptureOutcome::CopyImage(sel))
+    );
+
+    // 2. 箭头标注模式：双击箭头本体不复制，双击空白处复制。
+    session.canvas.active_tool = Some(ToolKind::Arrow);
+    session.on_left_down(PhysicalPoint::new(140, 320));
+    session.on_left_up(PhysicalPoint::new(300, 320));
+    assert_eq!(session.on_double_click(PhysicalPoint::new(220, 320)), None);
+    assert_eq!(
+        session.on_double_click(PhysicalPoint::new(480, 160)),
+        Some(CaptureOutcome::CopyImage(sel))
+    );
+
+    // 3. 文字标注模式：双击第一击在空白处创建的空文本框应被清理并触发复制；双击已有文本不复制。
+    session.canvas.active_tool = Some(ToolKind::Text);
+    session.on_left_down(PhysicalPoint::new(160, 180));
+    session.on_left_up(PhysicalPoint::new(160, 180));
+    assert!(session.canvas.push_text_char('A'));
+    session.canvas.commit_text();
+    assert_eq!(session.on_double_click(PhysicalPoint::new(166, 180)), None);
+    session.on_left_down(PhysicalPoint::new(440, 340));
+    session.on_left_up(PhysicalPoint::new(440, 340));
+    assert_eq!(
+        session.on_double_click(PhysicalPoint::new(440, 340)),
+        Some(CaptureOutcome::CopyImage(sel))
+    );
+    assert!(session.canvas.editing_text.is_none());
+
+    // 4. 序号模式保留连点打标行为，不误触发复制；演示画布与选区外同样不触发复制。
+    session.canvas.active_tool = Some(ToolKind::Step);
+    assert_eq!(session.on_double_click(PhysicalPoint::new(450, 350)), None);
+    session.canvas.active_tool = Some(ToolKind::Pen);
+    assert_eq!(session.on_double_click(PhysicalPoint::new(50, 50)), None);
+    session.demo_canvas_mode = true;
+    assert_eq!(session.on_double_click(PhysicalPoint::new(450, 350)), None);
+}

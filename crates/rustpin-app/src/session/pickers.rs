@@ -438,11 +438,51 @@ impl CaptureSession {
             self.drag = DragMode::Idle;
             return None;
         }
-        if self.canvas.active_tool.is_some() {
+        if self.demo_canvas_mode || self.record_annot_mode {
             return None;
         }
         let sel = self.selection?;
-        sel.contains(pt).then_some(CaptureOutcome::CopyImage(
+        if !sel.contains(pt) {
+            return None;
+        }
+        if let Some(tool) = self.canvas.active_tool {
+            let allow_copy = match tool {
+                ToolKind::Shape => {
+                    self.hit_active_shape(pt).is_none() && !self.canvas.has_shape_at(pt)
+                }
+                ToolKind::Arrow => {
+                    self.hit_active_arrow(pt).is_none() && !self.canvas.has_arrow_at(pt)
+                }
+                ToolKind::Mosaic => {
+                    self.canvas.mosaic_mode == crate::canvas::StrokeMode::Rect
+                        && self.hit_active_mosaic_rect(pt).is_none()
+                        && !self.canvas.has_mosaic_rect_at(pt)
+                }
+                ToolKind::Pen | ToolKind::Watermark => true,
+                ToolKind::Eraser => self.canvas.eraser_mode == crate::canvas::StrokeMode::Rect,
+                ToolKind::Text => {
+                    if self.canvas.has_text_at(pt) {
+                        false
+                    } else if let Some(edit) = &self.canvas.editing_text {
+                        if edit.editing_index.is_none() && edit.text.trim().is_empty() {
+                            // 清除双击第一击在空白处新建的空文本框，随后正常复制截图。
+                            self.canvas.editing_text = None;
+                            true
+                        } else {
+                            false
+                        }
+                    } else {
+                        true
+                    }
+                }
+                // 序号连点用于快速打标，折线双击用于收尾，避免误触发复制退出。
+                ToolKind::Step | ToolKind::Polyline => false,
+            };
+            if !allow_copy {
+                return None;
+            }
+        }
+        Some(CaptureOutcome::CopyImage(
             self.pin_image_bounds.unwrap_or(sel),
         ))
     }
