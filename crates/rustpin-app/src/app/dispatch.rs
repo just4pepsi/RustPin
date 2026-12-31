@@ -148,7 +148,13 @@ fn dispatch_controller_msg(msg: ControllerMsg) {
             if let Some(mode) = with_controller(|c| c.config.theme_mode.clone()) {
                 if theme::apply_theme_mode(&mode) {
                     with_controller_mut(|c| {
-                        crate::app_icon::apply_tray_icon(&mut c.tray, &c.config.app_icon);
+                        let has_update = c.visible_available_update().is_some();
+                        c.last_tray_update_badge = has_update;
+                        crate::app_icon::apply_tray_icon_with_badge(
+                            &mut c.tray,
+                            &c.config.app_icon,
+                            has_update,
+                        );
                     });
                     history_ui::refresh_theme_if_open();
                     translate_ui::refresh_theme_if_open();
@@ -219,7 +225,7 @@ fn dispatch_controller_msg(msg: ControllerMsg) {
             memory::reclaim_after_transient_close();
         }
         ControllerMsg::UpdateStateChanged => {
-            with_controller(AppController::refresh_tray_tooltip);
+            with_controller_mut(AppController::refresh_tray_tooltip);
         }
         ControllerMsg::SettingsApply => settings_ui::handle_apply_message(),
         ControllerMsg::SaveSettingsWindowPos(pos) => {
@@ -317,13 +323,13 @@ fn dispatch_controller_msg(msg: ControllerMsg) {
                     return;
                 }
                 updater::sync_cached_from_check_result(&res);
-                with_controller(AppController::refresh_tray_tooltip);
+                with_controller_mut(AppController::refresh_tray_tooltip);
                 settings_ui::refresh_update_badge();
                 info!(latest = %latest, source = source.label(), "background update available");
                 maybe_notify_cached_update();
             } else {
                 updater::sync_cached_from_check_result(&res);
-                with_controller(AppController::refresh_tray_tooltip);
+                with_controller_mut(AppController::refresh_tray_tooltip);
                 settings_ui::refresh_update_badge();
             }
         }
@@ -385,6 +391,50 @@ fn dispatch_controller_msg(msg: ControllerMsg) {
         }
         ControllerMsg::OpenUpdateSettings => {
             dispatch_app_event(AppEvent::OpenUpdateSettings);
+        }
+        ControllerMsg::OpenUpdateDetails => {
+            let Some((current, active)) =
+                with_controller(|c| (c.config.clone(), c.active_hotkeys()))
+            else {
+                return;
+            };
+            if let Err(err) =
+                settings_ui::open_settings_about_details(&current, active, move |next| {
+                    with_controller_mut(|c| c.apply_config(next)).unwrap_or_default()
+                })
+            {
+                error!("failed to open settings update details: {err}");
+            }
+        }
+        ControllerMsg::OpenUpdateAndStart => {
+            let Some((current, active)) =
+                with_controller(|c| (c.config.clone(), c.active_hotkeys()))
+            else {
+                return;
+            };
+            if let Err(err) =
+                settings_ui::open_settings_about(&current, active, true, move |next| {
+                    with_controller_mut(|c| c.apply_config(next)).unwrap_or_default()
+                })
+            {
+                error!("failed to open settings and start update: {err}");
+            }
+        }
+        ControllerMsg::SkipAvailableUpdate => {
+            dispatch_app_event(AppEvent::IgnoreUpdate);
+        }
+        ControllerMsg::SnoozeAvailableUpdate => {
+            if let Some(info) = updater::cached_available_update() {
+                with_controller_mut(|c| {
+                    let now = update_schedule::unix_now();
+                    c.config.update_snoozed_version = info.latest;
+                    c.config.update_snooze_until =
+                        now.saturating_add(update_schedule::SNOOZE_DURATION_SECS);
+                    if let Err(err) = c.config.save() {
+                        warn!("failed to persist snoozed update version: {err}");
+                    }
+                });
+            }
         }
         ControllerMsg::LocalOcrPathsUpdated(detected) => {
             let updated_cfg = with_controller_mut(|c| {
@@ -532,8 +582,9 @@ fn dispatch_app_event(event: AppEvent) {
             else {
                 return;
             };
+            let auto_start = updater::cached_available_update().is_some();
             if let Err(err) =
-                settings_ui::open_settings_about(&current, active, false, move |next| {
+                settings_ui::open_settings_about(&current, active, auto_start, move |next| {
                     with_controller_mut(|c| c.apply_config(next)).unwrap_or_default()
                 })
             {

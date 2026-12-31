@@ -103,6 +103,8 @@ pub(in crate::settings_ui) enum UiCmd {
         cfg: Box<AppConfig>,
         tab: i32,
         history_category: Option<crate::history::HistoryCategory>,
+        auto_start_update: bool,
+        open_update_details: bool,
     },
     ShowBanner(BannerRequest),
     RefreshBannerDelay,

@@ -63,6 +63,10 @@ pub(crate) enum ControllerMsg {
     OpenQuickTranslateText(String),
     QuickTranslateSelectionCaptured(Option<String>),
     OpenUpdateSettings,
+    OpenUpdateDetails,
+    OpenUpdateAndStart,
+    SkipAvailableUpdate,
+    SnoozeAvailableUpdate,
     LocalOcrPathsUpdated(rustpin_ocr::DetectedLocalOcr),
 }
 

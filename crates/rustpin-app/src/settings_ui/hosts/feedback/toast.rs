@@ -47,7 +47,30 @@ fn ensure_toast_window() -> Option<ToastCard> {
             hide_toast_on_slint_thread();
         });
     }
-    win.on_dismiss_clicked(hide_toast_on_slint_thread);
+    win.on_update_clicked(|| {
+        controller_bus::send(ControllerMsg::OpenUpdateAndStart);
+        hide_toast_on_slint_thread();
+    });
+    win.on_details_clicked(|| {
+        controller_bus::send(ControllerMsg::OpenUpdateDetails);
+        hide_toast_on_slint_thread();
+    });
+    win.on_skip_clicked(|| {
+        controller_bus::send(ControllerMsg::SkipAvailableUpdate);
+        hide_toast_on_slint_thread();
+    });
+    let action_rc_dismiss =
+        SLINT_CTX.with(|slot| slot.borrow().as_ref().map(|c| c.toast_action.clone()));
+    if let Some(action_rc_dismiss) = action_rc_dismiss {
+        win.on_dismiss_clicked(move || {
+            if matches!(*action_rc_dismiss.borrow(), ToastAction::OpenUpdateSettings) {
+                controller_bus::send(ControllerMsg::SnoozeAvailableUpdate);
+            }
+            hide_toast_on_slint_thread();
+        });
+    } else {
+        win.on_dismiss_clicked(hide_toast_on_slint_thread);
+    }
     win.on_hover_changed(|hovered| {
         if hovered {
             SLINT_CTX.with(|slot| {
@@ -70,17 +93,41 @@ fn ensure_toast_window() -> Option<ToastCard> {
 
 #[cfg(target_os = "windows")]
 fn style_toast_hwnd(win: &slint::Window) -> Option<HWND> {
+    use std::ffi::c_void;
+    use std::mem::size_of;
+    use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWINDOWATTRIBUTE};
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetWindowLongPtrW, SetWindowLongPtrW, GWL_EXSTYLE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+        GetWindowLongPtrW, SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, SWP_FRAMECHANGED,
+        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
         WS_EX_TOPMOST,
     };
     let hwnd = HWND(native_hwnd(win)? as *mut _);
+    let mut frame_changed = crate::settings_ui::hosts::pin::strip_win32_frame_styles(hwnd);
     unsafe {
         let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
         let want = ex | (WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST).0 as isize;
         if want != ex {
             SetWindowLongPtrW(hwnd, GWL_EXSTYLE, want);
+            frame_changed = true;
         }
+        if frame_changed {
+            let _ = SetWindowPos(
+                hwnd,
+                HWND::default(),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            );
+        }
+        let no_round: u32 = 1;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWINDOWATTRIBUTE(33),
+            (&no_round as *const u32).cast::<c_void>(),
+            size_of::<u32>() as u32,
+        );
     }
     Some(hwnd)
 }
@@ -107,11 +154,14 @@ pub(in crate::settings_ui) fn show_toast_on_slint_thread(req: ToastRequest) {
         return;
     };
     let clickable = !matches!(req.action, ToastAction::None);
+    let is_update = req.version_tag.is_some();
     win.set_dark_mode(theme::is_dark());
     sync_palette(&win.global::<Palette>());
     win.set_card_title(req.title.into());
     win.set_subtitle(req.subtitle.into());
     win.set_clickable(clickable);
+    win.set_is_update(is_update);
+    win.set_version_tag(req.version_tag.unwrap_or_default().into());
     SLINT_CTX.with(|slot| {
         if let Some(ctx) = slot.borrow_mut().as_mut() {
             *ctx.toast_action.borrow_mut() = req.action;
@@ -122,29 +172,25 @@ pub(in crate::settings_ui) fn show_toast_on_slint_thread(req: ToastRequest) {
     #[cfg(target_os = "windows")]
     {
         use windows::Win32::Foundation::RECT;
+        use windows::Win32::UI::HiDpi::GetDpiForSystem;
         use windows::Win32::UI::WindowsAndMessaging::{
             GetSystemMetrics, SetWindowPos, SystemParametersInfoW, HWND_TOPMOST, SM_CXSCREEN,
             SM_CYSCREEN, SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_SHOWWINDOW,
             SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
         };
         let cached = SLINT_CTX.with(|slot| slot.borrow().as_ref().and_then(|c| c.toast_hwnd));
-        let hwnd = if let Some(raw) = cached {
-            HWND(raw as *mut _)
+        let scale = if let Some(raw) = cached {
+            crate::floating_ui::window_scale_factor(HWND(raw as *mut _)).clamp(1.0, 3.0)
         } else {
-            let _ = win.show();
-            let Some(h) = style_toast_hwnd(win.window()) else {
-                return;
-            };
-            SLINT_CTX.with(|slot| {
-                if let Some(ctx) = slot.borrow_mut().as_mut() {
-                    ctx.toast_hwnd = Some(h.0 as isize);
-                }
-            });
-            h
+            (unsafe { GetDpiForSystem() } as f32 / 96.0).clamp(1.0, 3.0)
         };
-        let scale = crate::floating_ui::window_scale_factor(hwnd).clamp(1.0, 3.0);
-        let pw = (344.0 * scale).round() as i32;
-        let ph = (78.0 * scale).round() as i32;
+        let (lw, lh) = if is_update {
+            (368.0, 132.0)
+        } else {
+            (344.0, 78.0)
+        };
+        let pw = (lw * scale).round() as i32;
+        let ph = (lh * scale).round() as i32;
         let margin = (18.0 * scale).round() as i32;
         let mut work = RECT::default();
         let ok = unsafe {
@@ -166,6 +212,31 @@ pub(in crate::settings_ui) fn show_toast_on_slint_thread(req: ToastRequest) {
         }
         let x = (work.right - pw - margin).max(work.left);
         let y = (work.bottom - ph - margin).max(work.top);
+
+        // 在首次 show 前就写入物理尺寸与右下角坐标，杜绝窗口闪现或停留在左上角 (0, 0)。
+        win.window()
+            .set_size(slint::WindowSize::Physical(slint::PhysicalSize::new(
+                pw.max(1) as u32,
+                ph.max(1) as u32,
+            )));
+        win.window().set_position(slint::WindowPosition::Physical(
+            slint::PhysicalPosition::new(x, y),
+        ));
+
+        let hwnd = if let Some(raw) = cached {
+            HWND(raw as *mut _)
+        } else {
+            let _ = win.show();
+            let Some(h) = style_toast_hwnd(win.window()) else {
+                return;
+            };
+            SLINT_CTX.with(|slot| {
+                if let Some(ctx) = slot.borrow_mut().as_mut() {
+                    ctx.toast_hwnd = Some(h.0 as isize);
+                }
+            });
+            h
+        };
         unsafe {
             let _ = SetWindowPos(
                 hwnd,
@@ -186,8 +257,10 @@ pub(in crate::settings_ui) fn show_toast_on_slint_thread(req: ToastRequest) {
                 .find(|m| m.is_primary)
                 .or_else(|| monitors.first())
             {
-                let x = m.bounds.right() - 344 - 18;
-                let y = m.bounds.bottom() - 78 - 18;
+                let lw = if is_update { 368 } else { 344 };
+                let lh = if is_update { 132 } else { 78 };
+                let x = m.bounds.right() - lw - 18;
+                let y = m.bounds.bottom() - lh - 18;
                 win.window().set_position(slint::WindowPosition::Physical(
                     slint::PhysicalPosition::new(x, y),
                 ));

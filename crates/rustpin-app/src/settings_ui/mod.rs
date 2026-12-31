@@ -160,6 +160,8 @@ pub struct ToastRequest {
     pub subtitle: String,
     pub action: ToastAction,
     pub dismiss_ms: u32,
+    /// 非空时以「发现新版本」卡片样式呈现并显示版本号徽标与快捷操作栏。
+    pub version_tag: Option<String>,
 }
 
 pub fn show_toast_card(req: ToastRequest) {
@@ -386,8 +388,17 @@ pub fn open_settings_clipboard_history(
 pub fn open_settings_about(
     current: &AppConfig,
     active_hotkeys: ActiveHotkeys,
-    _auto_start_update: bool,
+    auto_start_update: bool,
     on_saved: impl Fn(AppConfig) -> (ActiveHotkeys, Option<String>) + 'static,
 ) -> Result<(), PlatformError> {
-    bridge::open_window(current, active_hotkeys, TAB_ABOUT, on_saved)
+    bridge::open_window_about(current, active_hotkeys, auto_start_update, false, on_saved)
+}
+
+/// 打开 Slint 设置中心“关于”页并直接弹出新版本详情浮层。
+pub fn open_settings_about_details(
+    current: &AppConfig,
+    active_hotkeys: ActiveHotkeys,
+    on_saved: impl Fn(AppConfig) -> (ActiveHotkeys, Option<String>) + 'static,
+) -> Result<(), PlatformError> {
+    bridge::open_window_about(current, active_hotkeys, false, true, on_saved)
 }

@@ -168,9 +168,7 @@ fn extract_json_bool(json: &str, key: &str) -> Option<bool> {
 pub(super) struct LatestManifest {
     /// 规范化后的发布标签（形如 `v1.0.0`）。
     pub tag: String,
-    #[allow(dead_code)]
     pub pub_date: Option<String>,
-    #[allow(dead_code)]
     pub notes: Option<String>,
     pub sha256: Option<String>,
     pub cnb_url: Option<String>,

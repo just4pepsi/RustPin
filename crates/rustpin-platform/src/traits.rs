@@ -210,6 +210,10 @@ pub trait SystemService {
     fn atomic_write_file(&self, path: &Path, data: &[u8]) -> std::io::Result<()>;
     /// 等待桌面合成器完成当前帧提交（Windows 调用 `DwmFlush`，其他平台默认短休眠）。
     fn wait_compositor_frame(&self);
+    /// 判断用户当前是否处于全屏应用、演示模式或系统忙碌状态（用于推迟非紧急桌面提醒）。
+    fn is_user_busy_or_fullscreen(&self) -> bool {
+        false
+    }
 }
 
 /// 聚合的最小跨平台后端 Trait。

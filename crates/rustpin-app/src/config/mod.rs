@@ -253,6 +253,10 @@ pub struct AppConfig {
     pub last_check_time: u64,
     /// 跳过提醒的版本标签。
     pub skipped_version: String,
+    /// 最近一次已弹窗提醒并进入冷却的版本标签（仅非空时写入）。
+    pub update_snoozed_version: String,
+    /// 该版本下次允许再次弹窗提醒的 Unix 时间戳（秒，仅非零时写入）。
+    pub update_snooze_until: u64,
     /// 更新源条件请求缓存标识。
     pub update_etag: String,
     /// 下次自动重试时间及连续失败次数。
@@ -390,6 +394,8 @@ impl Default for AppConfig {
             update_check_interval: "daily".into(),
             last_check_time: 0,
             skipped_version: String::new(),
+            update_snoozed_version: String::new(),
+            update_snooze_until: 0,
             update_etag: String::new(),
             update_retry_at: 0,
             update_failures: 0,

@@ -208,6 +208,10 @@ impl SystemService for WindowsPlatform {
     fn wait_compositor_frame(&self) {
         system::wait_compositor_frame();
     }
+
+    fn is_user_busy_or_fullscreen(&self) -> bool {
+        system::is_user_busy_or_fullscreen()
+    }
 }
 
 impl Platform for WindowsPlatform {

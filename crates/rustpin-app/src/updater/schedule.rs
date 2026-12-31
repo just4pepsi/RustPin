@@ -3,6 +3,8 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const HOUR: u64 = 60 * 60;
+/// 关闭或超时收起更新提示卡片后的默认冷却时长（24 小时）。
+pub const SNOOZE_DURATION_SECS: u64 = 24 * HOUR;
 
 pub fn unix_now() -> u64 {
     SystemTime::now()
@@ -63,5 +65,29 @@ pub fn should_suppress_version(skipped: &str, latest: &str) -> bool {
     ) {
         (Some(old), Some(new)) => new <= old,
         _ => skipped == latest,
+    }
+}
+
+/// 判断某个版本当前是否处于「24 小时内不再弹窗」的冷却窗口。
+pub fn is_snoozed(now: u64, snoozed_version: &str, snooze_until: u64, latest: &str) -> bool {
+    if snoozed_version.is_empty() || snooze_until == 0 || now >= snooze_until {
+        return false;
+    }
+    should_suppress_version(snoozed_version, latest)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{is_snoozed, SNOOZE_DURATION_SECS};
+
+    #[test]
+    fn snooze_blocks_same_or_older_version_until_expiry() {
+        let now = 1_700_000_000;
+        let until = now + SNOOZE_DURATION_SECS;
+        assert!(is_snoozed(now + 100, "v1.1.0", until, "v1.1.0"));
+        assert!(is_snoozed(now + 100, "v1.1.0", until, "v1.0.9"));
+        assert!(!is_snoozed(now + 100, "v1.1.0", until, "v1.2.0"));
+        assert!(!is_snoozed(until, "v1.1.0", until, "v1.1.0"));
+        assert!(!is_snoozed(now, "", until, "v1.1.0"));
     }
 }

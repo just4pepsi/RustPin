@@ -373,12 +373,28 @@ pub(in crate::settings_ui) fn apply_config_to_ui(win: &SettingsWindow, cfg: &App
         _ => 0,
     });
     if let Some(info) = cached_available_update() {
+        let notes_lines = crate::updater::format_release_notes_lines(info.notes.as_deref(), 20);
+        let notes_text = notes_lines
+            .iter()
+            .map(|l| format!("• {l}"))
+            .collect::<Vec<_>>()
+            .join("\n");
         win.set_update_status_text(format!("发现新版本 {}", info.latest).into());
         win.set_update_status_color(Color::from_rgb_u8(0x25, 0x89, 0xFF));
         win.set_update_ready_to_install(true);
+        win.set_update_failed(false);
+        win.set_update_latest_version(info.latest.clone().into());
+        win.set_update_pub_date(info.pub_date.unwrap_or_default().into());
+        win.set_update_source_label(info.source.label().into());
+        win.set_update_notes_text(notes_text.into());
         win.set_update_button_label(format!("立即更新 {}", info.latest).into());
     } else {
         win.set_update_ready_to_install(false);
+        win.set_update_failed(false);
+        win.set_update_latest_version("".into());
+        win.set_update_pub_date("".into());
+        win.set_update_source_label("".into());
+        win.set_update_notes_text("".into());
         win.set_update_button_label("检查更新".into());
     }
 }

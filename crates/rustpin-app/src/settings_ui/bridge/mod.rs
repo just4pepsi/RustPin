@@ -72,8 +72,6 @@ pub(in crate::settings_ui) use win32::{
 
 pub(in crate::settings_ui) const REPO_URL: &str = "https://github.com/just4pepsi/RustPin";
 pub(in crate::settings_ui) const ISSUES_URL: &str = "https://github.com/just4pepsi/RustPin/issues";
-pub(in crate::settings_ui) const RELEASES_URL: &str =
-    "https://github.com/just4pepsi/RustPin/releases";
 pub(in crate::settings_ui) const FEEDBACK_URL: &str = "https://docs.qq.com/doc/DSmdNaGpNaGxtaHJR";
 
 type SaveCallback = Box<dyn Fn(AppConfig) -> (ActiveHotkeys, Option<String>) + 'static>;
@@ -630,6 +628,41 @@ pub fn open_window_with_history_category(
     history_category: Option<crate::history::HistoryCategory>,
     on_saved: impl Fn(AppConfig) -> (ActiveHotkeys, Option<String>) + 'static,
 ) -> Result<(), PlatformError> {
+    open_window_inner(
+        current,
+        initial_tab,
+        history_category,
+        false,
+        false,
+        on_saved,
+    )
+}
+
+pub fn open_window_about(
+    current: &AppConfig,
+    _active_hotkeys: ActiveHotkeys,
+    auto_start_update: bool,
+    open_update_details: bool,
+    on_saved: impl Fn(AppConfig) -> (ActiveHotkeys, Option<String>) + 'static,
+) -> Result<(), PlatformError> {
+    open_window_inner(
+        current,
+        crate::settings_ui::TAB_ABOUT,
+        None,
+        auto_start_update,
+        open_update_details,
+        on_saved,
+    )
+}
+
+fn open_window_inner(
+    current: &AppConfig,
+    initial_tab: i32,
+    history_category: Option<crate::history::HistoryCategory>,
+    auto_start_update: bool,
+    open_update_details: bool,
+    on_saved: impl Fn(AppConfig) -> (ActiveHotkeys, Option<String>) + 'static,
+) -> Result<(), PlatformError> {
     SAVE_CALLBACK.with(|slot| {
         *slot.borrow_mut() = Some(Box::new(on_saved));
     });
@@ -639,6 +672,8 @@ pub fn open_window_with_history_category(
         cfg: Box::new(current.clone()),
         tab: initial_tab,
         history_category,
+        auto_start_update,
+        open_update_details,
     };
     if let Err(err) = dispatch_or_start_res(cmd) {
         IS_OPEN.store(false, Ordering::SeqCst);

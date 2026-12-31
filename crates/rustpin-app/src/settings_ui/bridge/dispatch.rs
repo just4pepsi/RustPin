@@ -62,7 +62,7 @@ use crate::settings_ui::settings::settings_window::{
 };
 use crate::settings_ui::{TAB_HISTORY, TAB_TRANSLATE};
 use crate::theme;
-use crate::updater::{cached_available_update, UpdateCheckResult, UpdateSource};
+use crate::updater::{cached_available_update, UpdateCheckResult};
 
 /// 在常驻 Slint UI 线程内即时消费跨线程指令（由 `invoke_from_event_loop` 触发）。
 pub(in crate::settings_ui) fn drain_ui_cmds() {
@@ -145,7 +145,15 @@ pub(in crate::settings_ui) fn drain_ui_cmds() {
                 cfg,
                 tab,
                 history_category,
-            } => handle_open_settings(*cfg, tab, history_category),
+                auto_start_update,
+                open_update_details,
+            } => handle_open_settings(
+                *cfg,
+                tab,
+                history_category,
+                auto_start_update,
+                open_update_details,
+            ),
             UiCmd::HotkeyCaptured(ev) => {
                 let target_and_state = SLINT_CTX.with(|slot| {
                     let borrow = slot.borrow();
@@ -166,6 +174,8 @@ fn handle_open_settings(
     cfg: crate::config::AppConfig,
     tab: i32,
     history_category: Option<crate::history::HistoryCategory>,
+    auto_start_update: bool,
+    open_update_details: bool,
 ) {
     let exists = SLINT_CTX.with(|slot| {
         slot.borrow()
@@ -182,6 +192,12 @@ fn handle_open_settings(
                     }
                 } else if tab == TAB_TRANSLATE {
                     w.set_trans_sub_tab_index(0);
+                } else if tab == crate::settings_ui::TAB_ABOUT {
+                    if auto_start_update {
+                        crate::settings_ui::settings::callbacks::start_update_download_for_win(&w);
+                    } else if open_update_details && w.get_update_ready_to_install() {
+                        w.set_update_details_open(true);
+                    }
                 }
             }
             Err(err) => {
@@ -231,6 +247,16 @@ fn handle_open_settings(
         apply_window_app_icon(w.window(), &cfg.app_icon);
         ctx.settings_visible = true;
         IS_OPEN.store(true, Ordering::SeqCst);
+        if tab == crate::settings_ui::TAB_ABOUT && auto_start_update {
+            w.set_update_details_open(false);
+            crate::settings_ui::settings::callbacks::start_update_download_for_win(&w);
+        } else {
+            w.set_update_details_open(
+                tab == crate::settings_ui::TAB_ABOUT
+                    && open_update_details
+                    && w.get_update_ready_to_install(),
+            );
+        }
     });
     if tab == TAB_HISTORY {
         let win = SLINT_CTX.with(|slot| {
@@ -337,17 +363,32 @@ fn dispatch_settings_cmd(cmd: UiCmd) {
                 UPDATE_BUSY.store(false, Ordering::SeqCst);
                 w.set_update_busy(false);
                 w.set_update_downloading(false);
+                w.set_update_failed(false);
                 w.set_update_button_label("检查更新".into());
                 w.set_update_ready_to_install(false);
                 match res {
-                    UpdateCheckResult::UpdateAvailable { latest, source, .. } => {
-                        let src = match source {
-                            UpdateSource::Cnb => "CNB",
-                            UpdateSource::GitHub => "GitHub",
-                            UpdateSource::AtomGit => "CNB 备用",
-                        };
-                        w.set_update_status_text(format!("发现新版本 {latest}（{src}）").into());
+                    UpdateCheckResult::UpdateAvailable {
+                        latest,
+                        source,
+                        pub_date,
+                        notes,
+                        ..
+                    } => {
+                        let notes_lines =
+                            crate::updater::format_release_notes_lines(notes.as_deref(), 20);
+                        let notes_text = notes_lines
+                            .iter()
+                            .map(|l| format!("• {l}"))
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                        w.set_update_status_text(
+                            format!("发现新版本 {latest}（{}）", source.label()).into(),
+                        );
                         w.set_update_status_color(Color::from_rgb_u8(0x25, 0x89, 0xFF));
+                        w.set_update_latest_version(latest.clone().into());
+                        w.set_update_pub_date(pub_date.unwrap_or_default().into());
+                        w.set_update_source_label(source.label().into());
+                        w.set_update_notes_text(notes_text.into());
                         w.set_update_ready_to_install(true);
                         w.set_update_button_label(format!("立即更新 {latest}").into());
                         w.set_has_update_badge(true);
@@ -356,6 +397,10 @@ fn dispatch_settings_cmd(cmd: UiCmd) {
                     UpdateCheckResult::UpToDate { current, .. } => {
                         w.set_update_status_text(format!("已是最新版本 {current}").into());
                         w.set_update_status_color(Color::from_rgb_u8(0x22, 0xC5, 0x5E));
+                        w.set_update_latest_version("".into());
+                        w.set_update_pub_date("".into());
+                        w.set_update_source_label("".into());
+                        w.set_update_notes_text("".into());
                         w.set_has_update_badge(false);
                     }
                     UpdateCheckResult::NoReleasePublished { .. } => {
@@ -398,6 +443,7 @@ fn dispatch_settings_cmd(cmd: UiCmd) {
                 w.set_update_busy(false);
                 match res {
                     Ok(()) => {
+                        w.set_update_failed(false);
                         w.set_update_progress(1.0);
                         w.set_update_progress_text("校验完成，正在重启…".into());
                         w.set_update_status_text("更新已就绪，即将自动重启".into());
@@ -406,9 +452,10 @@ fn dispatch_settings_cmd(cmd: UiCmd) {
                     }
                     Err(err) => {
                         w.set_update_downloading(false);
+                        w.set_update_failed(true);
                         w.set_update_button_label("重试更新".into());
                         w.set_update_status_text(err.into());
-                        w.set_update_status_color(Color::from_rgb_u8(0xEF, 0x44, 0x44));
+                        w.set_update_status_color(Color::from_rgb_u8(0xF5, 0x9E, 0x0B));
                     }
                 }
             }

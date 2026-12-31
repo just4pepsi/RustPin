@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use crate::settings_ui::{self, BannerRequest, ToastAction, ToastRequest};
 
 const DISMISS_MS: u32 = 4500;
-const ACTION_DISMISS_MS: u32 = 6500;
+const UPDATE_DISMISS_MS: u32 = 10_000;
 const PILL_MS: u32 = 1600;
 const COPY_FEEDBACK_MS: u32 = 1200;
 
@@ -29,16 +29,18 @@ pub fn show_toast(title: String, subtitle: String, reveal_path: Option<PathBuf>)
         subtitle,
         action,
         dismiss_ms: DISMISS_MS,
+        version_tag: None,
     });
 }
 
-/// 在主屏右下角弹出可点击前往设置更新页的提示卡片。
-pub fn show_update_toast(title: String, subtitle: String) {
+/// 在主屏右下角弹出带摘要与快捷操作（立即更新/查看详情/跳过）的新版本升级卡片。
+pub fn show_update_toast(version_tag: String, subtitle: String) {
     settings_ui::show_toast_card(ToastRequest {
-        title,
+        title: "发现新版本".into(),
         subtitle,
         action: ToastAction::OpenUpdateSettings,
-        dismiss_ms: ACTION_DISMISS_MS,
+        dismiss_ms: UPDATE_DISMISS_MS,
+        version_tag: Some(version_tag),
     });
 }
 

@@ -1,7 +1,7 @@
 import { Palette } from "../theme.slint";
 
 // ---------------------------------------------------------------------------
-// 主屏右下角非阻塞桌面通知卡片（支持悬停暂停倒计时、点击触发动作与关闭按钮）
+// 主屏右下角非阻塞桌面通知卡片（支持悬停暂停倒计时、普通提示与新版本升级卡片两种形态）
 // ---------------------------------------------------------------------------
 export component ToastCard inherits Window {
     title: "RustPin.ToastCard";
@@ -10,8 +10,8 @@ export component ToastCard inherits Window {
     no-frame: true;
     always-on-top: true;
     background: transparent;
-    width: 344px;
-    height: 78px;
+    preferred-width: root.is-update ? 368px : 344px;
+    preferred-height: root.is-update ? 132px : 78px;
 
     in-out property <bool> dark-mode: false;
     changed dark-mode => { Palette.dark = self.dark-mode; }
@@ -19,9 +19,34 @@ export component ToastCard inherits Window {
     in-out property <string> card-title: "";
     in-out property <string> subtitle: "";
     in-out property <bool> clickable: false;
+    in-out property <bool> is-update: false;
+    in-out property <string> version-tag: "";
+    changed is-update => {
+        if !self.is-update {
+            self.hover-update = false;
+            self.hover-detail = false;
+            self.hover-skip = false;
+        }
+    }
+
+    private property <bool> hover-card: false;
+    private property <bool> hover-close: false;
+    private property <bool> hover-update: false;
+    private property <bool> hover-detail: false;
+    private property <bool> hover-skip: false;
+    private property <bool> any-hover:
+        self.hover-card
+        || self.hover-close
+        || (self.is-update && (self.hover-update || self.hover-detail || self.hover-skip));
+    changed any-hover => {
+        root.hover-changed(self.any-hover);
+    }
 
     callback card-clicked();
     callback dismiss-clicked();
+    callback update-clicked();
+    callback details-clicked();
+    callback skip-clicked();
     callback hover-changed(bool);
 
     card := Rectangle {
@@ -30,23 +55,25 @@ export component ToastCard inherits Window {
         width: parent.width - 12px;
         height: parent.height - 12px;
         border-radius: 12px;
-        background: card-ta.has-hover && root.clickable
+        background: card-ta.has-hover && root.clickable && !root.is-update
             ? (Palette.dark ? #262e3ef5 : #f8fafcf7)
-            : (Palette.dark ? #1e2430f2 : #fffffff7);
+            : (Palette.dark ? #1e2430f5 : #fffffff7);
         border-width: 1px;
-        border-color: card-ta.has-hover && root.clickable
+        border-color: card-ta.has-hover && root.clickable && !root.is-update
             ? Palette.accent.with-alpha(0.5)
-            : Palette.border;
-        drop-shadow-blur: 12px;
+            : (root.is-update ? Palette.accent.with-alpha(0.28) : Palette.border);
+        drop-shadow-blur: 14px;
         drop-shadow-offset-y: 3px;
-        drop-shadow-color: Palette.dark ? #00000066 : #0f172a24;
+        drop-shadow-color: Palette.dark ? #00000070 : #0f172a26;
 
         card-ta := TouchArea {
             width: parent.width;
             height: parent.height;
-            mouse-cursor: root.clickable ? pointer : default;
+            mouse-cursor: root.clickable && !root.is-update ? pointer : default;
             clicked => {
-                if root.clickable {
+                if root.is-update {
+                    root.details-clicked();
+                } else if root.clickable {
                     root.card-clicked();
                 } else {
                     root.dismiss-clicked();
@@ -58,12 +85,12 @@ export component ToastCard inherits Window {
                 }
             }
             changed has-hover => {
-                root.hover-changed(self.has-hover || close-ta.has-hover);
+                root.hover-card = self.has-hover;
             }
         }
 
-        // 左侧成功圆标
-        Rectangle {
+        // 左侧徽标：普通通知用绿色对勾，新版本提醒用品牌蓝下载图标
+        if !root.is-update: Rectangle {
             x: 14px;
             y: (parent.height - self.height) / 2;
             width: 30px;
@@ -79,8 +106,24 @@ export component ToastCard inherits Window {
             }
         }
 
-        // 标题与副标题
-        VerticalLayout {
+        if root.is-update: Rectangle {
+            x: 14px;
+            y: 14px;
+            width: 34px;
+            height: 34px;
+            border-radius: 10px;
+            background: Palette.bg-tag-blue;
+
+            Image {
+                width: 18px;
+                height: 18px;
+                source: @image-url("@/assets/icons/download.svg");
+                colorize: Palette.accent;
+            }
+        }
+
+        // 普通通知排版
+        if !root.is-update: VerticalLayout {
             x: 56px;
             y: 12px;
             width: parent.width - 56px - 34px;
@@ -104,6 +147,135 @@ export component ToastCard inherits Window {
             }
         }
 
+        // 新版本升级卡片排版（版本号徽章 + 摘要 + 快捷操作栏）
+        if root.is-update: VerticalLayout {
+            x: 58px;
+            y: 12px;
+            width: parent.width - 58px - 14px;
+            height: parent.height - 24px;
+            spacing: 6px;
+
+            HorizontalLayout {
+                spacing: 6px;
+                padding-right: 24px;
+
+                Text {
+                    text: root.card-title;
+                    font-size: 13px;
+                    font-weight: 700;
+                    color: Palette.text-primary;
+                    vertical-alignment: center;
+                }
+
+                if root.version-tag != "": Rectangle {
+                    height: 19px;
+                    y: (parent.height - self.height) / 2;
+                    width: v-lbl.preferred-width + 12px;
+                    border-radius: 9px;
+                    background: Palette.bg-tag-blue;
+
+                    v-lbl := Text {
+                        text: root.version-tag;
+                        font-size: 11px;
+                        font-weight: 600;
+                        color: Palette.text-accent;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+
+            Text {
+                text: root.subtitle;
+                font-size: 12px;
+                color: Palette.text-secondary;
+                wrap: word-wrap;
+                overflow: elide;
+                vertical-stretch: 1;
+            }
+
+            HorizontalLayout {
+                spacing: 8px;
+                height: 26px;
+
+                Rectangle {
+                    width: u-lbl.preferred-width + 20px;
+                    height: 26px;
+                    border-radius: 6px;
+                    background: update-ta.has-hover ? Palette.accent-hover : Palette.accent;
+
+                    u-lbl := Text {
+                        text: "立即更新";
+                        font-size: 12px;
+                        font-weight: 600;
+                        color: #ffffff;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+
+                    update-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.update-clicked(); }
+                        changed has-hover => {
+                            root.hover-update = self.has-hover;
+                        }
+                    }
+                }
+
+                Rectangle {
+                    width: d-lbl.preferred-width + 18px;
+                    height: 26px;
+                    border-radius: 6px;
+                    background: detail-ta.has-hover ? Palette.bg-btn-hover : Palette.bg-btn;
+                    border-width: 1px;
+                    border-color: Palette.border-control;
+
+                    d-lbl := Text {
+                        text: "查看详情";
+                        font-size: 12px;
+                        color: Palette.text-secondary;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+
+                    detail-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.details-clicked(); }
+                        changed has-hover => {
+                            root.hover-detail = self.has-hover;
+                        }
+                    }
+                }
+
+                Rectangle {
+                    horizontal-stretch: 1;
+                }
+
+                Rectangle {
+                    width: s-lbl.preferred-width + 8px;
+                    height: 26px;
+                    border-radius: 6px;
+                    background: skip-ta.has-hover ? Palette.bg-btn-hover : transparent;
+
+                    s-lbl := Text {
+                        text: "跳过此版本";
+                        font-size: 11px;
+                        color: skip-ta.has-hover ? Palette.text-primary : Palette.text-muted;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+
+                    skip-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.skip-clicked(); }
+                        changed has-hover => {
+                            root.hover-skip = self.has-hover;
+                        }
+                    }
+                }
+            }
+        }
+
         // 右上角关闭按钮
         Rectangle {
             x: parent.width - 30px;
@@ -119,7 +291,7 @@ export component ToastCard inherits Window {
                 mouse-cursor: pointer;
                 clicked => { root.dismiss-clicked(); }
                 changed has-hover => {
-                    root.hover-changed(self.has-hover || card-ta.has-hover);
+                    root.hover-close = self.has-hover;
                 }
             }
 

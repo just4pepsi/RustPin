@@ -89,6 +89,18 @@ pub fn wait_compositor_frame() {
     let _ = unsafe { DwmFlush() };
 }
 
+/// 通过 `SHQueryUserNotificationState` 检测全屏独占应用、演示模式或系统勿扰/忙碌状态。
+pub fn is_user_busy_or_fullscreen() -> bool {
+    use windows::Win32::UI::Shell::{
+        SHQueryUserNotificationState, QUNS_BUSY, QUNS_PRESENTATION_MODE,
+        QUNS_RUNNING_D3D_FULL_SCREEN,
+    };
+    matches!(
+        unsafe { SHQueryUserNotificationState() },
+        Ok(QUNS_BUSY | QUNS_RUNNING_D3D_FULL_SCREEN | QUNS_PRESENTATION_MODE)
+    )
+}
+
 /// 计算当前系统本地时间相对 UTC 的秒数偏移（例如东八区返回 `+28800`）。
 pub fn local_time_offset_secs() -> i64 {
     use windows::Win32::System::SystemInformation::{GetLocalTime, GetSystemTime};

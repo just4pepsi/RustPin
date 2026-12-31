@@ -97,6 +97,7 @@ pub(super) struct AppController {
     pub(super) clipboard_suppress_until: Option<Instant>,
     pub(super) update_in_flight: bool,
     pub(super) update_notified_version: String,
+    pub(super) last_tray_update_badge: bool,
 }
 
 thread_local! {
@@ -119,6 +120,7 @@ pub(super) fn update_interaction_active(c: &AppController) -> bool {
         || record_ui::is_active()
         || crate::image_editor::active_count() > 0
         || settings_ui::is_open()
+        || rustpin_platform::is_user_busy_or_fullscreen()
 }
 
 pub(super) fn maybe_notify_cached_update() {
@@ -127,23 +129,36 @@ pub(super) fn maybe_notify_cached_update() {
             return None;
         }
         let info = updater::cached_available_update()?;
+        let now = update_schedule::unix_now();
         if update_schedule::should_suppress_version(&c.config.skipped_version, &info.latest)
+            || update_schedule::is_snoozed(
+                now,
+                &c.config.update_snoozed_version,
+                c.config.update_snooze_until,
+                &info.latest,
+            )
             || c.update_notified_version == info.latest
         {
             return None;
         }
         c.update_notified_version.clone_from(&info.latest);
-        Some((
-            format!("RustPin 有新版本 {}", info.latest),
-            format!(
-                "来自 {} · 点击前往设置，右键托盘可关闭提醒",
-                info.source.label()
-            ),
-        ))
+        // 展示后立即持久化 24 小时冷却，防止用户重启软件后同一版本重复打扰。
+        c.config.update_snoozed_version.clone_from(&info.latest);
+        c.config.update_snooze_until = now.saturating_add(update_schedule::SNOOZE_DURATION_SECS);
+        if let Err(err) = c.config.save() {
+            warn!("failed to persist update snooze window: {err}");
+        }
+        let summary = updater::summarize_release_notes(info.notes.as_deref(), 56);
+        let subtitle = if summary.is_empty() {
+            format!("来自 {}，点击可查看详情或一键更新", info.source.label())
+        } else {
+            summary
+        };
+        Some((info.latest, subtitle))
     })
     .flatten();
-    if let Some((title, subtitle)) = notice {
-        toast::show_update_toast(title, subtitle);
+    if let Some((version_tag, subtitle)) = notice {
+        toast::show_update_toast(version_tag, subtitle);
     }
 }
 
@@ -311,7 +326,7 @@ pub(crate) fn run_app(config: AppConfig, launch_args: LaunchArgs) -> Result<(), 
     };
     let mut tray = TrayIcon::create(owner, &tooltip)?;
     if config.app_icon != "default" || theme::is_dark() {
-        app_icon::apply_tray_icon(&mut tray, &config.app_icon);
+        app_icon::apply_tray_icon_with_badge(&mut tray, &config.app_icon, false);
     }
     let _clipboard_listener = match ClipboardListener::start(owner) {
         Ok(guard) => {
@@ -365,6 +380,7 @@ pub(crate) fn run_app(config: AppConfig, launch_args: LaunchArgs) -> Result<(), 
         clipboard_suppress_until: None,
         update_in_flight: false,
         update_notified_version: String::new(),
+        last_tray_update_badge: false,
     };
     if notify_on_startup
         && !launch_args.relaunch

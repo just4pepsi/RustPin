@@ -359,3 +359,8 @@ pub fn atomic_write_file(path: &Path, data: &[u8]) -> std::io::Result<()> {
 pub fn wait_compositor_frame() {
     native().wait_compositor_frame();
 }
+
+#[inline]
+pub fn is_user_busy_or_fullscreen() -> bool {
+    native().is_user_busy_or_fullscreen()
+}

@@ -337,6 +337,8 @@ impl AppConfig {
                 }
                 "last_check_time" => cfg.last_check_time = val.parse().unwrap_or(0),
                 "skipped_version" => cfg.skipped_version = unescape_toml(val),
+                "update_snoozed_version" => cfg.update_snoozed_version = unescape_toml(val),
+                "update_snooze_until" => cfg.update_snooze_until = val.parse().unwrap_or(0),
                 "update_etag" => cfg.update_etag = unescape_toml(val),
                 "update_retry_at" => cfg.update_retry_at = val.parse().unwrap_or(0),
                 "update_failures" => cfg.update_failures = val.parse::<u8>().unwrap_or(0).min(3),

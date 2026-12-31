@@ -171,8 +171,8 @@ impl TrayHandle for TrayIcon {
 
             if let Some(tag) = available_update {
                 if let Ok(update_menu) = CreatePopupMenu() {
-                    let goto_label: Vec<u16> = "前往更新页面...\0".encode_utf16().collect();
-                    let ignore_label: Vec<u16> = "暂不提醒此版本\0".encode_utf16().collect();
+                    let goto_label: Vec<u16> = "立即更新\0".encode_utf16().collect();
+                    let ignore_label: Vec<u16> = "跳过此版本\0".encode_utf16().collect();
                     let disable_label: Vec<u16> = "关闭自动更新提醒\0".encode_utf16().collect();
                     let _ = AppendMenuW(
                         update_menu,
@@ -193,7 +193,8 @@ impl TrayHandle for TrayIcon {
                         CMD_DISABLE_UPDATE_NOTIFY,
                         PCWSTR(disable_label.as_ptr()),
                     );
-                    let sub_label: Vec<u16> = format!("● 新版本 {tag}\0").encode_utf16().collect();
+                    let sub_label: Vec<u16> =
+                        format!("● 新版本 {tag} 可用\0").encode_utf16().collect();
                     let _ = AppendMenuW(
                         menu,
                         MF_POPUP,
@@ -249,13 +250,7 @@ impl TrayHandle for TrayIcon {
             .collect();
             let history_label: Vec<u16> = "历史记录\0".encode_utf16().collect();
             let open_dir_label: Vec<u16> = "打开目录\0".encode_utf16().collect();
-            let settings_label: Vec<u16> = if available_update.is_some() {
-                "设置中心 ●\0"
-            } else {
-                "设置中心\0"
-            }
-            .encode_utf16()
-            .collect();
+            let settings_label: Vec<u16> = "设置中心\0".encode_utf16().collect();
             let exit_label: Vec<u16> = "退出\0".encode_utf16().collect();
 
             let _ = AppendMenuW(menu, MF_STRING, CMD_CAPTURE, PCWSTR(capture_label.as_ptr()));

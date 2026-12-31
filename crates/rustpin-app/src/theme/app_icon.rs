@@ -232,10 +232,108 @@ pub fn custom_preview_image() -> Option<slint::Image> {
     }
 }
 
-/// 同步更新系统托盘图标（直接按 48×48 无损光栅化 SVG，兼容高 DPI 托盘）。
-pub fn apply_tray_icon(tray: &mut rustpin_platform::TrayIcon, spec: &str) {
-    if spec == "default" && !crate::theme::is_dark() {
+/// 将原图按比例缩小并靠左下放置，为右上角留出独立角标空间，
+/// 再以「透明镂空环 + 珊瑚红小圆点」绘制角标，确保不遮挡内置图标或任意自定义图标，
+/// 且在深浅色任务栏背景上都能自然融合。
+fn build_badged_tray_icon_rgba(spec: &str, size: u32) -> (u32, u32, Vec<u8>) {
+    let base_size = ((size as f32) * 0.82).round().max(12.0) as u32;
+    let (_, _, base_rgba) = resolve_icon_rgba_sized(spec, base_size);
+    let mut canvas = vec![0u8; (size as usize) * (size as usize) * 4];
+    let offset_x = 0u32;
+    let offset_y = size.saturating_sub(base_size);
+    composite_sub_image_rgba(
+        &mut canvas,
+        size,
+        size,
+        &base_rgba,
+        base_size,
+        offset_x,
+        offset_y,
+    );
+    draw_corner_update_dot_rgba(&mut canvas, size, size);
+    (size, size, canvas)
+}
+
+fn composite_sub_image_rgba(
+    dst: &mut [u8],
+    dst_w: u32,
+    dst_h: u32,
+    src: &[u8],
+    src_size: u32,
+    offset_x: u32,
+    offset_y: u32,
+) {
+    let dw = dst_w as usize;
+    let sw = src_size as usize;
+    for sy in 0..sw {
+        let dy = offset_y as usize + sy;
+        if dy >= dst_h as usize {
+            break;
+        }
+        for sx in 0..sw {
+            let dx = offset_x as usize + sx;
+            if dx >= dw {
+                break;
+            }
+            let si = (sy * sw + sx) * 4;
+            let di = (dy * dw + dx) * 4;
+            dst[di..di + 4].copy_from_slice(&src[si..si + 4]);
+        }
+    }
+}
+
+fn draw_corner_update_dot_rgba(rgba: &mut [u8], width: u32, height: u32) {
+    if width < 16 || height < 16 || rgba.len() < (width as usize) * (height as usize) * 4 {
+        return;
+    }
+    let wf = width as f32;
+    let hf = height as f32;
+    // 小尺寸克制角标 + 透明镂空环：在 16px 托盘槽下约占 3–4px，清晰而不抢戏。
+    let dot_r = (wf.min(hf) * 0.125).max(2.4);
+    let cutout_r = dot_r + (wf.min(hf) * 0.055).max(1.2);
+    let cx = wf - dot_r - wf * 0.03;
+    let cy = dot_r + hf * 0.03;
+    // 使用与全部蓝系内置图标强区分的珊瑚红。
+    let dot_rgb = (0xFFu8, 0x4Du8, 0x4Fu8);
+    let w = width as usize;
+
+    for y in 0..height as usize {
+        for x in 0..width as usize {
+            let dx = x as f32 + 0.5 - cx;
+            let dy = y as f32 + 0.5 - cy;
+            let dist = (dx * dx + dy * dy).sqrt();
+            if dist > cutout_r + 0.6 {
+                continue;
+            }
+            let idx = (y * w + x) * 4;
+            if dist <= dot_r + 0.5 {
+                let cov = (dot_r + 0.5 - dist).clamp(0.0, 1.0);
+                // 圆点外缘直接透明抗锯齿过渡到镂空环，避免出现白边/黑边。
+                rgba[idx] = dot_rgb.0;
+                rgba[idx + 1] = dot_rgb.1;
+                rgba[idx + 2] = dot_rgb.2;
+                rgba[idx + 3] = (cov * 255.0).round().clamp(0.0, 255.0) as u8;
+            } else {
+                // 镂空环区域平滑擦除底层图标 alpha，让系统任务栏真实背景透出。
+                let fade = ((dist - (cutout_r - 0.6)) / 1.2).clamp(0.0, 1.0);
+                let old_a = f32::from(rgba[idx + 3]);
+                rgba[idx + 3] = (old_a * fade).round().clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+}
+
+/// 同步更新系统托盘图标（直接按 48×48 无损光栅化 SVG，并在有新版本时绘制独立角标）。
+pub fn apply_tray_icon_with_badge(
+    tray: &mut rustpin_platform::TrayIcon,
+    spec: &str,
+    has_update: bool,
+) {
+    if spec == "default" && !crate::theme::is_dark() && !has_update {
         tray.set_icon_rgba(0, 0, None);
+    } else if has_update {
+        let (w, h, rgba) = build_badged_tray_icon_rgba(spec, 48);
+        tray.set_icon_rgba(w, h, Some(&rgba));
     } else {
         let (w, h, rgba) = resolve_icon_rgba_sized(spec, 48);
         tray.set_icon_rgba(w, h, Some(&rgba));
@@ -346,5 +444,24 @@ mod tests {
         assert_ne!(def_light, def_dark);
         assert_ne!(def_light, stack);
         assert_ne!(stack, r_blue);
+    }
+
+    #[test]
+    fn update_badge_uses_inset_coral_dot_and_transparent_cutout() {
+        let (_, _, badged) = build_badged_tray_icon_rgba("default", 48);
+        // 角标中心应为高对比度珊瑚红 #FF4D4F。
+        let dot_idx = (7 * 48 + 40) * 4;
+        assert_eq!(badged[dot_idx + 3], 255);
+        assert!(badged[dot_idx] > badged[dot_idx + 2]);
+
+        // 对满铺自定义方块图标，角标周围镂空环应完全透明，避免和底图粘连。
+        let mut full_bleed = vec![0u8; 48 * 48 * 4];
+        for px in full_bleed.as_chunks_mut::<4>().0 {
+            px.copy_from_slice(&[0x25, 0x89, 0xFF, 0xFF]);
+        }
+        draw_corner_update_dot_rgba(&mut full_bleed, 48, 48);
+        // 距中心约 7.5px（dot_r=6.0, cutout_r=8.64）处必须为透明镂空。
+        let ring_idx = (14 * 48 + 40) * 4;
+        assert_eq!(full_bleed[ring_idx + 3], 0);
     }
 }

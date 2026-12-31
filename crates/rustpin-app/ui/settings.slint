@@ -100,6 +100,9 @@ export component SettingsWindow inherits Window {
         if self.active-tab != 5 && self.recording-target != "" {
             self.cancel-hotkey-record();
         }
+        if self.active-tab != 7 {
+            self.update-details-open = false;
+        }
     }
     in-out property <string> app-version: "v1.0.0";
     in-out property <string> env-badge-text: "";
@@ -240,6 +243,12 @@ export component SettingsWindow inherits Window {
     in-out property <bool> update-busy: false;
     in-out property <bool> update-downloading: false;
     in-out property <bool> update-ready-to-install: false;
+    in-out property <bool> update-details-open: false;
+    in-out property <bool> update-failed: false;
+    in-out property <string> update-latest-version: "";
+    in-out property <string> update-pub-date: "";
+    in-out property <string> update-source-label: "";
+    in-out property <string> update-notes-text: "";
     in-out property <float> update-progress: 0.0;
     in-out property <string> update-progress-text: "";
     in-out property <string> update-button-label: "检查更新";
@@ -301,6 +310,9 @@ export component SettingsWindow inherits Window {
     callback qt-sub-tab-changed(int);
     callback reset-defaults-clicked();
     callback check-update-clicked();
+    callback skip-update-clicked();
+    callback switch-update-source-and-retry();
+    callback open-update-release-page();
     callback open-external-link(string);
     callback start-hotkey-record(string);
     callback cancel-hotkey-record();
@@ -774,6 +786,13 @@ export component SettingsWindow inherits Window {
                 update-status-color <=> root.update-status-color;
                 update-busy <=> root.update-busy;
                 update-downloading <=> root.update-downloading;
+                update-ready-to-install <=> root.update-ready-to-install;
+                update-details-open <=> root.update-details-open;
+                update-failed <=> root.update-failed;
+                update-latest-version <=> root.update-latest-version;
+                update-pub-date <=> root.update-pub-date;
+                update-source-label <=> root.update-source-label;
+                update-notes-text <=> root.update-notes-text;
                 update-progress <=> root.update-progress;
                 update-progress-text <=> root.update-progress-text;
                 update-button-label <=> root.update-button-label;
@@ -782,6 +801,9 @@ export component SettingsWindow inherits Window {
                 config-index-changed(k, idx) => { root.config-index-changed(k, idx); }
                 copy-env-info => { root.copy-env-info(); }
                 check-update-clicked => { root.check-update-clicked(); }
+                skip-update-clicked => { root.skip-update-clicked(); }
+                switch-update-source-and-retry => { root.switch-update-source-and-retry(); }
+                open-update-release-page => { root.open-update-release-page(); }
                 open-external-link(kind) => { root.open-external-link(kind); }
                 import-config => { root.import-config(); }
                 export-config => { root.export-config(); }

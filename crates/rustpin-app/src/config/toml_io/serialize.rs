@@ -204,6 +204,13 @@ impl AppConfig {
                 escape_toml(&self.skipped_version)
             ));
         }
+        if !self.update_snoozed_version.is_empty() && self.update_snooze_until > 0 {
+            out.push_str(&format!(
+                "update_snoozed_version = \"{}\"\nupdate_snooze_until = {}\n",
+                escape_toml(&self.update_snoozed_version),
+                self.update_snooze_until
+            ));
+        }
         if !self.update_etag.is_empty() {
             out.push_str(&format!(
                 "update_etag = \"{}\"\n",

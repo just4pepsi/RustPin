@@ -78,9 +78,14 @@ impl AppController {
         }
     }
 
-    pub(super) fn refresh_tray_tooltip(&self) {
+    pub(super) fn refresh_tray_tooltip(&mut self) {
         let tooltip = self.build_tray_tooltip();
         self.tray.update_tooltip(&tooltip);
+        let has_update = self.visible_available_update().is_some();
+        if self.last_tray_update_badge != has_update {
+            self.last_tray_update_badge = has_update;
+            app_icon::apply_tray_icon_with_badge(&mut self.tray, &self.config.app_icon, has_update);
+        }
     }
 
     pub(super) fn schedule_bg_update_check(&self, delay: Duration) {
@@ -158,7 +163,9 @@ impl AppController {
             &next.demo_toolbar_hidden,
         );
         if app_icon_changed || theme_changed || next.app_icon == "custom" {
-            app_icon::apply_tray_icon(&mut self.tray, &next.app_icon);
+            let has_update = self.visible_available_update().is_some();
+            self.last_tray_update_badge = has_update;
+            app_icon::apply_tray_icon_with_badge(&mut self.tray, &next.app_icon, has_update);
         }
         self.config = next;
         if let Err(err) = self.config.save() {

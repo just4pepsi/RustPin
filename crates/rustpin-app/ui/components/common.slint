@@ -137,6 +137,7 @@ export component PlainTextButton inherits Rectangle {
     in property <string> text;
     in property <image> icon-src;
     in property <bool> has-icon: false;
+    in property <angle> icon-rotation: 0deg;
     in property <string> tooltip-text: "";
     in property <color> text-color: Palette.text-secondary;
     in property <color> hover-color: Palette.text-accent;
@@ -164,6 +165,7 @@ export component PlainTextButton inherits Rectangle {
             height: 13px;
             y: (parent.height - self.height) / 2;
             source: root.icon-src;
+            transform-rotation: root.icon-rotation;
             colorize: ta.has-hover ? root.hover-color : root.text-color;
             image-fit: contain;
         }
@@ -402,7 +404,7 @@ export component NavItem inherits Rectangle {
             height: 7px;
             y: (parent.height - self.height) / 2;
             border-radius: 4px;
-            background: Palette.danger;
+            background: Palette.accent;
         }
     }
 

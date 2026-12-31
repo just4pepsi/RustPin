@@ -21,7 +21,7 @@ use crate::updater::{
 use super::super::window::{apply_captured_hotkey_event, stop_hotkey_recording_state};
 use crate::settings_ui::bridge::{
     controller_bus, request_save, send_ui_cmd, ControllerMsg, SettingsWindow, UiCmd, FEEDBACK_URL,
-    ISSUES_URL, RECORDING_HOTKEY, RELEASES_URL, REPO_URL, SLINT_CTX, UPDATE_BUSY,
+    ISSUES_URL, RECORDING_HOTKEY, REPO_URL, SLINT_CTX, UPDATE_BUSY,
 };
 use crate::settings_ui::settings::settings_helpers::{
     apply_config_to_ui, open_url, read_settings_window_pos, slint_key_to_vk, sync_shortcuts_to_ui,
@@ -177,44 +177,20 @@ pub(in crate::settings_ui::settings) fn bind_shortcuts_and_update_callbacks(
         let win_weak = win.as_weak();
         let st = state.clone();
         win.on_check_update_clicked(move || {
-            if UPDATE_BUSY.swap(true, Ordering::SeqCst) {
-                return;
-            }
-            if let Some(AvailableUpdate {
-                latest,
-                source,
-                download_url,
-                sha256,
-                ..
-            }) = cached_available_update()
-            {
-                if let Some(w) = win_weak.upgrade() {
-                    w.set_update_busy(true);
-                    w.set_update_downloading(true);
-                    w.set_update_progress(0.0);
-                    w.set_update_progress_text("准备下载…".into());
-                    w.set_update_button_label("正在更新…".into());
-                    w.set_update_status_text(format!("正在下载 {latest}…").into());
-                    w.set_update_status_color(Color::from_rgb_u8(0x25, 0x89, 0xFF));
+            if let Some(w) = win_weak.upgrade() {
+                if cached_available_update().is_some() {
+                    start_update_download_for_win(&w);
+                    return;
                 }
-                thread::spawn(move || {
-                    let res = download_and_install(
-                        &latest,
-                        source,
-                        download_url.as_deref(),
-                        sha256.as_deref(),
-                        &mut |progress| {
-                            send_ui_cmd(UiCmd::UpdateDownloadProgress(progress));
-                        },
-                    );
-                    send_ui_cmd(UiCmd::UpdateInstallDone(res));
-                });
+            }
+            if UPDATE_BUSY.swap(true, Ordering::SeqCst) {
                 return;
             }
             let pref = UpdateSourcePref::from_key(&st.borrow().update_source);
             if let Some(w) = win_weak.upgrade() {
                 w.set_update_busy(true);
                 w.set_update_downloading(false);
+                w.set_update_failed(false);
                 w.set_update_button_label("检查中…".into());
                 w.set_update_status_text("正在查询最新版本…".into());
             }
@@ -226,11 +202,130 @@ pub(in crate::settings_ui::settings) fn bind_shortcuts_and_update_callbacks(
         });
     }
 
-    // 外部链接
-    win.on_open_external_link(|kind| match kind.as_str() {
-        "issues" => open_url(ISSUES_URL),
-        "releases" => open_url(RELEASES_URL),
-        "feedback" => open_url(FEEDBACK_URL),
-        _ => open_url(REPO_URL),
+    // 跳过当前新版本（同步持久化 skipped_version 并关闭托盘/侧栏角标）
+    {
+        let win_weak = win.as_weak();
+        win.on_skip_update_clicked(move || {
+            controller_bus::send(ControllerMsg::SkipAvailableUpdate);
+            if let Some(w) = win_weak.upgrade() {
+                w.set_update_ready_to_install(false);
+                w.set_update_failed(false);
+                w.set_update_latest_version("".into());
+                w.set_update_pub_date("".into());
+                w.set_update_source_label("".into());
+                w.set_update_notes_text("".into());
+                w.set_update_button_label("检查更新".into());
+                w.set_update_status_text("已跳过此版本提醒，可随时手动检查更新".into());
+                w.set_update_status_color(Color::from_rgb_u8(0x64, 0x74, 0x8B));
+                w.set_has_update_badge(false);
+            }
+        });
+    }
+
+    // 打开当前新版本发布页（失败时降级浏览器手动下载；无缓存时按当前更新源打开列表页）
+    {
+        let st = state.clone();
+        win.on_open_update_release_page(move || {
+            if let Some(info) = cached_available_update() {
+                open_url(&info.url);
+            } else {
+                let url =
+                    UpdateSourcePref::from_key(&st.borrow().update_source).releases_list_url();
+                open_url(&url);
+            }
+        });
+    }
+
+    // 下载失败后一键切换更新源（CNB ↔ GitHub）并重新检查更新
+    {
+        let win_weak = win.as_weak();
+        let st = state.clone();
+        win.on_switch_update_source_and_retry(move || {
+            if UPDATE_BUSY.swap(true, Ordering::SeqCst) {
+                return;
+            }
+            let next_source = if st.borrow().update_source == "github" {
+                "cnb"
+            } else {
+                "github"
+            };
+            let next_idx = if next_source == "github" { 1 } else { 0 };
+            let cloned = {
+                let mut cfg = st.borrow_mut();
+                cfg.update_source = next_source.into();
+                cfg.update_etag.clear();
+                cfg.clone()
+            };
+            request_save(cloned);
+            crate::updater::set_cached_available_update(None);
+            let pref = UpdateSourcePref::from_key(next_source);
+            if let Some(w) = win_weak.upgrade() {
+                w.set_update_source_index(next_idx);
+                w.set_update_busy(true);
+                w.set_update_downloading(false);
+                w.set_update_failed(false);
+                w.set_update_ready_to_install(false);
+                w.set_update_button_label("检查中…".into());
+                w.set_update_status_text("已切换更新源，正在重新检查…".into());
+                w.set_update_status_color(Color::from_rgb_u8(0x25, 0x89, 0xFF));
+            }
+            thread::spawn(move || {
+                let check = check_latest_release(pref);
+                sync_cached_from_check_result(&check.result);
+                send_ui_cmd(UiCmd::UpdateChecked(check.result));
+            });
+        });
+    }
+
+    // 外部链接（更新日志跟随当前选择的更新源）
+    {
+        let st = state.clone();
+        win.on_open_external_link(move |kind| match kind.as_str() {
+            "issues" => open_url(ISSUES_URL),
+            "releases" => {
+                let url =
+                    UpdateSourcePref::from_key(&st.borrow().update_source).releases_list_url();
+                open_url(&url);
+            }
+            "feedback" => open_url(FEEDBACK_URL),
+            _ => open_url(REPO_URL),
+        });
+    }
+}
+
+/// 在 Slint 线程上立即启动当前缓存新版本的下载与热更新安装流程。
+pub(in crate::settings_ui) fn start_update_download_for_win(win: &SettingsWindow) {
+    let Some(AvailableUpdate {
+        latest,
+        source,
+        download_url,
+        sha256,
+        ..
+    }) = cached_available_update()
+    else {
+        return;
+    };
+    if UPDATE_BUSY.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    win.set_update_busy(true);
+    win.set_update_downloading(true);
+    win.set_update_failed(false);
+    win.set_update_progress(0.0);
+    win.set_update_progress_text("准备下载…".into());
+    win.set_update_button_label("正在更新…".into());
+    win.set_update_status_text(format!("正在下载 {latest}…").into());
+    win.set_update_status_color(Color::from_rgb_u8(0x25, 0x89, 0xFF));
+    thread::spawn(move || {
+        let res = download_and_install(
+            &latest,
+            source,
+            download_url.as_deref(),
+            sha256.as_deref(),
+            &mut |progress| {
+                send_ui_cmd(UiCmd::UpdateDownloadProgress(progress));
+            },
+        );
+        send_ui_cmd(UiCmd::UpdateInstallDone(res));
     });
 }
