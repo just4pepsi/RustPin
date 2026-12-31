@@ -88,6 +88,35 @@ if (-not $existing) {
     Write-Host "已创建 AtomGit Release ($Tag)" -ForegroundColor Green
 }
 
+$releaseId = if ($existing -and $existing.id) { [string]$existing.id } else { "" }
+if ([string]::IsNullOrWhiteSpace($releaseId)) {
+    Write-Host "提示: AtomGit Release 响应未包含 id，将回退使用 tag=$Tag。" -ForegroundColor Yellow
+    $releaseId = $Tag
+}
+
+# 删除已有同名附件（AtomGit/GitCode 同名附件不会自动覆盖）
+function Remove-ExistingAttachment($targetName) {
+    $assets = @()
+    if ($existing -and $existing.assets) {
+        $assets = @($existing.assets)
+    } elseif ($existing -and $existing.attach_files) {
+        $assets = @($existing.attach_files)
+    }
+    foreach ($item in $assets) {
+        if ($item.name -eq $targetName -and $item.id) {
+            Write-Host "清理已有同名附件 $targetName (id=$($item.id))..." -ForegroundColor DarkCyan
+            try {
+                Invoke-RestMethod `
+                    -Method Delete `
+                    -Uri "$apiBase/releases/$releaseId/attach_files/$($item.id)" `
+                    -Headers $headers | Out-Null
+            } catch {
+                Write-Host "清理旧附件 $targetName 失败，继续尝试上传: $($_.Exception.Message)" -ForegroundColor Yellow
+            }
+        }
+    }
+}
+
 $uploadList = @($resolvedAsset)
 if (-not $SkipChecksum.IsPresent) {
     $checksumPath = "$resolvedAsset.sha256"
@@ -96,20 +125,27 @@ if (-not $SkipChecksum.IsPresent) {
     $uploadList += $checksumPath
 }
 
-# 2. 上传 Release 附件（通过 curl.exe 发送 multipart/form-data 兼容 PowerShell 5.1）
+# 2. 上传 Release 附件（GitCode/AtomGit API v5 使用 release_id 而非 tag）
 foreach ($uploadAsset in $uploadList) {
     $name = Split-Path $uploadAsset -Leaf
-    Write-Host "==> 2/2 上传 AtomGit 附件 ($name)..." -ForegroundColor Cyan
-    $uploadUrl = "$apiBase/releases/$Tag/attach_files?access_token=$token"
-    $httpCode = & curl.exe -sS -o "$env:TEMP\atomgit_upload_resp.txt" -w "%{http_code}" `
+    Remove-ExistingAttachment $name
+    Write-Host "==> 2/2 上传 AtomGit 附件 ($name, release_id=$releaseId)..." -ForegroundColor Cyan
+    $uploadUrl = "$apiBase/releases/$releaseId/attach_files"
+    $respFile = Join-Path $env:TEMP "atomgit_upload_resp.txt"
+    if (Test-Path -LiteralPath $respFile) {
+        Remove-Item -LiteralPath $respFile -Force -ErrorAction SilentlyContinue
+    }
+    $httpCode = & curl.exe -sS -o "$respFile" -w "%{http_code}" `
         -X POST `
+        -H "Authorization: Bearer $token" `
+        -F "access_token=$token" `
         -F "file=@$uploadAsset" `
         "$uploadUrl"
     if ($LASTEXITCODE -ne 0 -or ($httpCode -ne "200" -and $httpCode -ne "201")) {
-        $respText = if (Test-Path -LiteralPath "$env:TEMP\atomgit_upload_resp.txt") {
-            Get-Content -LiteralPath "$env:TEMP\atomgit_upload_resp.txt" -Raw -Encoding utf8
+        $respText = if (Test-Path -LiteralPath $respFile) {
+            Get-Content -LiteralPath $respFile -Raw -Encoding utf8
         } else { "" }
-        throw "AtomGit 上传附件 $name 失败 (HTTP $httpCode): $respText"
+        throw "AtomGit 上传附件 $name 失败 (HTTP $httpCode, url=$uploadUrl): $respText"
     }
 }
 

@@ -418,3 +418,61 @@ jobs:
               -BodyPath "dist/RELEASE_NOTES.md" `
               -SkipChecksum
           }
+
+  notify-email:
+    name: Notify Release by Email
+    needs: [prepare, publish, sync-cnb, sync-atomgit]
+    if: success()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check mail secrets
+        id: check
+        shell: bash
+        env:
+          MAIL_USERNAME: ${{ secrets.MAIL_USERNAME }}
+          MAIL_PASSWORD: ${{ secrets.MAIL_PASSWORD }}
+        run: |
+          if [[ -n "${MAIL_USERNAME}" && -n "${MAIL_PASSWORD}" ]]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "未检测到 MAIL_USERNAME / MAIL_PASSWORD，跳过邮件通知。"
+          fi
+
+      - name: Download release notes
+        if: steps.check.outputs.enabled == 'true'
+        uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: release-notes
+          path: dist
+
+      - name: Send release email via QQ SMTP
+        if: steps.check.outputs.enabled == 'true'
+        uses: dawidd6/action-send-mail@v3
+        with:
+          server_address: smtp.qq.com
+          server_port: 465
+          secure: true
+          username: ${{ secrets.MAIL_USERNAME }}
+          password: ${{ secrets.MAIL_PASSWORD }}
+          subject: "RustPin ${{ needs.prepare.outputs.tag }} 发布通知 (${{ needs.publish.result }})"
+          to: 1744709282@qq.com
+          from: "RustPin Release <${{ secrets.MAIL_USERNAME }}>"
+          body: |
+            RustPin ${{ needs.prepare.outputs.tag }} 发布流程已结束。
+
+            - 发布通道：${{ needs.prepare.outputs.channel }}
+            - GitHub Publish：${{ needs.publish.result }}
+            - CNB 同步：${{ needs.sync-cnb.result }}
+            - AtomGit 同步：${{ needs.sync-atomgit.result }}
+
+            下载链接：
+            - GitHub: https://github.com/${{ github.repository }}/releases/tag/${{ needs.prepare.outputs.tag }}
+            - CNB: https://cnb.cool/rustpin.cnb/RustPin/-/releases/tag/${{ needs.prepare.outputs.tag }}
+            - AtomGit: https://atomgit.com/Just4Pepsi/RustPin/releases/tag/${{ needs.prepare.outputs.tag }}
+
+            Actions 运行详情：
+            https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          attachments: dist/RELEASE_NOTES.md

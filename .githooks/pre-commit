@@ -43,6 +43,7 @@ if [ -n "$slint_files" ]; then
         do
             if [ -x "$candidate" ]; then
                 slint_lsp="$candidate"
+                break
             fi
         done
     fi
