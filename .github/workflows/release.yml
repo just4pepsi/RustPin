@@ -34,7 +34,7 @@ jobs:
       artifact_name: ${{ steps.meta.outputs.artifact_name }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           ref: ${{ inputs.release_tag || github.ref }}
           fetch-depth: 0
@@ -136,7 +136,7 @@ jobs:
           fi
 
       - name: Upload release notes artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: release-notes
           path: dist/RELEASE_NOTES.md
@@ -148,7 +148,7 @@ jobs:
     timeout-minutes: 45
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           ref: ${{ inputs.release_tag || github.ref }}
           fetch-depth: 0
@@ -173,7 +173,7 @@ jobs:
           "$hash  $exeName" | Set-Content -LiteralPath "dist/SHA256SUMS" -Encoding ascii
 
       - name: Upload GitHub Actions artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: ${{ needs.prepare.outputs.artifact_name }}
           path: |
@@ -201,21 +201,21 @@ jobs:
     steps:
       - name: Checkout
         if: needs.prepare.outputs.is_prerelease != 'true'
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           ref: ${{ inputs.release_tag || github.ref }}
           fetch-depth: 1
 
       - name: Download Windows release artifact
         if: needs.prepare.outputs.is_prerelease != 'true'
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v7
         with:
           name: ${{ needs.prepare.outputs.artifact_name }}
           path: dist
 
       - name: Download release notes
         if: needs.prepare.outputs.is_prerelease != 'true'
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v7
         with:
           name: release-notes
           path: dist
@@ -266,19 +266,19 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           ref: ${{ inputs.release_tag || github.ref }}
           fetch-depth: 0
 
       - name: Download release notes & binary
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v7
         with:
           name: ${{ needs.prepare.outputs.artifact_name }}
           path: dist
 
       - name: Download release notes
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v7
         with:
           name: release-notes
           path: dist
@@ -350,19 +350,19 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           ref: ${{ inputs.release_tag || github.ref }}
           fetch-depth: 0
 
       - name: Download Windows release artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v7
         with:
           name: ${{ needs.prepare.outputs.artifact_name }}
           path: dist
 
       - name: Download release notes
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v7
         with:
           name: release-notes
           path: dist
@@ -442,7 +442,7 @@ jobs:
 
       - name: Download release notes
         if: steps.check.outputs.enabled == 'true'
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v7
         continue-on-error: true
         with:
           name: release-notes

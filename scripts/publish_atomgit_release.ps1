@@ -88,12 +88,6 @@ if (-not $existing) {
     Write-Host "已创建 AtomGit Release ($Tag)" -ForegroundColor Green
 }
 
-$releaseId = if ($existing -and $existing.id) { [string]$existing.id } else { "" }
-if ([string]::IsNullOrWhiteSpace($releaseId)) {
-    Write-Host "提示: AtomGit Release 响应未包含 id，将回退使用 tag=$Tag。" -ForegroundColor Yellow
-    $releaseId = $Tag
-}
-
 # 删除已有同名附件（AtomGit/GitCode 同名附件不会自动覆盖）
 function Remove-ExistingAttachment($targetName) {
     $assets = @()
@@ -108,7 +102,7 @@ function Remove-ExistingAttachment($targetName) {
             try {
                 Invoke-RestMethod `
                     -Method Delete `
-                    -Uri "$apiBase/releases/$releaseId/attach_files/$($item.id)" `
+                    -Uri "$apiBase/releases/$Tag/attach_files/$($item.id)" `
                     -Headers $headers | Out-Null
             } catch {
                 Write-Host "清理旧附件 $targetName 失败，继续尝试上传: $($_.Exception.Message)" -ForegroundColor Yellow
@@ -125,28 +119,65 @@ if (-not $SkipChecksum.IsPresent) {
     $uploadList += $checksumPath
 }
 
-# 2. 上传 Release 附件（GitCode/AtomGit API v5 使用 release_id 而非 tag）
+# 2. 通过预签名上传地址上传 Release 附件（实测 AtomGit API v5 无 POST .../attach_files，需 GET .../upload_url 再 PUT）
 foreach ($uploadAsset in $uploadList) {
     $name = Split-Path $uploadAsset -Leaf
+    $encodedName = [System.Uri]::EscapeDataString($name)
     Remove-ExistingAttachment $name
-    Write-Host "==> 2/2 上传 AtomGit 附件 ($name, release_id=$releaseId)..." -ForegroundColor Cyan
-    $uploadUrl = "$apiBase/releases/$releaseId/attach_files"
-    $respFile = Join-Path $env:TEMP "atomgit_upload_resp.txt"
-    if (Test-Path -LiteralPath $respFile) {
-        Remove-Item -LiteralPath $respFile -Force -ErrorAction SilentlyContinue
+    Write-Host "==> 2/3 获取 AtomGit 附件上传地址 ($name)..." -ForegroundColor Cyan
+
+    $meta = $null
+    $lastErr = ""
+    foreach ($candidatePath in @(
+        "$apiBase/releases/$Tag/upload_url?file_name=$encodedName",
+        "$apiBase/releases/$Tag/attach_files/upload_url?file_name=$encodedName"
+    )) {
+        try {
+            $meta = Invoke-RestMethod `
+                -Method Get `
+                -Uri $candidatePath `
+                -Headers $headers
+            if ($meta) {
+                Write-Host "已从 $candidatePath 获取上传地址。" -ForegroundColor DarkCyan
+                break
+            }
+        } catch {
+            $code = Get-HttpStatusCode $_
+            $lastErr = "$candidatePath (HTTP $code): $($_.Exception.Message)"
+        }
     }
-    $httpCode = & curl.exe -sS -o "$respFile" -w "%{http_code}" `
-        -X POST `
-        -H "Authorization: Bearer $token" `
-        -F "access_token=$token" `
-        -F "file=@$uploadAsset" `
-        "$uploadUrl"
-    if ($LASTEXITCODE -ne 0 -or ($httpCode -ne "200" -and $httpCode -ne "201")) {
-        $respText = if (Test-Path -LiteralPath $respFile) {
-            Get-Content -LiteralPath $respFile -Raw -Encoding utf8
-        } else { "" }
-        throw "AtomGit 上传附件 $name 失败 (HTTP $httpCode, url=$uploadUrl): $respText"
+    if (-not $meta) {
+        throw "获取 AtomGit 附件 $name 上传地址失败: $lastErr"
     }
+
+    $uploadUrl = if ($meta.url) {
+        [string]$meta.url
+    } elseif ($meta.upload_url) {
+        [string]$meta.upload_url
+    } else {
+        $metaJson = $meta | ConvertTo-Json -Depth 4 -Compress
+        throw "AtomGit upload_url 响应缺少 url/upload_url 字段: $metaJson"
+    }
+
+    $putHeaders = @{}
+    if ($meta.headers) {
+        foreach ($prop in $meta.headers.PSObject.Properties) {
+            if ($null -ne $prop.Value -and $prop.Name -ne "Host") {
+                $putHeaders[$prop.Name] = [string]$prop.Value
+            }
+        }
+    }
+    if (-not $putHeaders.ContainsKey("Content-Type") -and -not $putHeaders.ContainsKey("content-type")) {
+        $putHeaders["Content-Type"] = "application/octet-stream"
+    }
+
+    Write-Host "==> 3/3 上传 AtomGit 附件 ($name)..." -ForegroundColor Cyan
+    Invoke-WebRequest `
+        -Method Put `
+        -Uri $uploadUrl `
+        -Headers $putHeaders `
+        -InFile $uploadAsset `
+        -UseBasicParsing | Out-Null
 }
 
 Write-Host "AtomGit Release 发布完成: https://atomgit.com/$AtomGitRepo/releases/tag/$Tag" -ForegroundColor Green
