@@ -11,6 +11,7 @@ mod dcomp;
 #[cfg(target_os = "windows")]
 mod dcomp_wndproc;
 mod display;
+mod menu;
 #[cfg(target_os = "windows")]
 mod native;
 #[cfg(test)]
@@ -19,21 +20,13 @@ mod tests;
 #[cfg(target_os = "windows")]
 pub(in crate::settings_ui) use dcomp::DCompPinWindow;
 use display::*;
+use menu::{
+    hide_pin_menu_on_slint_thread, show_pin_menu_at_screen_pos, show_pin_menu_on_slint_thread,
+};
 #[cfg(target_os = "windows")]
 pub(in crate::settings_ui) use native::{
     apply_pin_win32_styles, native_hwnd, strip_win32_frame_styles,
 };
-
-pub(super) fn hide_pin_menu_on_slint_thread() {
-    SLINT_CTX.with(|slot| {
-        if let Some(ctx) = slot.borrow().as_ref() {
-            *ctx.pin_menu_target.borrow_mut() = None;
-            if let Some(menu) = ctx.pin_menu_win.as_ref().and_then(|w| w.upgrade()) {
-                let _ = menu.hide();
-            }
-        }
-    });
-}
 
 pub(super) fn close_pin_on_slint_thread(id: u64) {
     let target_matches = SLINT_CTX.with(|slot| {
@@ -222,6 +215,7 @@ pub(super) fn execute_pin_action(id: u64, action: &str) {
                     match &handle {
                         #[cfg(target_os = "windows")]
                         PinWindowHandle::DComp(win) => {
+                            win.update_image(&st);
                             win.update_chrome(&st);
                             win.apply_rect_fast(&st, false);
                         }
@@ -269,6 +263,7 @@ pub(super) fn execute_pin_action(id: u64, action: &str) {
                     match &handle {
                         #[cfg(target_os = "windows")]
                         PinWindowHandle::DComp(win) => {
+                            win.update_image(&st);
                             win.update_chrome(&st);
                             win.apply_rect_fast(&st, false);
                         }
@@ -285,7 +280,7 @@ pub(super) fn execute_pin_action(id: u64, action: &str) {
     }
 }
 
-fn set_pin_opacity_on_slint_thread(id: u64, pct: u8) {
+pub(super) fn set_pin_opacity_on_slint_thread(id: u64, pct: u8) {
     let clamped = pct.clamp(crate::pin::MIN_PIN_OPACITY, crate::pin::MAX_PIN_OPACITY);
     let target = SLINT_CTX.with(|slot| {
         let borrow = slot.borrow();
@@ -315,112 +310,6 @@ fn set_pin_opacity_on_slint_thread(id: u64, pct: u8) {
         if let Some(menu) = menu {
             menu.set_opacity_percent(i32::from(clamped));
         }
-    }
-}
-
-pub(super) fn show_pin_menu_at_screen_pos(id: u64, screen_x: i32, screen_y: i32) {
-    let Some((is_topmost, is_collapsed, opacity_pct)) = SLINT_CTX.with(|slot| {
-        let borrow = slot.borrow();
-        let entry = borrow.as_ref()?.pin_wins.get(&id)?;
-        let st = entry.state.borrow();
-        Some((st.topmost, st.collapsed, st.opacity))
-    }) else {
-        return;
-    };
-
-    let existing = SLINT_CTX.with(|slot| {
-        slot.borrow()
-            .as_ref()
-            .and_then(|ctx| ctx.pin_menu_win.as_ref()?.upgrade())
-    });
-
-    let menu = if let Some(m) = existing {
-        m
-    } else {
-        let m = match PinMenuWindow::new() {
-            Ok(w) => w,
-            Err(err) => {
-                error!("创建 PinMenuWindow 失败: {err}");
-                return;
-            }
-        };
-        let target_rc = SLINT_CTX.with(|slot| {
-            slot.borrow()
-                .as_ref()
-                .map(|ctx| ctx.pin_menu_target.clone())
-        });
-        let Some(target_rc) = target_rc else {
-            return;
-        };
-
-        {
-            let t_rc = target_rc.clone();
-            m.on_action(move |act| {
-                let target = *t_rc.borrow();
-                if let Some(pin_id) = target {
-                    execute_pin_action(pin_id, act.as_str());
-                } else {
-                    hide_pin_menu_on_slint_thread();
-                }
-            });
-        }
-        {
-            let t_rc = target_rc.clone();
-            m.on_set_opacity(move |pct| {
-                if let Some(pin_id) = *t_rc.borrow() {
-                    set_pin_opacity_on_slint_thread(pin_id, pct as u8);
-                }
-            });
-        }
-        m.window().on_close_requested(|| {
-            hide_pin_menu_on_slint_thread();
-            slint::CloseRequestResponse::HideWindow
-        });
-
-        let weak = m.as_weak();
-        SLINT_CTX.with(|slot| {
-            if let Some(ctx) = slot.borrow_mut().as_mut() {
-                ctx.pin_menu_win = Some(weak);
-            }
-        });
-        m
-    };
-
-    SLINT_CTX.with(|slot| {
-        if let Some(ctx) = slot.borrow().as_ref() {
-            *ctx.pin_menu_target.borrow_mut() = Some(id);
-        }
-    });
-    menu.set_dark_mode(theme::is_dark());
-    sync_palette(&menu.global::<Palette>());
-    menu.set_is_topmost(is_topmost);
-    menu.set_is_collapsed(is_collapsed);
-    menu.set_opacity_percent(i32::from(opacity_pct));
-    menu.set_has_history(crate::pin::has_closed_history());
-    menu.set_image_tools_open(false);
-    menu.window().set_position(slint::WindowPosition::Physical(
-        slint::PhysicalPosition::new(screen_x, screen_y),
-    ));
-    let _ = menu.show();
-}
-
-fn show_pin_menu_on_slint_thread(id: u64, lx: f32, ly: f32) {
-    let pos = SLINT_CTX.with(|slot| {
-        let borrow = slot.borrow();
-        let entry = borrow.as_ref()?.pin_wins.get(&id)?;
-        let PinWindowHandle::Slint(weak) = &entry.win else {
-            return None;
-        };
-        let win = weak.upgrade()?;
-        let rect = window_physical_rect(win.window());
-        let scale = win.window().scale_factor().max(1.0);
-        Some((
-            rect.x + (lx * scale).round() as i32,
-            rect.y + (ly * scale).round() as i32,
-        ))
-    });
-    if let Some((sx, sy)) = pos {
-        show_pin_menu_at_screen_pos(id, sx, sy);
     }
 }
 
@@ -456,6 +345,7 @@ pub(in crate::settings_ui) fn spawn_pin_on_slint_thread(
             } else {
                 dcomp_rc.show_and_focus();
             }
+            menu::schedule_deferred_pin_menu_prewarm();
             return;
         }
     }
@@ -632,15 +522,18 @@ pub(in crate::settings_ui) fn spawn_pin_on_slint_thread(
     });
 
     #[cfg(target_os = "windows")]
-    if let Some(h) = native_hwnd(win.window()) {
-        apply_pin_win32_styles(h);
-        SLINT_CTX.with(|slot| {
-            if let Some(entry) = slot.borrow().as_ref().and_then(|c| c.pin_wins.get(&id)) {
-                apply_rect(&win, entry.state.borrow().window_rect());
-            }
-        });
-    } else {
-        schedule_finalize_pin_window(id, 0);
+    {
+        if let Some(h) = native_hwnd(win.window()) {
+            apply_pin_win32_styles(h);
+            SLINT_CTX.with(|slot| {
+                if let Some(entry) = slot.borrow().as_ref().and_then(|c| c.pin_wins.get(&id)) {
+                    apply_rect(&win, entry.state.borrow().window_rect());
+                }
+            });
+        } else {
+            schedule_finalize_pin_window(id, 0);
+        }
+        menu::schedule_deferred_pin_menu_prewarm();
     }
 }
 

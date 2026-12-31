@@ -59,8 +59,7 @@ export component PinWindow inherits Window {
             root.shortcut-pressed(
                 event.text,
                 event.modifiers.control || event.modifiers.meta,
-                event.modifiers.shift
-            );
+                event.modifiers.shift);
             accept
         }
         key-released(event) => {
@@ -80,8 +79,7 @@ export component PinWindow inherits Window {
             height: root.card-h + 2 * self.outset;
             border-radius: root.radius + self.outset;
             border-width: self.step;
-            border-color: (area.has-hover && root.accent-glow ? root.highlight.with-alpha(0.58) : root.glow-color)
-                .transparentize(1 - strength * root.card-opacity);
+            border-color: (area.has-hover && root.accent-glow ? root.highlight.with-alpha(0.58) : root.glow-color).transparentize(1 - strength * root.card-opacity);
         }
 
         Rectangle {
@@ -102,6 +100,7 @@ export component PinWindow inherits Window {
             source: root.card-image;
             opacity: root.card-opacity;
             image-fit: fill;
+            image-rendering: smooth;
         }
 
         // 仅在贴图卡片本体内响应悬停、拖拽、滚轮缩放与右键菜单（跳过外围投影区）
@@ -127,8 +126,7 @@ export component PinWindow inherits Window {
                     focus-scope.focus();
                     root.right-clicked(
                         (root.card-x + self.mouse-x) / 1px,
-                        (root.card-y + self.mouse-y) / 1px
-                    );
+                        (root.card-y + self.mouse-y) / 1px);
                 }
             }
 
@@ -136,8 +134,7 @@ export component PinWindow inherits Window {
                 if root.dragging {
                     root.drag-moved(
                         (self.mouse-x - root.press-x) / 1px,
-                        (self.mouse-y - root.press-y) / 1px
-                    );
+                        (self.mouse-y - root.press-y) / 1px);
                 }
             }
 

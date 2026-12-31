@@ -8,8 +8,10 @@ use slint::platform::{
 };
 use slint::ComponentHandle;
 
+use super::menu::{compute_pin_menu_logical_height, compute_pin_menu_rect, MENU_LOGICAL_W};
 use super::{display, PinWindow};
 use crate::pin::{PinPrefs, PinState};
+use crate::settings_ui::settings::settings_helpers::ScreenWorkArea;
 
 struct Offscreen;
 
@@ -71,4 +73,56 @@ fn pin_image_stays_centered_with_physical_borders_at_fractional_dpi() {
         }
     }
     win.hide().unwrap();
+}
+
+#[test]
+fn pin_menu_rect_flips_and_clamps_inside_work_area() {
+    let areas = [ScreenWorkArea {
+        rect: PhysicalRect::from_ltrb(0, 0, 1920, 1032),
+        scale: 1.5,
+        is_primary: true,
+    }];
+    let logical_h = compute_pin_menu_logical_height(true, false);
+    // 屏幕中央：向右下方展开
+    let center = compute_pin_menu_rect(400, 200, MENU_LOGICAL_W, logical_h, &areas);
+    assert_eq!(center.x, 400);
+    assert_eq!(center.y, 200);
+    assert_eq!(center.width, (MENU_LOGICAL_W * 1.5).round() as u32);
+    assert_eq!(center.height, (logical_h * 1.5).round() as u32);
+
+    // 靠右下角：自动向左、向上翻转并保证完整落在工作区内
+    let corner = compute_pin_menu_rect(1900, 1010, MENU_LOGICAL_W, logical_h, &areas);
+    assert!(corner.x >= areas[0].rect.x);
+    assert!(corner.y >= areas[0].rect.y);
+    assert!(corner.right() <= areas[0].rect.right());
+    assert!(corner.bottom() <= areas[0].rect.bottom());
+
+    // 展开图像处理后高度增加，在矮屏幕下依然不溢出工作区
+    let expanded_h = compute_pin_menu_logical_height(true, true);
+    assert!(expanded_h > logical_h);
+    let expanded = compute_pin_menu_rect(1800, 900, MENU_LOGICAL_W, expanded_h, &areas);
+    assert!(expanded.y >= areas[0].rect.y);
+    assert!(expanded.bottom() <= areas[0].rect.bottom());
+}
+
+#[test]
+fn pin_menu_rect_supports_negative_secondary_monitor() {
+    let areas = [
+        ScreenWorkArea {
+            rect: PhysicalRect::from_ltrb(0, 0, 1920, 1032),
+            scale: 1.0,
+            is_primary: true,
+        },
+        ScreenWorkArea {
+            rect: PhysicalRect::from_ltrb(-1920, 0, 0, 1080),
+            scale: 1.25,
+            is_primary: false,
+        },
+    ];
+    let logical_h = compute_pin_menu_logical_height(false, false);
+    let rect = compute_pin_menu_rect(-50, 950, MENU_LOGICAL_W, logical_h, &areas);
+    assert!(rect.x >= -1920);
+    assert!(rect.right() <= 0);
+    assert!(rect.y >= 0);
+    assert!(rect.bottom() <= 1080);
 }

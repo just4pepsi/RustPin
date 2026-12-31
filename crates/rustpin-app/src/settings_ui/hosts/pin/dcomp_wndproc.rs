@@ -153,6 +153,7 @@ pub(super) unsafe extern "system" fn pin_wnd_proc(
                         s.scale = 1.0;
                         s.opacity = crate::pin::MAX_PIN_OPACITY;
                         s.collapsed = false;
+                        win.update_image(&s);
                         win.update_chrome(&s);
                         win.apply_rect_fast(&s, false);
                     });
@@ -201,7 +202,7 @@ pub(super) unsafe extern "system" fn pin_wnd_proc(
             if wparam.0 == TIMER_REFINE_CHROME {
                 let _ = KillTimer(hwnd, TIMER_REFINE_CHROME);
                 with_dcomp_pin(id, |win, st| {
-                    win.commit_chrome_refine(&st.borrow());
+                    win.commit_zoom_refine(&st.borrow());
                 });
             }
             LRESULT(0)

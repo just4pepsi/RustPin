@@ -84,6 +84,17 @@ component MiniChip inherits Rectangle {
     }
 }
 
+component PinMenuDivider inherits Rectangle {
+    height: 9px;
+
+    Rectangle {
+        y: 4px;
+        width: parent.width;
+        height: 1px;
+        background: Palette.border;
+    }
+}
+
 // ---------------------------------------------------------------------------
 // 桌面贴图独立右键菜单窗口（跨平台、无边框、跟随深浅色主题）
 // ---------------------------------------------------------------------------
@@ -94,8 +105,10 @@ export component PinMenuWindow inherits Window {
     no-frame: true;
     always-on-top: true;
     background: transparent;
-    width: 256px;
-    height: menu-layout.preferred-height + 12px;
+    preferred-width: 260px;
+    preferred-height: menu-layout.preferred-height + 16px;
+    min-width: 0px;
+    min-height: 0px;
 
     in-out property <bool> dark-mode: false;
     changed dark-mode => { Palette.dark = self.dark-mode; }
@@ -105,9 +118,11 @@ export component PinMenuWindow inherits Window {
     in-out property <int> opacity-percent: 100;
     in-out property <bool> has-history: false;
     in-out property <bool> image-tools-open: false;
+    out property <float> content-logical-height: (menu-layout.preferred-height + 16px) / 1px;
 
     callback action(string);
     callback set-opacity(int);
+    callback image-tools-toggled(bool);
 
     FocusScope {
         width: root.width;
@@ -121,16 +136,16 @@ export component PinMenuWindow inherits Window {
         }
 
         Rectangle {
-            x: 6px;
-            y: 6px;
-            width: parent.width - 12px;
-            height: parent.height - 12px;
+            x: 8px;
+            y: 8px;
+            width: parent.width - 16px;
+            height: parent.height - 16px;
             border-radius: 10px;
             background: Palette.bg-card;
             border-width: 1px;
             border-color: Palette.border;
-            drop-shadow-blur: 14px;
-            drop-shadow-offset-y: 4px;
+            drop-shadow-blur: 10px;
+            drop-shadow-offset-y: 2px;
             drop-shadow-color: Palette.dark ? #00000080 : #0f172a28;
 
             menu-layout := VerticalLayout {
@@ -167,24 +182,16 @@ export component PinMenuWindow inherits Window {
                     clicked => { root.action("annotate"); }
                 }
 
-                Rectangle {
-                    height: 4px;
-                }
-
-                Rectangle {
-                    height: 1px;
-                    background: Palette.border;
-                }
-
-                Rectangle {
-                    height: 4px;
-                }
+                PinMenuDivider { }
 
                 // 图像处理分组（旋转、翻转、不透明度与还原统一收纳，纯文字标签）
                 PinMenuRow {
                     label: "图像处理";
                     shortcut: root.image-tools-open ? "收起" : "展开";
-                    clicked => { root.image-tools-open = !root.image-tools-open; }
+                    clicked => {
+                        root.image-tools-open = !root.image-tools-open;
+                        root.image-tools-toggled(root.image-tools-open);
+                    }
                 }
 
                 if root.image-tools-open: Rectangle {
@@ -222,20 +229,12 @@ export component PinMenuWindow inherits Window {
                             clicked => { root.action("flip_v"); }
                         }
 
-                        Rectangle {
-                            height: 2px;
-                        }
-
-                        Rectangle {
-                            height: 1px;
-                            background: Palette.border;
-                        }
-
-                        Rectangle {
-                            height: 2px;
+                        PinMenuDivider {
+                            height: 5px;
                         }
 
                         VerticalLayout {
+                            height: 54px;
                             padding-left: 6px;
                             padding-right: 4px;
                             padding-top: 4px;
@@ -276,18 +275,7 @@ export component PinMenuWindow inherits Window {
                     }
                 }
 
-                Rectangle {
-                    height: 4px;
-                }
-
-                Rectangle {
-                    height: 1px;
-                    background: Palette.border;
-                }
-
-                Rectangle {
-                    height: 4px;
-                }
+                PinMenuDivider { }
 
                 PinMenuRow {
                     label: "窗口置顶";
@@ -301,18 +289,7 @@ export component PinMenuWindow inherits Window {
                     clicked => { root.action("collapse"); }
                 }
 
-                Rectangle {
-                    height: 4px;
-                }
-
-                Rectangle {
-                    height: 1px;
-                    background: Palette.border;
-                }
-
-                Rectangle {
-                    height: 4px;
-                }
+                PinMenuDivider { }
 
                 if root.has-history: PinMenuRow {
                     label: "恢复上次关闭的贴图";
