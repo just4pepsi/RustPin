@@ -302,7 +302,7 @@ impl DCompPinWindow {
         }
     }
 
-    /// 显示贴图并主动获取前台键盘焦点（用于 F3 贴剪贴板 / F2 贴图后直接按 Esc 关闭或使用快捷键）。
+    /// 显示贴图并主动获取前台键盘焦点（用于 F3 贴图后直接按 Esc 关闭或使用快捷键）。
     pub(in crate::settings_ui) fn show_and_focus(&self) {
         let was_visible = *self.visible.borrow();
         if !was_visible {

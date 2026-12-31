@@ -667,7 +667,8 @@ fn apply_system_shortcuts_table_value(
         "save" => sc.save = value,
         "undo" => sc.undo = value,
         "redo" => sc.redo = value,
-        "pin" => sc.pin = value,
+        // 旧版独立选区贴图快捷键已合并至全局 hotkey_pin（默认 F3），静默忽略以兼容旧配置
+        "pin" => {}
         "select_all" => sc.select_all = value,
         "toggle_snap" => sc.toggle_snap = value,
         "restore_selection" => sc.restore_selection = value,

@@ -471,8 +471,17 @@ fn dispatch_app_event(event: AppEvent) {
             }
         }
         AppEvent::PinClipboard => {
-            if let Err(err) = pin::pin_from_clipboard() {
-                error!("failed to pin clipboard: {err}");
+            // 若当前截图会话存在选区，则优先贴图选区；否则贴图剪贴板内容。
+            let pinned_selection = with_controller(|c| {
+                c.overlay
+                    .as_ref()
+                    .is_some_and(crate::overlay::ActiveOverlay::confirm_pin_if_selected)
+            })
+            .unwrap_or(false);
+            if !pinned_selection {
+                if let Err(err) = pin::pin_from_clipboard() {
+                    error!("failed to pin clipboard: {err}");
+                }
             }
         }
         AppEvent::TogglePinsVisibility => {

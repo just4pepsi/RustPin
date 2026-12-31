@@ -449,7 +449,7 @@ pub(in crate::settings_ui) fn spawn_pin_on_slint_thread(
                 );
                 ctx.overlay_slot.is_some()
             });
-            // 截图翻译浮层期间贴出的对照原图不抢占蒙层焦点；常规 F3/F2 贴图立即获取焦点以支持直按 Esc 关闭。
+            // 截图翻译浮层期间贴出的对照原图不抢占蒙层焦点；常规 F3 贴图立即获取焦点以支持直按 Esc 关闭。
             if overlay_active {
                 dcomp_rc.show();
             } else {

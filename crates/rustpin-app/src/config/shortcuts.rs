@@ -52,7 +52,6 @@ pub struct SystemShortcuts {
     pub save: String,
     pub undo: String,
     pub redo: String,
-    pub pin: String,
     pub select_all: String,
     // 截图与标注
     pub toggle_snap: String,
@@ -80,7 +79,6 @@ impl Default for SystemShortcuts {
             save: "Ctrl+S".into(),
             undo: "Ctrl+Z".into(),
             redo: "Ctrl+Y".into(),
-            pin: "F2".into(),
             select_all: "Ctrl+A".into(),
             toggle_snap: "Tab".into(),
             restore_selection: "R".into(),
@@ -102,6 +100,7 @@ impl Default for SystemShortcuts {
 }
 
 static RUNTIME_SYS_SHORTCUTS: OnceLock<RwLock<SystemShortcuts>> = OnceLock::new();
+static RUNTIME_PIN_HOTKEY: OnceLock<RwLock<String>> = OnceLock::new();
 
 /// 刷新全局只读缓存（启动及配置变更时调用，避免渲染与输入路径重复读盘）。
 pub fn sync_runtime_system_shortcuts(shortcuts: &SystemShortcuts) {
@@ -117,6 +116,22 @@ pub fn current_system_shortcuts() -> SystemShortcuts {
     lock.read().map(|g| g.clone()).unwrap_or_default()
 }
 
+/// 刷新统一贴图全局热键缓存（供截图引导面板与图像编辑器读取）。
+pub fn sync_runtime_pin_hotkey(hotkey: &str) {
+    let lock = RUNTIME_PIN_HOTKEY.get_or_init(|| RwLock::new(DEFAULT_PIN_HOTKEY.into()));
+    if let Ok(mut guard) = lock.write() {
+        *guard = hotkey.to_string();
+    }
+}
+
+/// 获取当前生效的统一贴图快捷键（默认 `F3`）。
+pub fn current_pin_hotkey() -> String {
+    let lock = RUNTIME_PIN_HOTKEY.get_or_init(|| RwLock::new(DEFAULT_PIN_HOTKEY.into()));
+    lock.read()
+        .map(|g| g.clone())
+        .unwrap_or_else(|_| DEFAULT_PIN_HOTKEY.into())
+}
+
 /// 所有可配置快捷键项的元数据描述符。
 #[derive(Debug, Clone, Copy)]
 pub struct ShortcutMeta {
@@ -126,7 +141,7 @@ pub struct ShortcutMeta {
 }
 
 pub const ALL_SHORTCUTS: &[ShortcutMeta] = &[
-    // 全局快捷键（13 项）
+    // 全局快捷键（13 项，按「截图 → 贴图 → 录屏与辅助工具」顺序排列）
     ShortcutMeta {
         id: "global_capture",
         label: "开始截图",
@@ -148,6 +163,21 @@ pub const ALL_SHORTCUTS: &[ShortcutMeta] = &[
         scope: ShortcutScope::Global,
     },
     ShortcutMeta {
+        id: "global_pin",
+        label: "贴图",
+        scope: ShortcutScope::Global,
+    },
+    ShortcutMeta {
+        id: "global_toggle_pins",
+        label: "显示 / 隐藏所有贴图",
+        scope: ShortcutScope::Global,
+    },
+    ShortcutMeta {
+        id: "global_restore_pin",
+        label: "恢复上次关闭的贴图",
+        scope: ShortcutScope::Global,
+    },
+    ShortcutMeta {
         id: "global_record",
         label: "屏幕录制",
         scope: ShortcutScope::Global,
@@ -160,21 +190,6 @@ pub const ALL_SHORTCUTS: &[ShortcutMeta] = &[
     ShortcutMeta {
         id: "global_image_editor",
         label: "图片编辑",
-        scope: ShortcutScope::Global,
-    },
-    ShortcutMeta {
-        id: "global_pin",
-        label: "剪贴板贴图",
-        scope: ShortcutScope::Global,
-    },
-    ShortcutMeta {
-        id: "global_toggle_pins",
-        label: "显示 / 隐藏所有贴图",
-        scope: ShortcutScope::Global,
-    },
-    ShortcutMeta {
-        id: "global_restore_pin",
-        label: "恢复上次关闭的贴图",
         scope: ShortcutScope::Global,
     },
     ShortcutMeta {
@@ -192,7 +207,12 @@ pub const ALL_SHORTCUTS: &[ShortcutMeta] = &[
         label: "快捷翻译",
         scope: ShortcutScope::Global,
     },
-    // 系统 · 通用操作（6 项）
+    // 系统 · 通用操作（5 项，已将选区贴图合并至全局「贴图」）
+    ShortcutMeta {
+        id: "sys_select_all",
+        label: "全选",
+        scope: ShortcutScope::SystemCommon,
+    },
     ShortcutMeta {
         id: "sys_copy",
         label: "复制",
@@ -211,16 +231,6 @@ pub const ALL_SHORTCUTS: &[ShortcutMeta] = &[
     ShortcutMeta {
         id: "sys_redo",
         label: "重做",
-        scope: ShortcutScope::SystemCommon,
-    },
-    ShortcutMeta {
-        id: "sys_pin",
-        label: "贴图",
-        scope: ShortcutScope::SystemCommon,
-    },
-    ShortcutMeta {
-        id: "sys_select_all",
-        label: "全选",
         scope: ShortcutScope::SystemCommon,
     },
     // 系统 · 截图与标注（9 项）
@@ -325,7 +335,6 @@ pub fn get_shortcut_value<'a>(cfg: &'a AppConfig, id: &str) -> Option<&'a str> {
         "sys_save" => &cfg.sys_shortcuts.save,
         "sys_undo" => &cfg.sys_shortcuts.undo,
         "sys_redo" => &cfg.sys_shortcuts.redo,
-        "sys_pin" => &cfg.sys_shortcuts.pin,
         "sys_select_all" => &cfg.sys_shortcuts.select_all,
         "sys_toggle_snap" => &cfg.sys_shortcuts.toggle_snap,
         "sys_restore_selection" => &cfg.sys_shortcuts.restore_selection,
@@ -366,7 +375,6 @@ pub fn set_shortcut_value(cfg: &mut AppConfig, id: &str, value: String) -> bool 
         "sys_save" => &mut cfg.sys_shortcuts.save,
         "sys_undo" => &mut cfg.sys_shortcuts.undo,
         "sys_redo" => &mut cfg.sys_shortcuts.redo,
-        "sys_pin" => &mut cfg.sys_shortcuts.pin,
         "sys_select_all" => &mut cfg.sys_shortcuts.select_all,
         "sys_toggle_snap" => &mut cfg.sys_shortcuts.toggle_snap,
         "sys_restore_selection" => &mut cfg.sys_shortcuts.restore_selection,
@@ -560,12 +568,12 @@ mod tests {
         assert_eq!(parsed.sys_shortcuts.copy, "Alt+C");
         assert_eq!(parsed.sys_shortcuts.rec_system_audio, "MouseX2");
 
-        // 旧版无 shortcuts_v2 标记且包含废弃 hotkey_capture_extra 字段的配置应平滑迁移默认值
-        let legacy =
-            "hotkey_capture = \"\"\nhotkey_capture_extra = \"F2|Ctrl+F1\"\nhotkey_pin = \"\"\n";
+        // 旧版无 shortcuts_v2 标记且包含废弃 hotkey_capture_extra 与 system_shortcuts.pin 的配置应平滑迁移
+        let legacy = "hotkey_capture = \"\"\nhotkey_capture_extra = \"F2|Ctrl+F1\"\nhotkey_pin = \"\"\n[system_shortcuts]\npin = \"F2\"\n";
         let migrated = AppConfig::from_toml_str(legacy);
         assert_eq!(migrated.hotkey_capture, DEFAULT_CAPTURE_HOTKEY);
         assert_eq!(migrated.hotkey_pin, DEFAULT_PIN_HOTKEY);
+        assert!(shortcut_meta("sys_pin").is_none());
         assert_eq!(
             migrated.hotkey_clipboard_popup,
             DEFAULT_CLIPBOARD_POPUP_HOTKEY

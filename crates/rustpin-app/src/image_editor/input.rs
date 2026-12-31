@@ -357,7 +357,13 @@ impl EditorSession {
                     action = EditorAction::Save(self.doc.export_frame());
                     handled = true;
                 } else if !self.empty_mode
-                    && crate::config::matches_system_key(&sc.pin, vk, ctrl, false, shift)
+                    && crate::config::matches_system_key(
+                        &crate::config::current_pin_hotkey(),
+                        vk,
+                        ctrl,
+                        false,
+                        shift,
+                    )
                 {
                     action = EditorAction::Pin(self.doc.export_frame());
                     handled = true;

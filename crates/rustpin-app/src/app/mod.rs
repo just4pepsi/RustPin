@@ -270,6 +270,7 @@ pub(crate) fn run_app(config: AppConfig, launch_args: LaunchArgs) -> Result<(), 
     let owner = bridge.handle();
 
     config::sync_runtime_system_shortcuts(&config.sys_shortcuts);
+    config::sync_runtime_pin_hotkey(&config.hotkey_pin);
     config::sync_runtime_toolbar_layouts(
         &config.toolbar_order,
         &config.toolbar_hidden,
