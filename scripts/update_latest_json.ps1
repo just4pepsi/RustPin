@@ -8,7 +8,8 @@ param(
     [string]$NotesPath = "dist/RELEASE_NOTES.md",
     [string]$OutputPath = "latest.json",
     [string]$CnbRepo = "rustpin.cnb/RustPin",
-    [string]$GitHubRepo = "just4pepsi/RustPin"
+    [string]$GitHubRepo = "just4pepsi/RustPin",
+    [string]$AtomGitRepo = "Just4Pepsi/RustPin"
 )
 
 $ErrorActionPreference = "Stop"
@@ -78,8 +79,9 @@ if (Test-Path -LiteralPath $targetPath) {
 $platforms[$PlatformKey] = [ordered]@{
     sha256 = $sha256
     urls   = [ordered]@{
-        cnb    = "https://cnb.cool/$CnbRepo/-/releases/download/$cleanTag/$ExeName"
-        github = "https://github.com/$GitHubRepo/releases/download/$cleanTag/$ExeName"
+        cnb     = "https://cnb.cool/$CnbRepo/-/releases/download/$cleanTag/$ExeName"
+        github  = "https://github.com/$GitHubRepo/releases/download/$cleanTag/$ExeName"
+        atomgit = "https://api.atomgit.com/api/v5/repos/$AtomGitRepo/releases/$cleanTag/attach_files/$ExeName/download"
     }
 }
 

@@ -6,8 +6,8 @@ pub(crate) mod schedule;
 
 use download::build_agent;
 pub use download::{cleanup_stale_update_files, download_and_install, download_url_to_file};
-use json::parse_latest_manifest;
 pub use json::{is_newer_version, parse_semver};
+use json::{parse_atomgit_latest_release, parse_latest_manifest};
 
 use std::io::Read;
 use std::sync::atomic::AtomicBool;
@@ -23,6 +23,10 @@ const CNB_REPO: &str = "rustpin.cnb/RustPin";
 
 const GITHUB_HOST: &str = "github.com";
 const GITHUB_REPO: &str = "just4pepsi/RustPin";
+
+const ATOMGIT_WEB_HOST: &str = "atomgit.com";
+const ATOMGIT_API_HOST: &str = "api.atomgit.com";
+const ATOMGIT_REPO: &str = "Just4Pepsi/RustPin";
 
 #[cfg(target_os = "windows")]
 const PLATFORM_KEY: &str = "windows-x64";
@@ -111,6 +115,7 @@ pub fn sync_cached_from_check_result(res: &UpdateCheckResult) {
 pub enum UpdateSource {
     Cnb,
     GitHub,
+    AtomGit,
 }
 
 impl UpdateSource {
@@ -118,6 +123,15 @@ impl UpdateSource {
         match self {
             Self::Cnb => "CNB 国内源",
             Self::GitHub => "GitHub",
+            Self::AtomGit => "CNB 国内源（备用）",
+        }
+    }
+
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::Cnb => "cnb",
+            Self::GitHub => "github",
+            Self::AtomGit => "atomgit",
         }
     }
 
@@ -125,6 +139,9 @@ impl UpdateSource {
         match self {
             Self::Cnb => format!("https://{CNB_HOST}/{CNB_REPO}/-/releases/tag/{tag}"),
             Self::GitHub => format!("https://{GITHUB_HOST}/{GITHUB_REPO}/releases/tag/{tag}"),
+            Self::AtomGit => {
+                format!("https://{ATOMGIT_WEB_HOST}/{ATOMGIT_REPO}/releases/tag/{tag}")
+            }
         }
     }
 
@@ -134,6 +151,9 @@ impl UpdateSource {
             Self::GitHub => {
                 format!("https://{GITHUB_HOST}/{GITHUB_REPO}/releases/download/{tag}/{name}")
             }
+            Self::AtomGit => {
+                format!("https://{ATOMGIT_API_HOST}/api/v5/repos/{ATOMGIT_REPO}/releases/{tag}/attach_files/{name}/download")
+            }
         }
     }
 
@@ -141,6 +161,7 @@ impl UpdateSource {
         match self {
             Self::Cnb => CNB_HOST,
             Self::GitHub => GITHUB_HOST,
+            Self::AtomGit => ATOMGIT_API_HOST,
         }
     }
 }
@@ -150,6 +171,7 @@ impl UpdateSource {
 pub enum UpdateSourcePref {
     Cnb,
     GitHub,
+    AtomGit,
 }
 
 impl UpdateSourcePref {
@@ -157,6 +179,7 @@ impl UpdateSourcePref {
         match key {
             "cnb" => Self::Cnb,
             "github" => Self::GitHub,
+            "atomgit" => Self::AtomGit,
             _ => Self::Cnb,
         }
     }
@@ -165,6 +188,7 @@ impl UpdateSourcePref {
         match self {
             Self::Cnb => &[UpdateSource::Cnb],
             Self::GitHub => &[UpdateSource::GitHub],
+            Self::AtomGit => &[UpdateSource::AtomGit],
         }
     }
 }
@@ -222,6 +246,10 @@ pub fn check_latest_release(pref: UpdateSourcePref) -> ReleaseCheck {
 /// 在后台线程发起跨平台 HTTPS 请求；检查只读取 Release 清单，不触发下载安装。
 pub fn check_latest_release_cached(pref: UpdateSourcePref, etag: &str) -> ReleaseCheck {
     let source = pref.sources()[0];
+    // AtomGit 的网页路径不提供 releases/latest/download 重定向，需走 REST API v5。
+    if source == UpdateSource::AtomGit {
+        return check_atomgit_release_cached(etag);
+    }
     // 统一读取最新正式版 Release 的 `latest.json` 附件（GitHub 与 CNB 均支持免登录 302 重定向且不耗 API 配额）。
     let (host, path) = match source {
         UpdateSource::Cnb => (
@@ -232,6 +260,7 @@ pub fn check_latest_release_cached(pref: UpdateSourcePref, etag: &str) -> Releas
             GITHUB_HOST,
             format!("/{GITHUB_REPO}/releases/latest/download/latest.json"),
         ),
+        UpdateSource::AtomGit => unreachable!(),
     };
     let mut headers = vec![("Accept", "application/json")];
     if valid_etag(etag) {
@@ -246,7 +275,7 @@ pub fn check_latest_release_cached(pref: UpdateSourcePref, etag: &str) -> Releas
                     Some(manifest) => {
                         if is_newer_version(CURRENT_VERSION, &manifest.tag) {
                             let (download_url, sha256) = manifest.download_override(
-                                source == UpdateSource::Cnb,
+                                source.key(),
                                 source.download_host(),
                                 ASSET_NAME,
                             );
@@ -293,6 +322,81 @@ pub fn check_latest_release_cached(pref: UpdateSourcePref, etag: &str) -> Releas
             etag: None,
         },
     }
+}
+
+/// 通过 AtomGit API v5 检查最新正式版，发现新版本后再读取对应 tag 的 `latest.json` 附件。
+fn check_atomgit_release_cached(etag: &str) -> ReleaseCheck {
+    let source = UpdateSource::AtomGit;
+    let path = format!("/api/v5/repos/{ATOMGIT_REPO}/releases/latest");
+    let mut headers = vec![("Accept", "application/json")];
+    if valid_etag(etag) {
+        headers.push(("If-None-Match", etag));
+    }
+    match get_release_manifest(ATOMGIT_API_HOST, &path, &headers) {
+        Ok((status, body, received_etag)) => {
+            let result = match status {
+                304 if valid_etag(etag) => UpdateCheckResult::NotModified,
+                200 => match parse_atomgit_latest_release(&body) {
+                    Some(tag) => {
+                        if is_newer_version(CURRENT_VERSION, &tag) {
+                            let (download_url, sha256) = fetch_atomgit_manifest_override(&tag);
+                            UpdateCheckResult::UpdateAvailable {
+                                current: CURRENT_VERSION.into(),
+                                url: source.release_page_url(&tag),
+                                latest: tag,
+                                source,
+                                download_url,
+                                sha256,
+                            }
+                        } else {
+                            UpdateCheckResult::UpToDate {
+                                current: CURRENT_VERSION.into(),
+                                source,
+                            }
+                        }
+                    }
+                    None => {
+                        UpdateCheckResult::Failed(format!("{} 返回的版本格式异常", source.label()))
+                    }
+                },
+                404 => UpdateCheckResult::NoReleasePublished {
+                    current: CURRENT_VERSION.into(),
+                },
+                403 | 429 => UpdateCheckResult::Failed(format!(
+                    "{} 请求被限流或拒绝 (HTTP {status})，请稍后重试",
+                    source.label()
+                )),
+                _ => UpdateCheckResult::Failed(format!("{} 返回 HTTP {status}", source.label())),
+            };
+            let etag = if matches!(result, UpdateCheckResult::Failed(_)) {
+                None
+            } else if status == 304 {
+                Some(received_etag.unwrap_or_else(|| etag.into()))
+            } else {
+                Some(received_etag.unwrap_or_default())
+            };
+            ReleaseCheck { result, etag }
+        }
+        Err(error) => ReleaseCheck {
+            result: UpdateCheckResult::Failed(format!("{}：{error}", source.label())),
+            etag: None,
+        },
+    }
+}
+
+/// 尝试读取 AtomGit 指定 Release 的 `latest.json` 附件以复用 SHA-256 与下载地址。
+fn fetch_atomgit_manifest_override(tag: &str) -> (Option<String>, Option<String>) {
+    let source = UpdateSource::AtomGit;
+    let path =
+        format!("/api/v5/repos/{ATOMGIT_REPO}/releases/{tag}/attach_files/latest.json/download");
+    let headers = [("Accept", "application/json")];
+    let Ok((200, body, _)) = get_release_manifest(ATOMGIT_API_HOST, &path, &headers) else {
+        return (None, None);
+    };
+    let Some(manifest) = parse_latest_manifest(&body, PLATFORM_KEY) else {
+        return (None, None);
+    };
+    manifest.download_override(source.key(), source.download_host(), ASSET_NAME)
 }
 
 fn valid_etag(value: &str) -> bool {

@@ -340,3 +340,81 @@ jobs:
               -BodyPath "dist/RELEASE_NOTES.md" `
               -SkipChecksum
           }
+
+  sync-atomgit:
+    name: Sync Tag & Release to AtomGit
+    needs: [prepare, publish]
+    # AtomGit（CNB 备用源）仅同步正式发布版本
+    if: needs.prepare.outputs.is_prerelease != 'true'
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.release_tag || github.ref }}
+          fetch-depth: 0
+
+      - name: Download Windows release artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.prepare.outputs.artifact_name }}
+          path: dist
+
+      - name: Download release notes
+        uses: actions/download-artifact@v4
+        with:
+          name: release-notes
+          path: dist
+
+      - name: Sync Git tag to AtomGit
+        shell: pwsh
+        env:
+          ATOMGIT_TOKEN: ${{ secrets.ATOMGIT_TOKEN }}
+        run: |
+          $token = if ($env:ATOMGIT_TOKEN) { $env:ATOMGIT_TOKEN.Trim() } else { "" }
+          if ([string]::IsNullOrWhiteSpace($token)) {
+            Write-Host "ATOMGIT_TOKEN 未配置，跳过 AtomGit 标签同步。" -ForegroundColor Yellow
+            exit 0
+          }
+          $tag = "${{ needs.prepare.outputs.tag }}"
+          $atomgitUrl = "https://oauth2:$token@atomgit.com/Just4Pepsi/RustPin.git"
+          Write-Host "同步 Tag $tag 至 AtomGit..." -ForegroundColor Cyan
+          git push --force $atomgitUrl "refs/tags/${tag}:refs/tags/${tag}"
+
+      - name: Publish AtomGit Release
+        shell: pwsh
+        env:
+          ATOMGIT_TOKEN: ${{ secrets.ATOMGIT_TOKEN }}
+        run: |
+          $tag = "${{ needs.prepare.outputs.tag }}"
+          $isPre = ("${{ needs.prepare.outputs.is_prerelease }}" -eq "true")
+          $primaryAsset = "dist/${{ needs.prepare.outputs.exe_name }}"
+          # 1. 上传主产物
+          ./scripts/publish_atomgit_release.ps1 `
+            -Tag $tag `
+            -AssetPath $primaryAsset `
+            -BodyPath "dist/RELEASE_NOTES.md" `
+            -SkipChecksum
+          # 2. 上传汇总校验文件 SHA256SUMS
+          if (Test-Path -LiteralPath "dist/SHA256SUMS") {
+            ./scripts/publish_atomgit_release.ps1 `
+              -Tag $tag `
+              -AssetPath "dist/SHA256SUMS" `
+              -BodyPath "dist/RELEASE_NOTES.md" `
+              -SkipChecksum
+          }
+          # 3. 正式版上传 latest.json 更新清单附件
+          if (-not $isPre) {
+            ./scripts/update_latest_json.ps1 `
+              -Tag "$tag" `
+              -Sha256Path "dist/SHA256SUMS" `
+              -ExeName "${{ needs.prepare.outputs.exe_name }}" `
+              -NotesPath "dist/RELEASE_NOTES.md" `
+              -OutputPath "dist/latest.json"
+            ./scripts/publish_atomgit_release.ps1 `
+              -Tag $tag `
+              -AssetPath "dist/latest.json" `
+              -BodyPath "dist/RELEASE_NOTES.md" `
+              -SkipChecksum
+          }

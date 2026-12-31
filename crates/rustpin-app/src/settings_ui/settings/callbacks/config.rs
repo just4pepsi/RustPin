@@ -323,7 +323,12 @@ pub(in crate::settings_ui::settings) fn bind_config_callbacks(
                     );
                 }
                 "update_source" => {
-                    cfg.update_source = if idx == 1 { "github" } else { "cnb" }.into();
+                    cfg.update_source = match idx {
+                        1 => "github",
+                        2 => "atomgit",
+                        _ => "cnb",
+                    }
+                    .into();
                 }
                 _ => return,
             }

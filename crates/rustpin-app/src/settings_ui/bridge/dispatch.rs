@@ -344,6 +344,7 @@ fn dispatch_settings_cmd(cmd: UiCmd) {
                         let src = match source {
                             UpdateSource::Cnb => "CNB",
                             UpdateSource::GitHub => "GitHub",
+                            UpdateSource::AtomGit => "CNB 备用",
                         };
                         w.set_update_status_text(format!("发现新版本 {latest}（{src}）").into());
                         w.set_update_status_color(Color::from_rgb_u8(0x25, 0x89, 0xFF));

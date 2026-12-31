@@ -367,7 +367,11 @@ pub(in crate::settings_ui) fn apply_config_to_ui(win: &SettingsWindow, cfg: &App
         _ => 0,
     };
     win.set_update_interval_index(interval_idx);
-    win.set_update_source_index(if cfg.update_source == "github" { 1 } else { 0 });
+    win.set_update_source_index(match cfg.update_source.as_str() {
+        "github" => 1,
+        "atomgit" => 2,
+        _ => 0,
+    });
     if let Some(info) = cached_available_update() {
         win.set_update_status_text(format!("发现新版本 {}", info.latest).into());
         win.set_update_status_color(Color::from_rgb_u8(0x25, 0x89, 0xFF));

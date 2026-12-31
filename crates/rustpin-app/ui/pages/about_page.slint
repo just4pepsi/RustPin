@@ -150,9 +150,9 @@ export component AboutPage inherits VerticalLayout {
 
             FlatComboBox {
                 borderless: true;
-                width: 100px;
-                popup-width: 116px;
-                model: ["CNB 国内源", "GitHub"];
+                width: 140px;
+                popup-width: 152px;
+                model: ["CNB 国内源", "GitHub", "CNB 国内源（备用）"];
                 current-index <=> root.update-source-index;
                 selected => { root.config-index-changed("update_source", root.update-source-index); }
             }

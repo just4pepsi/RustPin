@@ -318,7 +318,7 @@ impl AppConfig {
                 }
                 "update_source" => {
                     let s = unescape_toml(val);
-                    if matches!(s.as_str(), "auto" | "cnb" | "github") {
+                    if matches!(s.as_str(), "auto" | "cnb" | "github" | "atomgit") {
                         cfg.update_source = if s == "auto" { "cnb".into() } else { s };
                     }
                 }
