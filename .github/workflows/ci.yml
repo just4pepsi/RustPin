@@ -68,6 +68,21 @@ jobs:
           Write-Host "同步 main 分支至 CNB..." -ForegroundColor Cyan
           git -c "http.extraHeader=Authorization: Basic $auth" push --force $cnbUrl "HEAD:refs/heads/main"
 
+      - name: Sync main branch to AtomGit
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        shell: pwsh
+        env:
+          ATOMGIT_TOKEN: ${{ secrets.ATOMGIT_TOKEN }}
+        run: |
+          $token = if ($env:ATOMGIT_TOKEN) { $env:ATOMGIT_TOKEN.Trim() } else { "" }
+          if ([string]::IsNullOrWhiteSpace($token)) {
+            Write-Host "ATOMGIT_TOKEN 未配置，跳过 AtomGit 仓库同步。" -ForegroundColor Yellow
+            exit 0
+          }
+          $atomgitUrl = "https://oauth2:$token@atomgit.com/Just4Pepsi/RustPin.git"
+          Write-Host "同步 main 分支至 AtomGit..." -ForegroundColor Cyan
+          git push --force $atomgitUrl "HEAD:refs/heads/main"
+
   # 未来接入 macOS / Linux 时，可在此新增对应 job 并加入 ci-gate.needs，
   # GitHub Rulesets 只需永久绑定一个必需检查项：`CI Gate`。
 
