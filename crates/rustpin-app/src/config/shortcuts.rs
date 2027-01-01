@@ -64,6 +64,7 @@ pub struct SystemShortcuts {
     pub long_screenshot: String,
     pub record_selection: String,
     pub toggle_whiteboard: String,
+    pub toggle_cursor: String,
     // 录屏控制（默认全部留空）
     pub rec_toggle: String,
     pub rec_pause: String,
@@ -91,6 +92,7 @@ impl Default for SystemShortcuts {
             long_screenshot: "L".into(),
             record_selection: "G".into(),
             toggle_whiteboard: "B".into(),
+            toggle_cursor: String::new(),
             rec_toggle: String::new(),
             rec_pause: String::new(),
             rec_system_audio: String::new(),
@@ -235,7 +237,7 @@ pub const ALL_SHORTCUTS: &[ShortcutMeta] = &[
         label: "重做",
         scope: ShortcutScope::SystemCommon,
     },
-    // 系统 · 截图与标注（10 项）
+    // 系统 · 截图与标注（11 项）
     ShortcutMeta {
         id: "sys_toggle_snap",
         label: "切换窗口吸附",
@@ -284,6 +286,11 @@ pub const ALL_SHORTCUTS: &[ShortcutMeta] = &[
     ShortcutMeta {
         id: "sys_toggle_whiteboard",
         label: "切换白板",
+        scope: ShortcutScope::SystemCapture,
+    },
+    ShortcutMeta {
+        id: "sys_toggle_cursor",
+        label: "显隐鼠标光标",
         scope: ShortcutScope::SystemCapture,
     },
     // 系统 · 录屏控制（6 项）
@@ -353,6 +360,7 @@ pub fn get_shortcut_value<'a>(cfg: &'a AppConfig, id: &str) -> Option<&'a str> {
         "sys_long_screenshot" => &cfg.sys_shortcuts.long_screenshot,
         "sys_record_selection" => &cfg.sys_shortcuts.record_selection,
         "sys_toggle_whiteboard" => &cfg.sys_shortcuts.toggle_whiteboard,
+        "sys_toggle_cursor" => &cfg.sys_shortcuts.toggle_cursor,
         "sys_rec_toggle" => &cfg.sys_shortcuts.rec_toggle,
         "sys_rec_pause" => &cfg.sys_shortcuts.rec_pause,
         "sys_rec_system_audio" => &cfg.sys_shortcuts.rec_system_audio,
@@ -394,6 +402,7 @@ pub fn set_shortcut_value(cfg: &mut AppConfig, id: &str, value: String) -> bool 
         "sys_long_screenshot" => &mut cfg.sys_shortcuts.long_screenshot,
         "sys_record_selection" => &mut cfg.sys_shortcuts.record_selection,
         "sys_toggle_whiteboard" => &mut cfg.sys_shortcuts.toggle_whiteboard,
+        "sys_toggle_cursor" => &mut cfg.sys_shortcuts.toggle_cursor,
         "sys_rec_toggle" => &mut cfg.sys_shortcuts.rec_toggle,
         "sys_rec_pause" => &mut cfg.sys_shortcuts.rec_pause,
         "sys_rec_system_audio" => &mut cfg.sys_shortcuts.rec_system_audio,

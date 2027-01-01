@@ -174,6 +174,27 @@ impl OverlayShared {
             self.mark_dirty();
             return true;
         }
+        if hit(&sc.toggle_cursor) {
+            if let Some((enabled, applied_now)) = core.session.toggle_cursor() {
+                if applied_now {
+                    self.mark_dirty();
+                    let msg = if enabled {
+                        "已显示鼠标光标（下次截图默认开启）"
+                    } else {
+                        "已隐藏鼠标光标（下次截图默认关闭）"
+                    };
+                    crate::toast::show_pill_success(msg.into());
+                } else {
+                    let msg = if enabled {
+                        "已开启捕获鼠标光标，下次截图生效"
+                    } else {
+                        "已关闭捕获鼠标光标，下次截图生效"
+                    };
+                    crate::toast::show_pill_success(msg.into());
+                }
+            }
+            return true;
+        }
         false
     }
 

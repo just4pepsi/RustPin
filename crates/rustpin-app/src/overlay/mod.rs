@@ -66,6 +66,16 @@ pub enum OverlayKey {
     Char(char),
 }
 
+/// 单次截图蒙层结束时的完整输出结果。
+pub struct OverlayResult {
+    pub snapshot: CapturedFrame,
+    pub outcome: Option<CaptureOutcome>,
+    pub annotation_prefs: AnnotationPrefs,
+    pub corner_level: u32,
+    /// 本轮通过快捷键切换后的下次截图 `capture_cursor` 状态（未切换时为 `None`）。
+    pub next_capture_cursor: Option<bool>,
+}
+
 /// 单次事件处理后需要宿主窗口层执行的副作用。
 #[derive(Debug, Clone, Default)]
 pub struct OverlayEffects {
@@ -83,6 +93,8 @@ pub struct OverlayOptions {
     pub quick_copy_mode: bool,
     pub record_select_mode: bool,
     pub demo_canvas_mode: bool,
+    pub captured_cursor: Option<rustpin_core::CapturedCursor>,
+    pub show_cursor: bool,
     pub last_selection: Option<PhysicalRect>,
     pub initial_selection: Option<PhysicalRect>,
     pub initial_corner_radius: u32,
@@ -121,6 +133,13 @@ impl ActiveOverlay {
         );
         session.quick_copy_mode = options.quick_copy_mode;
         session.record_select_mode = options.record_select_mode;
+        if options.pin_viewport.is_none()
+            && !options.demo_canvas_mode
+            && !options.record_select_mode
+        {
+            session.captured_cursor = options.captured_cursor;
+            session.show_cursor = options.show_cursor && session.captured_cursor.is_some();
+        }
         session.apply_annotation_prefs(&options.annotation_prefs);
         if !options.demo_canvas_mode
             && !options.record_select_mode
@@ -287,7 +306,7 @@ impl ActiveOverlay {
         ok
     }
 
-    pub fn take_result(mut self) -> (CapturedFrame, Option<CaptureOutcome>, AnnotationPrefs, u32) {
+    pub fn take_result(mut self) -> OverlayResult {
         self.closed = true;
         crate::settings_ui::close_overlay(self.id);
         let mut guard = self.shared.lock().expect("overlay mutex poisoned");

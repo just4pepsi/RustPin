@@ -54,7 +54,26 @@ pub fn render_monitor_incremental(
     let mut curr_keys: [LayerKey; LAYER_COUNT] = std::array::from_fn(|_| LayerKey::None);
     let mut curr_rects: [Vec<PhysicalRect>; LAYER_COUNT] = std::array::from_fn(|_| Vec::new());
 
-    // 0: 标注画布层
+    // 0: 已捕获的独立系统光标层（垫在矢量标注下方，仅在开关开启且位于高亮区域内时绘制）
+    let visible_cursor_clip = session.visible_cursor().and_then(|cursor| {
+        let clip = session.active_highlight()?.intersect(&mb)?;
+        let inter = cursor.bounds.intersect(&clip)?;
+        Some((cursor, clip, inter))
+    });
+    if let Some((cursor, clip, inter)) = visible_cursor_clip {
+        curr_keys[LAYER_CURSOR] = LayerKey::Cursor {
+            bounds: cursor.bounds,
+            clip_global: clip,
+        };
+        curr_rects[LAYER_CURSOR].push(PhysicalRect::new(
+            inter.x - mb.x,
+            inter.y - mb.y,
+            inter.width,
+            inter.height,
+        ));
+    }
+
+    // 1: 标注画布层
     if let Some(sel) = session.selection {
         if session.canvas.has_renderables() {
             if let Some(inter) = sel.intersect(&mb) {
@@ -631,6 +650,12 @@ pub fn render_monitor_incremental(
 
     // Step D: 按严格画家顺序 0..LAYER_COUNT 仅重绘标记为 redraw 的图层。
     let mut texts = Vec::with_capacity(8);
+
+    if redraw[LAYER_CURSOR] {
+        if let Some((cursor, clip, _)) = visible_cursor_clip {
+            cursor.composite_onto_bgra(dst_bgra, w, h, PhysicalPoint::new(mb.x, mb.y), Some(clip));
+        }
+    }
 
     if redraw[LAYER_CANVAS] {
         if let Some(sel) = session.selection {

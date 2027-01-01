@@ -76,6 +76,11 @@ impl AppConfig {
                         cfg.show_shortcut_guide = b;
                     }
                 }
+                "capture_cursor" => {
+                    if let Ok(b) = val.parse::<bool>() {
+                        cfg.capture_cursor = b;
+                    }
+                }
                 "default_window_snap" => {
                     if let Ok(b) = val.parse::<bool>() {
                         cfg.default_window_snap = b;
@@ -698,6 +703,7 @@ fn apply_system_shortcuts_table_value(
         "long_screenshot" => sc.long_screenshot = value,
         "record_selection" => sc.record_selection = value,
         "toggle_whiteboard" => sc.toggle_whiteboard = value,
+        "toggle_cursor" => sc.toggle_cursor = value,
         "rec_toggle" => sc.rec_toggle = value,
         "rec_pause" => sc.rec_pause = value,
         "rec_system_audio" => sc.rec_system_audio = value,

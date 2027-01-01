@@ -11,7 +11,7 @@ pub mod error;
 #[cfg(target_os = "windows")]
 mod region;
 
-use rustpin_core::{virtual_bounds, CapturedFrame, MonitorInfo, PhysicalRect};
+use rustpin_core::{virtual_bounds, CapturedCursor, CapturedFrame, MonitorInfo, PhysicalRect};
 use tracing::{debug, warn};
 #[cfg(not(target_os = "windows"))]
 use xcap::Monitor;
@@ -171,6 +171,18 @@ impl RecordingCapturer {
             };
         }
         capture_monitors_into(&self.monitors, self.bounds, &mut dst.bgra)
+    }
+}
+
+/// 抓取当前系统鼠标光标的独立快照（非 Windows 平台暂返回 `None`）。
+pub fn capture_system_cursor() -> Option<CapturedCursor> {
+    #[cfg(target_os = "windows")]
+    {
+        region::gdi::capture_system_cursor()
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        None
     }
 }
 

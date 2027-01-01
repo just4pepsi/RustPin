@@ -2,7 +2,7 @@
 
 use std::time::{Duration, Instant};
 
-use rustpin_capture::capture_desktop;
+use rustpin_capture::{capture_desktop, capture_system_cursor};
 use rustpin_core::{CapturedFrame, PhysicalPoint, PhysicalRect};
 use rustpin_platform::{
     enumerate_monitors, enumerate_visible_windows, wait_compositor_frame, write_image_to_clipboard,
@@ -342,7 +342,12 @@ impl AppController {
                 return;
             }
         };
-        let snapshot = match capture_desktop(&monitors) {
+        let cursor = if self.config.capture_cursor {
+            capture_system_cursor()
+        } else {
+            None
+        };
+        let mut snapshot = match capture_desktop(&monitors) {
             Ok(frame) => frame,
             Err(err) => {
                 error!("fullscreen capture failed: {err}");
@@ -350,6 +355,9 @@ impl AppController {
                 return;
             }
         };
+        if let Some(cur) = cursor {
+            cur.composite_onto_frame(&mut snapshot);
+        }
         self.capture_fullscreen_with_snapshot(monitors, snapshot);
     }
 
@@ -427,8 +435,15 @@ impl AppController {
         };
         let monitors_ms = t0.elapsed().as_millis();
 
-        // 在创建 Overlay 之前先采集可见窗口轮廓并冻结桌面帧，防止抢占焦点导致悬浮弹窗消失。
+        // 仅在开启「截图时捕获鼠标光标」且非录屏/演示模式时抓取触发瞬间的系统光标快照；
+        // 默认关闭时完全跳过光标抓取，零额外开销且不影响既有截图行为。
         let t1 = Instant::now();
+        let captured_cursor =
+            if self.config.capture_cursor && !record_select_mode && !demo_canvas_mode {
+                capture_system_cursor()
+            } else {
+                None
+            };
         let snapshot = match capture_desktop(&monitors) {
             Ok(frame) => frame,
             Err(err) => {
@@ -440,6 +455,7 @@ impl AppController {
         self.start_overlay_with_snapshot_timed(
             monitors,
             snapshot,
+            captured_cursor,
             quick_copy_mode,
             record_select_mode,
             demo_canvas_mode,
@@ -464,9 +480,15 @@ impl AppController {
             return;
         }
         let now = Instant::now();
+        let captured_cursor = if self.config.capture_cursor && !record_select_mode {
+            capture_system_cursor()
+        } else {
+            None
+        };
         self.start_overlay_with_snapshot_timed(
             monitors,
             snapshot,
+            captured_cursor,
             quick_copy_mode,
             record_select_mode,
             false,
@@ -481,6 +503,7 @@ impl AppController {
         &mut self,
         monitors: Vec<rustpin_core::MonitorInfo>,
         snapshot: CapturedFrame,
+        captured_cursor: Option<rustpin_core::CapturedCursor>,
         quick_copy_mode: bool,
         record_select_mode: bool,
         demo_canvas_mode: bool,
@@ -503,6 +526,8 @@ impl AppController {
                 quick_copy_mode,
                 record_select_mode,
                 demo_canvas_mode,
+                captured_cursor,
+                show_cursor: self.config.capture_cursor && !record_select_mode && !demo_canvas_mode,
                 last_selection: self.config.last_selection,
                 initial_selection: None,
                 initial_corner_radius: if record_select_mode || demo_canvas_mode {
@@ -584,6 +609,8 @@ impl AppController {
                 quick_copy_mode: false,
                 record_select_mode: false,
                 demo_canvas_mode: false,
+                captured_cursor: None,
+                show_cursor: false,
                 last_selection: self.config.last_selection,
                 initial_selection,
                 initial_corner_radius: 0,

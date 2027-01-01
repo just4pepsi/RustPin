@@ -16,7 +16,7 @@ pub use font_picker::{
 pub use ocr_overlay::{OcrChipAction, OcrOverlayMode, OcrOverlayState};
 pub use types::*;
 
-use rustpin_core::{CapturedFrame, MonitorInfo, PhysicalPoint, PhysicalRect};
+use rustpin_core::{CapturedCursor, CapturedFrame, MonitorInfo, PhysicalPoint, PhysicalRect};
 use rustpin_platform::SnapWindow;
 
 use crate::canvas::{AnnotationCanvas, ToolKind};
@@ -31,6 +31,12 @@ pub struct CaptureSession {
     pub snap_window_only: bool,
     pub show_guide_enabled: bool,
     pub show_ruler: bool,
+    /// 冻结桌面瞬间抓取的独立系统光标快照（不污染原始底图，供预览与导出按需无损合成）。
+    pub captured_cursor: Option<CapturedCursor>,
+    /// 当前截图会话是否显示并导出已捕获的系统光标。
+    pub show_cursor: bool,
+    /// 用户在本轮截图内通过快捷键切换后的全局 `capture_cursor` 目标值（退出或完成时持久化）。
+    pub cursor_pref_next: Option<bool>,
     /// 一键框选直拷模式（默认 F4 触发）：框选/点选完区域立即复制到剪贴板并关闭，不弹出任何工具栏。
     pub quick_copy_mode: bool,
     /// 框选录屏模式（托盘「屏幕录制」或录屏快捷键触发）：框选完成立即进入录屏会话。
@@ -98,6 +104,9 @@ impl CaptureSession {
             snap_window_only: false,
             show_guide_enabled: true,
             show_ruler: false,
+            captured_cursor: None,
+            show_cursor: false,
+            cursor_pref_next: None,
             quick_copy_mode: false,
             record_select_mode: false,
             demo_canvas_mode: false,
@@ -309,6 +318,36 @@ impl CaptureSession {
     /// 开关屏幕像素标尺与十字参考线。
     pub fn toggle_ruler(&mut self) {
         self.show_ruler = !self.show_ruler;
+    }
+
+    /// 切换鼠标光标显示状态并记录待持久化的下次截图默认状态。
+    ///
+    /// 返回 `Some((enabled, applied_now))`：`applied_now` 为 `true` 表示本次已捕获光标并即时显隐，
+    /// 为 `false` 表示本次未抓光标（此前开关关闭），切换将在下次 F1 截图生效。
+    pub fn toggle_cursor(&mut self) -> Option<(bool, bool)> {
+        if self.pin_image_bounds.is_some() || self.record_select_mode || self.demo_canvas_mode {
+            return None;
+        }
+        if self.captured_cursor.is_some() {
+            self.show_cursor = !self.show_cursor;
+            self.cursor_pref_next = Some(self.show_cursor);
+            Some((self.show_cursor, true))
+        } else {
+            let next = !self.cursor_pref_next.unwrap_or(self.show_cursor);
+            self.cursor_pref_next = Some(next);
+            Some((next, false))
+        }
+    }
+
+    /// 返回当前需要在蒙层预览中叠加显示的光标快照（仅在开关开启且与当前高亮区域相交时返回）。
+    pub fn visible_cursor(&self) -> Option<&CapturedCursor> {
+        if !self.show_cursor || self.pin_image_bounds.is_some() {
+            return None;
+        }
+        let cursor = self.captured_cursor.as_ref()?;
+        let area = self.active_highlight()?;
+        cursor.bounds.intersect(&area)?;
+        Some(cursor)
     }
 
     /// 恢复持久化的标注样式偏好（粗细、颜色、调色板、线型、字号、圆角、水印与工具组上次子项）。

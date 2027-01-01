@@ -169,6 +169,7 @@ pub(in crate::settings_ui::settings) fn bind_config_callbacks(
                     }
                     "notify_on_startup" => cfg.notify_on_startup = val,
                     "show_shortcut_guide" => cfg.show_shortcut_guide = val,
+                    "capture_cursor" => cfg.capture_cursor = val,
                     "auto_save" => cfg.auto_save = val,
                     "ocr_fallback_windows" => cfg.ocr_fallback_windows = val,
                     _ => return,

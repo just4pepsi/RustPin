@@ -16,6 +16,7 @@ export component SystemPage inherits ScrollView {
     in-out property <string> run-as-admin-desc: "";
     in-out property <bool> notify-on-startup: true;
     in-out property <bool> show-shortcut-guide: true;
+    in-out property <bool> capture-cursor: false;
 
     callback config-bool-changed(string, bool);
 
@@ -59,11 +60,21 @@ export component SystemPage inherits ScrollView {
 
             SettingRow {
                 title: "截图时显示快捷键引导";
-                divider: false;
 
                 ToggleSwitch {
                     checked <=> root.show-shortcut-guide;
                     toggled(v) => { root.config-bool-changed("show_shortcut_guide", v); }
+                }
+            }
+
+            SettingRow {
+                title: "截图时捕获鼠标光标";
+                title-tooltip: "开启后截图默认保留触发瞬间的系统鼠标光标，也可在快捷键设置中绑定「显隐鼠标光标」随时切换并记住状态";
+                divider: false;
+
+                ToggleSwitch {
+                    checked <=> root.capture-cursor;
+                    toggled(v) => { root.config-bool-changed("capture_cursor", v); }
                 }
             }
         }

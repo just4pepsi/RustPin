@@ -227,6 +227,7 @@ impl AppConfig {
             "show_shortcut_guide = {}\n",
             self.show_shortcut_guide
         ));
+        out.push_str(&format!("capture_cursor = {}\n", self.capture_cursor));
         out.push_str(&format!(
             "default_window_snap = {}\n",
             self.default_window_snap
@@ -422,7 +423,7 @@ impl AppConfig {
         let sc = &self.sys_shortcuts;
         let dsc = &default_cfg.sys_shortcuts;
         // 仅写入与默认值不同的系统快捷键（含用户主动清空为 "" 的项）；全部为默认时省略整个分表。
-        let sys_hotkeys: [(&str, &str, &str); 21] = [
+        let sys_hotkeys: [(&str, &str, &str); 22] = [
             ("copy", &sc.copy, &dsc.copy),
             ("save", &sc.save, &dsc.save),
             ("undo", &sc.undo, &dsc.undo),
@@ -454,6 +455,7 @@ impl AppConfig {
                 &sc.toggle_whiteboard,
                 &dsc.toggle_whiteboard,
             ),
+            ("toggle_cursor", &sc.toggle_cursor, &dsc.toggle_cursor),
             ("rec_toggle", &sc.rec_toggle, &dsc.rec_toggle),
             ("rec_pause", &sc.rec_pause, &dsc.rec_pause),
             (

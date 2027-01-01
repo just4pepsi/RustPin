@@ -31,14 +31,29 @@ pub(super) fn complete_capture_on_main_thread() {
         return;
     };
 
-    // 先同步隐藏所有全屏置顶 Overlay，再持久化标注样式与圆角偏好并执行剪贴板/保存/贴图动作。
-    let (snapshot, outcome, next_prefs, corner_level) = overlay.take_result();
+    // 先同步隐藏所有全屏置顶 Overlay，再持久化标注样式、圆角与鼠标光标偏好并执行剪贴板/保存/贴图动作。
+    let result = overlay.take_result();
+    let (snapshot, outcome, next_prefs, corner_level, next_capture_cursor) = (
+        result.snapshot,
+        result.outcome,
+        result.annotation_prefs,
+        result.corner_level,
+        result.next_capture_cursor,
+    );
     let corner_radius_px = corner_level.min(100) * 2;
     with_controller_mut(|c| {
         let mut dirty = false;
+        let mut sync_ui = false;
         if c.config.annotation != next_prefs {
             c.config.annotation = next_prefs;
             dirty = true;
+        }
+        if let Some(enabled) = next_capture_cursor {
+            if c.config.capture_cursor != enabled {
+                c.config.capture_cursor = enabled;
+                dirty = true;
+                sync_ui = true;
+            }
         }
         let next_corner_u8 = corner_level.min(100) as u8;
         let mut corner_changed = false;
@@ -46,6 +61,7 @@ pub(super) fn complete_capture_on_main_thread() {
             c.config.pin_corner_radius = next_corner_u8;
             dirty = true;
             corner_changed = true;
+            sync_ui = true;
         }
         if corner_changed {
             pin::apply_pin_preferences(
@@ -56,6 +72,8 @@ pub(super) fn complete_capture_on_main_thread() {
                 &c.config.pin_double_click,
                 c.config.pin_default_topmost,
             );
+        }
+        if sync_ui {
             settings_ui::sync_config(&c.config);
         }
         if dirty {

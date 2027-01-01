@@ -6,12 +6,11 @@ use std::sync::Arc;
 use rustpin_core::{CapturedFrame, PhysicalPoint, PhysicalRect};
 use rustpin_platform::write_text_to_clipboard;
 
-use crate::config::AnnotationPrefs;
 use crate::session::{
     CaptureOutcome, DragMode, OcrOverlayMode, StylePopover, ToolbarAction, ToolbarMenu,
 };
 
-use super::OverlayShared;
+use super::{OverlayResult, OverlayShared};
 
 impl OverlayShared {
     pub(super) fn pin_view_offset(&self) -> PhysicalPoint {
@@ -363,14 +362,13 @@ impl OverlayShared {
         }
     }
 
-    pub(super) fn take_result(
-        &mut self,
-    ) -> Option<(CapturedFrame, Option<CaptureOutcome>, AnnotationPrefs, u32)> {
+    pub(super) fn take_result(&mut self) -> Option<OverlayResult> {
         self.snap_cancel.store(true, Ordering::Relaxed);
         let mut core = self.core.take()?;
         let outcome = self.outcome.take();
         let prefs = core.session.export_annotation_prefs();
         let corner_level = core.session.capture_corner_radius;
+        let next_capture_cursor = core.session.cursor_pref_next;
         let mut snapshot = core.pin_viewport.take().map_or_else(
             || {
                 std::mem::replace(
@@ -384,6 +382,11 @@ impl OverlayShared {
             |view| view.frame,
         );
         if !matches!(outcome, None | Some(CaptureOutcome::Cancelled)) {
+            if core.session.show_cursor {
+                if let Some(cursor) = &core.session.captured_cursor {
+                    cursor.composite_onto_frame(&mut snapshot);
+                }
+            }
             core.session.canvas.composite_onto_frame(&mut snapshot);
         }
         if let Some(CaptureOutcome::PinTranslatedImage(sel)) = outcome {
@@ -406,6 +409,12 @@ impl OverlayShared {
                 .name("rustpin-drop-overlay".into())
                 .spawn(move || drop(monitors));
         }
-        Some((snapshot, outcome, prefs, corner_level))
+        Some(OverlayResult {
+            snapshot,
+            outcome,
+            annotation_prefs: prefs,
+            corner_level,
+            next_capture_cursor,
+        })
     }
 }

@@ -153,6 +153,7 @@ export component SettingsWindow inherits Window {
     in-out property <string> run-as-admin-desc: "";
     in-out property <bool> notify-on-startup: true;
     in-out property <bool> show-shortcut-guide: true;
+    in-out property <bool> capture-cursor: false;
     in-out property <string> data-dir-display: "";
 
     // 保存
@@ -579,6 +580,7 @@ export component SettingsWindow inherits Window {
                 run-as-admin-desc <=> root.run-as-admin-desc;
                 notify-on-startup <=> root.notify-on-startup;
                 show-shortcut-guide <=> root.show-shortcut-guide;
+                capture-cursor <=> root.capture-cursor;
                 config-bool-changed(k, v) => { root.config-bool-changed(k, v); }
             }
 

@@ -300,6 +300,7 @@ pub(in crate::settings_ui) fn apply_config_to_ui(win: &SettingsWindow, cfg: &App
     sync_startup_status_to_ui(win, cfg);
     win.set_notify_on_startup(cfg.notify_on_startup);
     win.set_show_shortcut_guide(cfg.show_shortcut_guide);
+    win.set_capture_cursor(cfg.capture_cursor);
     win.set_data_dir_display(AppConfig::app_data_dir().to_string_lossy().as_ref().into());
 
     // 保存
@@ -562,7 +563,7 @@ pub(in crate::settings_ui) fn sync_shortcuts_to_ui(win: &SettingsWindow, cfg: &A
         ("sys_undo", "撤销", "", &sc.undo),
         ("sys_redo", "重做", "", &sc.redo),
     ];
-    let sys_capture_rows: [(&str, &str, &str, &str); 10] = [
+    let sys_capture_rows: [(&str, &str, &str, &str); 11] = [
         (
             "sys_toggle_snap",
             "切换窗口吸附",
@@ -607,6 +608,12 @@ pub(in crate::settings_ui) fn sync_shortcuts_to_ui(win: &SettingsWindow, cfg: &A
             "切换白板",
             "演示画布中切换桌面底图与纯白板",
             &sc.toggle_whiteboard,
+        ),
+        (
+            "sys_toggle_cursor",
+            "显隐鼠标光标",
+            "截图时切换鼠标光标显示并记住状态，下次截图生效",
+            &sc.toggle_cursor,
         ),
     ];
     let sys_record_rows: [(&str, &str, &str, &str); 6] = [

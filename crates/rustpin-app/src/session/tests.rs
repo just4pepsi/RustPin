@@ -755,3 +755,52 @@ fn hovering_drawn_shapes_exposes_outline_and_click_selects() {
     session.on_left_up(PhysicalPoint::new(620, 200));
     assert_eq!(session.canvas.active_shape_index(), Some(1));
 }
+
+#[test]
+fn capture_cursor_toggle_and_config_roundtrip() {
+    let mut cfg = crate::config::AppConfig::default();
+    assert!(!cfg.capture_cursor);
+    assert!(cfg.sys_shortcuts.toggle_cursor.is_empty());
+    cfg.capture_cursor = true;
+    cfg.sys_shortcuts.toggle_cursor = "U".into();
+    let toml = cfg.to_toml_string();
+    assert!(toml.contains("capture_cursor = true"));
+    assert!(toml.contains("toggle_cursor = \"U\""));
+    let parsed = crate::config::AppConfig::from_toml_str(&toml);
+    assert!(parsed.capture_cursor);
+    assert_eq!(parsed.sys_shortcuts.toggle_cursor, "U");
+
+    let mut session = dummy_demo_session();
+    session.demo_canvas_mode = false;
+    session.selection = Some(PhysicalRect::new(100, 100, 200, 200));
+    // 本次未捕获光标时，切换会记住下次 F1 生效状态（applied_now = false）。
+    assert_eq!(session.toggle_cursor(), Some((true, false)));
+    assert_eq!(session.cursor_pref_next, Some(true));
+    assert_eq!(session.toggle_cursor(), Some((false, false)));
+    assert_eq!(session.cursor_pref_next, Some(false));
+    assert!(session.visible_cursor().is_none());
+
+    // 本次已捕获光标时，切换即时生效并同步记录下次 F1 默认状态（applied_now = true）。
+    let cursor = rustpin_core::CapturedCursor::new(
+        PhysicalRect::new(150, 150, 2, 2),
+        [0, 0, 255, 255].repeat(4),
+        [0, 0, 255, 255].repeat(4),
+    )
+    .unwrap();
+    session.captured_cursor = Some(cursor);
+    assert!(session.visible_cursor().is_none());
+    assert_eq!(session.toggle_cursor(), Some((true, true)));
+    assert!(session.show_cursor);
+    assert_eq!(session.cursor_pref_next, Some(true));
+    assert!(session.visible_cursor().is_some());
+
+    // 选区移开光标范围后预览自动隐藏，且原始 snapshot 底图始终未被污染。
+    session.selection = Some(PhysicalRect::new(400, 400, 100, 100));
+    assert!(session.visible_cursor().is_none());
+    assert_eq!(
+        session
+            .snapshot
+            .pixel_at_global(PhysicalPoint::new(150, 150)),
+        Some(Rgba::from_bgra([0x33, 0x33, 0x33, 0x33]))
+    );
+}

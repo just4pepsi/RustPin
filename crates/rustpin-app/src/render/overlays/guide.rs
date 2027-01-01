@@ -102,6 +102,10 @@ pub(in crate::render) fn compute_shortcut_guide_layout(
     if !ruler_lbl.is_empty() {
         rows.push((ruler_lbl, "开关屏幕像素标尺"));
     }
+    let cursor_lbl = rustpin_platform::format_hotkey_display(&sc.toggle_cursor);
+    if !cursor_lbl.is_empty() {
+        rows.push((cursor_lbl, "显隐鼠标光标"));
+    }
     let color_lbl = rustpin_platform::format_hotkey_display(&sc.copy_color);
     let color_pair = if color_lbl.is_empty() {
         "Shift".to_string()

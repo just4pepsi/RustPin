@@ -23,23 +23,28 @@ use super::surface::Surface;
 use super::toolbar::draw_toolbar;
 use super::MonitorCache;
 
-pub(super) const LAYER_COUNT: usize = 12;
-pub(super) const LAYER_CANVAS: usize = 0;
-pub(super) const LAYER_HOVER_LINE: usize = 1;
-pub(super) const LAYER_OCR_OVERLAY: usize = 2;
-pub(super) const LAYER_REGION: usize = 3;
-pub(super) const LAYER_SHAPE_HANDLES: usize = 4;
-pub(super) const LAYER_TOOLBAR: usize = 5;
-pub(super) const LAYER_STYLE_BAR: usize = 6;
-pub(super) const LAYER_RULER: usize = 7;
-pub(super) const LAYER_GUIDE: usize = 8;
-pub(super) const LAYER_MAGNIFIER: usize = 9;
-pub(super) const LAYER_COLOR_PICKER: usize = 10;
-pub(super) const LAYER_SIZE_EDITOR: usize = 11;
+pub(super) const LAYER_COUNT: usize = 13;
+pub(super) const LAYER_CURSOR: usize = 0;
+pub(super) const LAYER_CANVAS: usize = 1;
+pub(super) const LAYER_HOVER_LINE: usize = 2;
+pub(super) const LAYER_OCR_OVERLAY: usize = 3;
+pub(super) const LAYER_REGION: usize = 4;
+pub(super) const LAYER_SHAPE_HANDLES: usize = 5;
+pub(super) const LAYER_TOOLBAR: usize = 6;
+pub(super) const LAYER_STYLE_BAR: usize = 7;
+pub(super) const LAYER_RULER: usize = 8;
+pub(super) const LAYER_GUIDE: usize = 9;
+pub(super) const LAYER_MAGNIFIER: usize = 10;
+pub(super) const LAYER_COLOR_PICKER: usize = 11;
+pub(super) const LAYER_SIZE_EDITOR: usize = 12;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum LayerKey {
     None,
+    Cursor {
+        bounds: PhysicalRect,
+        clip_global: PhysicalRect,
+    },
     Canvas {
         selection_local: PhysicalRect,
         fingerprint: u64,
@@ -225,6 +230,13 @@ pub fn render_monitor(
     let scale = monitor.scale_factor().clamp(1.0, 3.0);
 
     blit_cached_background(session, mb, cache, dst_bgra);
+
+    if let (Some(cursor), Some(highlight)) = (session.visible_cursor(), session.active_highlight())
+    {
+        if let Some(clip) = highlight.intersect(&mb) {
+            cursor.composite_onto_bgra(dst_bgra, w, h, PhysicalPoint::new(mb.x, mb.y), Some(clip));
+        }
+    }
 
     if let Some(sel) = session.selection {
         session.render_annotations(dst_bgra, mb, sel);
