@@ -6,10 +6,9 @@
 
 **一款轻量、顺手的 Windows 截图、标注与贴图工具**
 
-[![Version](https://img.shields.io/badge/Version-v1.0.0-2589FF.svg)](https://github.com/just4pepsi/RustPin/releases/tag/v1.0.0)
+[![Version](https://img.shields.io/badge/Version-v1.0.3-2589FF.svg)](https://github.com/just4pepsi/RustPin/releases/tag/v1.0.3)
 [![Windows](https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011%20x64-0078D6.svg?logo=windows)](https://github.com/just4pepsi/RustPin/releases)
 [![Size](https://img.shields.io/badge/Single%20File-~10%20MB-2EA043.svg)](https://github.com/just4pepsi/RustPin/releases)
-[![CNB](https://img.shields.io/badge/国内下载源-CNB%20Releases-0EA5E9.svg)](https://cnb.cool/rustpin.cnb/RustPin/-/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
 <br />
@@ -20,8 +19,7 @@
 
 <br />
 
-[下载最新版](https://github.com/just4pepsi/RustPin/releases/tag/v1.0.0) ·
-[CNB 国内源](https://cnb.cool/rustpin.cnb/RustPin/-/releases/tag/v1.0.0) ·
+[下载最新版](https://github.com/just4pepsi/RustPin/releases/latest) ·
 [1080p 演示视频](docs/media/rustpin-v1.0.0-demo.mp4) ·
 [更新日志](CHANGELOG.md)
 
@@ -90,7 +88,7 @@ RustPin 是一款面向 Windows 的开源桌面截图工具，体积约 10 MB、
 
 ## 下载与安装
 
-1. 打开 [GitHub Releases](https://github.com/just4pepsi/RustPin/releases/tag/v1.0.0) 或 [CNB 国内高速源](https://cnb.cool/rustpin.cnb/RustPin/-/releases/tag/v1.0.0)。
+1. 打开 [GitHub Releases](https://github.com/just4pepsi/RustPin/releases/latest)。
 2. 下载 **`rustpin.exe`**（Windows x64 单文件便携版），同一页面提供 `rustpin.exe.sha256` 校验文件。
 3. 放到任意文件夹双击即可运行，首次启动后驻留在系统托盘：
    - **单击/双击托盘图标**：唤起截图
@@ -102,23 +100,23 @@ RustPin 是一款面向 Windows 的开源桌面截图工具，体积约 10 MB、
 
 ## 常用快捷键
 
-| 快捷键 | 功能 |
-| :--- | :--- |
-| **`F1`** | 开始截图（支持直接截取打开的托盘右键菜单） |
-| **`F4`** | 框选后直接复制到剪贴板，不弹工具栏 |
-| **`F2`** | 将当前截图贴到桌面最上层 |
-| **`F3`** | 把剪贴板中的图片、文字或颜色值贴到桌面 |
-| **`Shift+F3`** | 隐藏 / 显示全部桌面贴图 |
-| **`Enter`** | 复制当前截图选区 |
-| **`Ctrl+S`** | 保存当前截图为 PNG |
-| **`Ctrl+Z` / `Ctrl+Y`** | 撤销 / 重做 |
-| **`T`** | 识别选区文字并按需翻译 |
-| **`L`** | 对当前选区进行长截图 |
-| **`G`** | 对当前选区进行录屏（MP4 / GIF） |
-| **`Alt+V`** | 打开全局剪贴板历史弹窗 |
-| **`Alt+C`** | 划选文字快捷翻译 |
-| **`M`** | 显示 / 隐藏像素标尺 |
-| **`Esc`** | 取消当前操作或关闭贴图 |
+| 快捷键                  | 功能                                       |
+| :---------------------- | :----------------------------------------- |
+| **`F1`**                | 开始截图（支持直接截取打开的托盘右键菜单） |
+| **`F4`**                | 框选后直接复制到剪贴板，不弹工具栏         |
+| **`F2`**                | 将当前截图贴到桌面最上层                   |
+| **`F3`**                | 把剪贴板中的图片、文字或颜色值贴到桌面     |
+| **`Shift+F3`**          | 隐藏 / 显示全部桌面贴图                    |
+| **`Enter`**             | 复制当前截图选区                           |
+| **`Ctrl+S`**            | 保存当前截图为 PNG                         |
+| **`Ctrl+Z` / `Ctrl+Y`** | 撤销 / 重做                                |
+| **`T`**                 | 识别选区文字并按需翻译                     |
+| **`L`**                 | 对当前选区进行长截图                       |
+| **`G`**                 | 对当前选区进行录屏（MP4 / GIF）            |
+| **`Alt+V`**             | 打开全局剪贴板历史弹窗                     |
+| **`Alt+C`**             | 划选文字快捷翻译                           |
+| **`M`**                 | 显示 / 隐藏像素标尺                        |
+| **`Esc`**               | 取消当前操作或关闭贴图                     |
 
 所有快捷键均可进入 **设置中心 → 快捷键** 按个人习惯重新设置。
 
