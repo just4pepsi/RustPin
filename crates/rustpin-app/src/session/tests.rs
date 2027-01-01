@@ -593,3 +593,165 @@ fn double_click_copies_outside_annotations_and_preserves_annotation_hits() {
     session.demo_canvas_mode = true;
     assert_eq!(session.on_double_click(PhysicalPoint::new(450, 350)), None);
 }
+
+#[test]
+fn selection_corner_handle_only_visible_when_hovering_top_right_zone() {
+    let mut session = dummy_demo_session();
+    session.demo_canvas_mode = false;
+    session.selection = Some(PhysicalRect::new(100, 100, 500, 400));
+    session.canvas.active_tool = None;
+
+    // 光标在选区中央或左下角时不显示右上角圆角标识。
+    session.on_mouse_move(PhysicalPoint::new(300, 300));
+    assert!(!session.hovered_selection_corner);
+    session.on_mouse_move(PhysicalPoint::new(120, 480));
+    assert!(!session.hovered_selection_corner);
+
+    // 移到右上角区域内（尚未精确压在圆角白点上）时显示标识，但不误触发拖拽命中。
+    session.on_mouse_move(PhysicalPoint::new(560, 140));
+    assert!(session.hovered_selection_corner);
+    assert!(!session.hit_selection_corner_handle(PhysicalPoint::new(560, 140)));
+
+    // 移到圆角控点本身时同时显示并命中拖拽。
+    let cp = session
+        .selection_corner_handle()
+        .expect("corner handle available");
+    session.on_mouse_move(cp);
+    assert!(session.hovered_selection_corner);
+    assert!(session.hit_selection_corner_handle(cp));
+
+    // 圆角较大导致控点左移出右上角固定区域时，移到控点附近仍能唤出标识。
+    session.capture_corner_radius = 60;
+    let moved_cp = session.selection_corner_handle().unwrap();
+    assert!(moved_cp.x < 600 - 56);
+    session.on_mouse_move(PhysicalPoint::new(moved_cp.x + 8, moved_cp.y));
+    assert!(session.hovered_selection_corner);
+}
+
+#[test]
+fn hovering_drawn_lines_exposes_outline_and_click_selects() {
+    let mut session = dummy_demo_session();
+    session.selection = Some(PhysicalRect::new(0, 0, 1200, 800));
+
+    // 1. 折线/直线：先画 A，再画 B（此时选中 B），悬浮 A 应暴露非活动态轮廓，点击即可选中 A。
+    session.canvas.select_tool(ToolKind::Polyline);
+    session.on_left_down(PhysicalPoint::new(100, 150));
+    session.on_mouse_move(PhysicalPoint::new(350, 150));
+    session.on_left_up(PhysicalPoint::new(350, 150));
+    assert!(!session.canvas.is_drawing_polyline());
+
+    session.on_left_down(PhysicalPoint::new(100, 300));
+    session.on_mouse_move(PhysicalPoint::new(350, 300));
+    session.on_left_up(PhysicalPoint::new(350, 300));
+    assert_eq!(session.canvas.active_polyline_index(), Some(1));
+
+    session.on_mouse_move(PhysicalPoint::new(220, 150));
+    match session.hovered_line_outline() {
+        Some(HoveredLine::Polyline { is_active, .. }) => assert!(!is_active),
+        other => panic!("expected inactive polyline hover outline, got {other:?}"),
+    }
+
+    // 点击 A 选中后，悬浮 A 线身（避开中点弯曲控点）变为活动态轮廓；悬浮顶点或中点控点时不重复铺整线轮廓。
+    session.on_left_down(PhysicalPoint::new(160, 150));
+    session.on_left_up(PhysicalPoint::new(160, 150));
+    assert_eq!(session.canvas.active_polyline_index(), Some(0));
+    session.on_mouse_move(PhysicalPoint::new(160, 150));
+    match session.hovered_line_outline() {
+        Some(HoveredLine::Polyline { is_active, .. }) => assert!(is_active),
+        other => panic!("expected active polyline hover outline, got {other:?}"),
+    }
+    session.on_mouse_move(PhysicalPoint::new(225, 150));
+    assert!(session.hovered_line_outline().is_none());
+    session.on_mouse_move(PhysicalPoint::new(100, 150));
+    assert!(session.hovered_line_outline().is_none());
+
+    // 2. 箭头：先画 C，再画 D（此时选中 D），悬浮 C 应暴露非活动态轮廓，点击即可选中 C。
+    session.canvas.select_tool(ToolKind::Arrow);
+    session.on_left_down(PhysicalPoint::new(500, 150));
+    session.on_mouse_move(PhysicalPoint::new(720, 150));
+    session.on_left_up(PhysicalPoint::new(720, 150));
+
+    session.on_left_down(PhysicalPoint::new(500, 280));
+    session.on_mouse_move(PhysicalPoint::new(720, 280));
+    session.on_left_up(PhysicalPoint::new(720, 280));
+    assert_eq!(session.canvas.active_arrow_index(), Some(3));
+
+    session.on_mouse_move(PhysicalPoint::new(610, 150));
+    match session.hovered_line_outline() {
+        Some(HoveredLine::Arrow { is_active, .. }) => assert!(!is_active),
+        other => panic!("expected inactive arrow hover outline, got {other:?}"),
+    }
+    session.on_left_down(PhysicalPoint::new(610, 150));
+    session.on_left_up(PhysicalPoint::new(610, 150));
+    assert_eq!(session.canvas.active_arrow_index(), Some(2));
+    // 悬浮已选中箭头起点控点时不重复画整线轮廓。
+    session.on_mouse_move(PhysicalPoint::new(500, 150));
+    assert!(session.hovered_line_outline().is_none());
+}
+
+#[test]
+fn hovering_drawn_shapes_exposes_outline_and_click_selects() {
+    use crate::canvas::ShapeKind;
+    let mut session = dummy_demo_session();
+    session.selection = Some(PhysicalRect::new(0, 0, 1200, 800));
+
+    // 画一个矩形和一个椭圆（画完后椭圆为当前选中）。
+    session.canvas.select_tool(ToolKind::Shape);
+    session.canvas.shape_kind = ShapeKind::Rect;
+    session.on_left_down(PhysicalPoint::new(100, 100));
+    session.on_mouse_move(PhysicalPoint::new(300, 260));
+    session.on_left_up(PhysicalPoint::new(300, 260));
+
+    session.canvas.shape_kind = ShapeKind::Ellipse;
+    session.on_left_down(PhysicalPoint::new(400, 120));
+    session.on_mouse_move(PhysicalPoint::new(620, 280));
+    session.on_left_up(PhysicalPoint::new(620, 280));
+    assert_eq!(session.canvas.active_shape_index(), Some(1));
+
+    // 悬浮未选中矩形的边框：返回非活动态矩形轮廓。
+    session.on_mouse_move(PhysicalPoint::new(100, 140));
+    match session.hovered_line_outline() {
+        Some(HoveredLine::Shape {
+            kind, is_active, ..
+        }) => {
+            assert_eq!(kind, ShapeKind::Rect);
+            assert!(!is_active);
+        }
+        other => panic!("expected inactive rect hover outline, got {other:?}"),
+    }
+
+    // 点击边框选中矩形后，悬浮其边框（避开中点与角点缩放控点）变为活动态轮廓；
+    // 悬浮其缩放控点时不重复画整框轮廓。
+    session.on_left_down(PhysicalPoint::new(100, 140));
+    session.on_left_up(PhysicalPoint::new(100, 140));
+    assert_eq!(session.canvas.active_shape_index(), Some(0));
+    session.on_mouse_move(PhysicalPoint::new(100, 140));
+    match session.hovered_line_outline() {
+        Some(HoveredLine::Shape {
+            kind, is_active, ..
+        }) => {
+            assert_eq!(kind, ShapeKind::Rect);
+            assert!(is_active);
+        }
+        other => panic!("expected active rect hover outline, got {other:?}"),
+    }
+    session.on_mouse_move(PhysicalPoint::new(100, 180));
+    assert!(session.hovered_line_outline().is_none());
+    session.on_mouse_move(PhysicalPoint::new(100, 100));
+    assert!(session.hovered_line_outline().is_none());
+
+    // 悬浮未选中椭圆的右极点：返回非活动态椭圆轮廓，点击即可选中。
+    session.on_mouse_move(PhysicalPoint::new(620, 200));
+    match session.hovered_line_outline() {
+        Some(HoveredLine::Shape {
+            kind, is_active, ..
+        }) => {
+            assert_eq!(kind, ShapeKind::Ellipse);
+            assert!(!is_active);
+        }
+        other => panic!("expected inactive ellipse hover outline, got {other:?}"),
+    }
+    session.on_left_down(PhysicalPoint::new(620, 200));
+    session.on_left_up(PhysicalPoint::new(620, 200));
+    assert_eq!(session.canvas.active_shape_index(), Some(1));
+}

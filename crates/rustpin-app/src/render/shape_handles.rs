@@ -2,8 +2,10 @@
 
 use rustpin_core::{PhysicalPoint, PhysicalRect, Rgba};
 
-use crate::canvas::ShapeKind;
-use crate::session::{ArrowHit, CaptureSession, DragMode, PolylineHit, ResizeHandle, ShapeHit};
+use crate::canvas::{quad_bezier_bounds, ShapeKind};
+use crate::session::{
+    ArrowHit, CaptureSession, DragMode, HoveredLine, PolylineHit, ResizeHandle, ShapeHit,
+};
 use crate::text::{measure_text_width, TextAlign, TextRun, TextStyle};
 use crate::theme::{GLASS_BG, GLASS_BORDER, TEXT_PRIMARY, WHITE};
 
@@ -350,6 +352,272 @@ pub(super) fn collect_eraser_cursor_bounds(
         ),
         mon_local,
     );
+}
+
+/// 收集悬浮线条（未选中或线身悬浮高亮）的脏区包围盒，确保光标移入/移出零残影。
+pub(super) fn collect_hovered_line_bounds(
+    line: &HoveredLine,
+    mb: PhysicalRect,
+    scale: f32,
+    mon_local: PhysicalRect,
+    out: &mut Vec<PhysicalRect>,
+) {
+    let endpoint_pad = (6.0 * scale + 3.0).ceil() as i32;
+    let expand_seg = |a: PhysicalPoint, b: PhysicalPoint, ctrl: Option<PhysicalPoint>, t: f32| {
+        let raw = quad_bezier_bounds(a, ctrl, b);
+        let pad = (t * 0.5 + 5.5 * scale + 3.0)
+            .ceil()
+            .max(endpoint_pad as f32) as i32;
+        PhysicalRect::new(
+            raw.x - mb.x - pad,
+            raw.y - mb.y - pad,
+            (raw.width as i32 + pad * 2).max(0) as u32,
+            (raw.height as i32 + pad * 2).max(0) as u32,
+        )
+    };
+    match line {
+        HoveredLine::Arrow {
+            start,
+            end,
+            control,
+            thickness_bits,
+            ..
+        } => {
+            let t = f32::from_bits(*thickness_bits);
+            push_clamped(out, expand_seg(*start, *end, *control, t), mon_local);
+        }
+        HoveredLine::Polyline {
+            points,
+            controls,
+            thickness_bits,
+            ..
+        } => {
+            let t = f32::from_bits(*thickness_bits);
+            for (seg_idx, w) in points.windows(2).enumerate() {
+                let ctrl = controls.get(seg_idx).copied().flatten();
+                push_clamped(out, expand_seg(w[0], w[1], ctrl, t), mon_local);
+            }
+        }
+        HoveredLine::Shape {
+            rect,
+            thickness_bits,
+            ..
+        } => {
+            let t = f32::from_bits(*thickness_bits);
+            let pad = (t * 0.5 + 5.5 * scale + 3.0)
+                .ceil()
+                .max(endpoint_pad as f32) as i32;
+            push_clamped(
+                out,
+                PhysicalRect::new(
+                    rect.x - mb.x - pad,
+                    rect.y - mb.y - pad,
+                    (rect.width as i32 + pad * 2).max(0) as u32,
+                    (rect.height as i32 + pad * 2).max(0) as u32,
+                ),
+                mon_local,
+            );
+        }
+    }
+}
+
+fn draw_quad_bezier_aa(
+    surface: &mut Surface<'_>,
+    a: PhysicalPoint,
+    ctrl: Option<PhysicalPoint>,
+    b: PhysicalPoint,
+    mb: PhysicalRect,
+    width: f32,
+    color: Rgba,
+) {
+    let ax = (a.x - mb.x) as f32;
+    let ay = (a.y - mb.y) as f32;
+    let bx = (b.x - mb.x) as f32;
+    let by = (b.y - mb.y) as f32;
+    let Some(c) = ctrl else {
+        surface.draw_line_aa(ax, ay, bx, by, width, color);
+        return;
+    };
+    let cx = (c.x - mb.x) as f32;
+    let cy = (c.y - mb.y) as f32;
+    let approx_len = (cx - ax).hypot(cy - ay) + (bx - cx).hypot(by - cy);
+    let steps = (approx_len / 14.0).ceil().clamp(12.0, 48.0) as usize;
+    let mut px = ax;
+    let mut py = ay;
+    for i in 1..=steps {
+        let t = i as f32 / steps as f32;
+        let inv = 1.0 - t;
+        let nx = inv * inv * ax + 2.0 * inv * t * cx + t * t * bx;
+        let ny = inv * inv * ay + 2.0 * inv * t * cy + t * t * by;
+        surface.draw_line_aa(px, py, nx, ny, width, color);
+        px = nx;
+        py = ny;
+    }
+}
+
+fn draw_ellipse_outline_aa(
+    surface: &mut Surface<'_>,
+    rect: PhysicalRect,
+    mb: PhysicalRect,
+    width: f32,
+    color: Rgba,
+) {
+    let rx = (rect.width as f32 * 0.5).max(0.5);
+    let ry = (rect.height as f32 * 0.5).max(0.5);
+    let cx = (rect.x - mb.x) as f32 + rx;
+    let cy = (rect.y - mb.y) as f32 + ry;
+    let approx_perim = std::f32::consts::PI * (rx + ry);
+    let steps = (approx_perim / 10.0).ceil().clamp(32.0, 96.0) as usize;
+    let mut px = cx + rx;
+    let mut py = cy;
+    for i in 1..=steps {
+        let angle = std::f32::consts::TAU * (i as f32 / steps as f32);
+        let nx = cx + rx * angle.cos();
+        let ny = cy + ry * angle.sin();
+        surface.draw_line_aa(px, py, nx, ny, width, color);
+        px = nx;
+        py = ny;
+    }
+}
+
+/// 居中绘制圆角矩形轮廓（`Surface::stroke_rounded_rect` 为向内描边，此处先按线宽半幅外扩对齐真实边界）。
+fn draw_rounded_rect_centered(
+    surface: &mut Surface<'_>,
+    rect: PhysicalRect,
+    mb: PhysicalRect,
+    radius: f32,
+    width: f32,
+    color: Rgba,
+) {
+    let half = (width * 0.5).round() as i32;
+    let outer = PhysicalRect::new(
+        rect.x - mb.x - half,
+        rect.y - mb.y - half,
+        (rect.width as i32 + half * 2).max(1) as u32,
+        (rect.height as i32 + half * 2).max(1) as u32,
+    );
+    let eff_r = radius + half as f32;
+    surface.stroke_rounded_rect(outer, eff_r, width, color);
+}
+
+/// 绘制二级编辑中鼠标悬浮命中的可编辑标注轮廓提示（点击即可选中进入控点编辑）。
+pub(super) fn draw_hovered_line_outline(
+    surface: &mut Surface<'_>,
+    line: &HoveredLine,
+    mb: PhysicalRect,
+    scale: f32,
+) {
+    let accent = crate::theme::accent();
+    let halo_col = Rgba::new(accent.r, accent.g, accent.b, 92);
+    let soft_halo_col = Rgba::new(accent.r, accent.g, accent.b, 64);
+    let guide_col = Rgba::new(accent.r, accent.g, accent.b, 225);
+    let endpoint_fill = Rgba::new(0xFF, 0xFF, 0xFF, 220);
+    let endpoint_r = 3.6 * scale;
+    let endpoint_stroke = (1.4 * scale).max(1.2);
+    let guide_w = (1.6 * scale).max(1.4);
+
+    match line {
+        HoveredLine::Arrow {
+            start,
+            end,
+            control,
+            thickness_bits,
+            is_active,
+        } => {
+            let t = f32::from_bits(*thickness_bits);
+            let halo_w = (t + 8.0 * scale).max(10.0 * scale);
+            draw_quad_bezier_aa(
+                surface,
+                *start,
+                *control,
+                *end,
+                mb,
+                halo_w,
+                if *is_active { soft_halo_col } else { halo_col },
+            );
+            if !*is_active {
+                draw_quad_bezier_aa(surface, *start, *control, *end, mb, guide_w, guide_col);
+                for pt in [*start, *end] {
+                    let lx = (pt.x - mb.x) as f32;
+                    let ly = (pt.y - mb.y) as f32;
+                    surface.fill_circle(lx, ly, endpoint_r, endpoint_fill);
+                    surface.stroke_circle(lx, ly, endpoint_r, endpoint_stroke, guide_col);
+                }
+            }
+        }
+        HoveredLine::Polyline {
+            points,
+            controls,
+            thickness_bits,
+            is_active,
+        } => {
+            let t = f32::from_bits(*thickness_bits);
+            let halo_w = (t + 8.0 * scale).max(10.0 * scale);
+            let hc = if *is_active { soft_halo_col } else { halo_col };
+            for (seg_idx, w) in points.windows(2).enumerate() {
+                let ctrl = controls.get(seg_idx).copied().flatten();
+                draw_quad_bezier_aa(surface, w[0], ctrl, w[1], mb, halo_w, hc);
+            }
+            if !*is_active {
+                for (seg_idx, w) in points.windows(2).enumerate() {
+                    let ctrl = controls.get(seg_idx).copied().flatten();
+                    draw_quad_bezier_aa(surface, w[0], ctrl, w[1], mb, guide_w, guide_col);
+                }
+                for &pt in points {
+                    let lx = (pt.x - mb.x) as f32;
+                    let ly = (pt.y - mb.y) as f32;
+                    surface.fill_circle(lx, ly, endpoint_r, endpoint_fill);
+                    surface.stroke_circle(lx, ly, endpoint_r, endpoint_stroke, guide_col);
+                }
+            }
+        }
+        HoveredLine::Shape {
+            kind,
+            rect,
+            thickness_bits,
+            corner_radius_bits,
+            is_active,
+        } => {
+            let t = f32::from_bits(*thickness_bits);
+            let halo_w = (t + 8.0 * scale).max(10.0 * scale);
+            let hc = if *is_active { soft_halo_col } else { halo_col };
+            let max_r = rect.width.min(rect.height) as f32 * 0.5;
+            let eff_r = f32::from_bits(*corner_radius_bits).clamp(0.0, max_r);
+            match kind {
+                ShapeKind::Rect => {
+                    draw_rounded_rect_centered(surface, *rect, mb, eff_r, halo_w, hc);
+                    if !*is_active {
+                        draw_rounded_rect_centered(surface, *rect, mb, eff_r, guide_w, guide_col);
+                        // 直角时标在 4 个角，圆角时按 45° 圆弧内缩，确保提示圆环始终贴合边框。
+                        let inset = eff_r * (1.0 - std::f32::consts::FRAC_1_SQRT_2);
+                        let x0 = (rect.x - mb.x) as f32 + inset;
+                        let y0 = (rect.y - mb.y) as f32 + inset;
+                        let x1 = (rect.right() - mb.x) as f32 - inset;
+                        let y1 = (rect.bottom() - mb.y) as f32 - inset;
+                        for (lx, ly) in [(x0, y0), (x1, y0), (x1, y1), (x0, y1)] {
+                            surface.fill_circle(lx, ly, endpoint_r, endpoint_fill);
+                            surface.stroke_circle(lx, ly, endpoint_r, endpoint_stroke, guide_col);
+                        }
+                    }
+                }
+                ShapeKind::Ellipse => {
+                    draw_ellipse_outline_aa(surface, *rect, mb, halo_w, hc);
+                    if !*is_active {
+                        draw_ellipse_outline_aa(surface, *rect, mb, guide_w, guide_col);
+                        let rx = rect.width as f32 * 0.5;
+                        let ry = rect.height as f32 * 0.5;
+                        let cx = (rect.x - mb.x) as f32 + rx;
+                        let cy = (rect.y - mb.y) as f32 + ry;
+                        for (lx, ly) in [(cx, cy - ry), (cx + rx, cy), (cx, cy + ry), (cx - rx, cy)]
+                        {
+                            surface.fill_circle(lx, ly, endpoint_r, endpoint_fill);
+                            surface.stroke_circle(lx, ly, endpoint_r, endpoint_stroke, guide_col);
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// 绘制活动图形的 8 点方框缩放控点、矩形圆角控点，以及折线绘制/二次编辑时的顶点圆形控点。

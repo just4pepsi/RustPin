@@ -67,6 +67,9 @@ pub(crate) fn render_record_annot_transparent(
     let mut texts = Vec::with_capacity(32);
     {
         let mut surface = Surface::new(w, h, slice);
+        if let Some(line) = session.hovered_line_outline() {
+            draw_hovered_line_outline(&mut surface, &line, mb, scale);
+        }
         draw_active_shape_handles(&mut surface, session, mb, scale, &mut texts);
         draw_style_bar(&mut surface, session, mb, scale, &mut texts);
         if let Some(picker) = &session.color_picker {

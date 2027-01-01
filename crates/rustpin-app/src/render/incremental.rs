@@ -69,6 +69,21 @@ pub fn render_monitor_incremental(
         }
     }
 
+    // 1: 悬浮线条轮廓提示层（垫在当前选中控点下方，避免遮挡活动控点）
+    let hovered_line = session.hovered_line_outline();
+    if let Some(ref line) = hovered_line {
+        collect_hovered_line_bounds(
+            line,
+            mb,
+            scale,
+            mon_local,
+            &mut curr_rects[LAYER_HOVER_LINE],
+        );
+        if !curr_rects[LAYER_HOVER_LINE].is_empty() {
+            curr_keys[LAYER_HOVER_LINE] = LayerKey::HoveredLine(line.clone());
+        }
+    }
+
     // 1: 选区/吸附边框、8 点手柄、尺寸胶囊及圆角/持续刷新按钮层
     let region_target = session.region_frame();
     if let Some((rect, with_handles)) = region_target {
@@ -84,13 +99,15 @@ pub fn render_monitor_incremental(
             && !refresh_held
             && hovered_top_btn == Some(TopBadgeButton::Refresh)
             && session.refresh_tooltip_visible;
-        let corner_handle = with_handles
-            .then(|| session.selection_corner_handle())
-            .flatten();
-        let dragging_corner =
-            corner_handle.is_some() && session.drag == DragMode::AdjustingSelectionCornerRadius;
-        let hovering_corner =
-            corner_handle.is_some() && (dragging_corner || session.hovered_selection_corner);
+        let dragging_corner = session.drag == DragMode::AdjustingSelectionCornerRadius;
+        let show_corner_handle = dragging_corner || session.hovered_selection_corner;
+        let corner_handle = if with_handles && show_corner_handle {
+            session.selection_corner_handle()
+        } else {
+            None
+        };
+        let hovering_corner = corner_handle.is_some()
+            && (dragging_corner || session.hit_selection_corner_handle(session.cursor));
         curr_keys[LAYER_REGION] = LayerKey::Region {
             rect,
             with_handles,
@@ -629,6 +646,12 @@ pub fn render_monitor_incremental(
         bgra: dst_bgra,
     };
 
+    if redraw[LAYER_HOVER_LINE] {
+        if let Some(ref line) = hovered_line {
+            draw_hovered_line_outline(&mut surface, line, mb, scale);
+        }
+    }
+
     if redraw[LAYER_REGION] {
         if let Some((rect, with_handles)) = region_target {
             let show_pill = session.size_editor.is_none() && !session.ocr_overlay.is_ready();
@@ -638,13 +661,15 @@ pub fn render_monitor_incremental(
                 && !session.refresh_held
                 && session.hovered_top_badge == Some(TopBadgeButton::Refresh)
                 && session.refresh_tooltip_visible;
-            let corner_handle = with_handles
-                .then(|| session.selection_corner_handle())
-                .flatten();
-            let dragging_corner =
-                corner_handle.is_some() && session.drag == DragMode::AdjustingSelectionCornerRadius;
-            let hovering_corner =
-                corner_handle.is_some() && (dragging_corner || session.hovered_selection_corner);
+            let dragging_corner = session.drag == DragMode::AdjustingSelectionCornerRadius;
+            let show_corner_handle = dragging_corner || session.hovered_selection_corner;
+            let corner_handle = if with_handles && show_corner_handle {
+                session.selection_corner_handle()
+            } else {
+                None
+            };
+            let hovering_corner = corner_handle.is_some()
+                && (dragging_corner || session.hit_selection_corner_handle(session.cursor));
             draw_region_frame(
                 &mut surface,
                 rect,

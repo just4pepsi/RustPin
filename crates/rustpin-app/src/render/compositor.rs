@@ -7,8 +7,8 @@ use crate::canvas::{
 };
 use crate::color_picker::{PickerColorFormat, PickerFocus, PickerHit};
 use crate::session::{
-    CaptureSession, ColorFormat, DragMode, StylePopover, StyleWidget, ToolbarAction, ToolbarMenu,
-    TopBadgeButton,
+    CaptureSession, ColorFormat, DragMode, HoveredLine, StylePopover, StyleWidget, ToolbarAction,
+    ToolbarMenu, TopBadgeButton,
 };
 use crate::size_editor::{SizeEditorHit, SizeField};
 use crate::text::TextRun;
@@ -23,18 +23,19 @@ use super::surface::Surface;
 use super::toolbar::draw_toolbar;
 use super::MonitorCache;
 
-pub(super) const LAYER_COUNT: usize = 11;
+pub(super) const LAYER_COUNT: usize = 12;
 pub(super) const LAYER_CANVAS: usize = 0;
-pub(super) const LAYER_OCR_OVERLAY: usize = 1;
-pub(super) const LAYER_REGION: usize = 2;
-pub(super) const LAYER_SHAPE_HANDLES: usize = 3;
-pub(super) const LAYER_TOOLBAR: usize = 4;
-pub(super) const LAYER_STYLE_BAR: usize = 5;
-pub(super) const LAYER_RULER: usize = 6;
-pub(super) const LAYER_GUIDE: usize = 7;
-pub(super) const LAYER_MAGNIFIER: usize = 8;
-pub(super) const LAYER_COLOR_PICKER: usize = 9;
-pub(super) const LAYER_SIZE_EDITOR: usize = 10;
+pub(super) const LAYER_HOVER_LINE: usize = 1;
+pub(super) const LAYER_OCR_OVERLAY: usize = 2;
+pub(super) const LAYER_REGION: usize = 3;
+pub(super) const LAYER_SHAPE_HANDLES: usize = 4;
+pub(super) const LAYER_TOOLBAR: usize = 5;
+pub(super) const LAYER_STYLE_BAR: usize = 6;
+pub(super) const LAYER_RULER: usize = 7;
+pub(super) const LAYER_GUIDE: usize = 8;
+pub(super) const LAYER_MAGNIFIER: usize = 9;
+pub(super) const LAYER_COLOR_PICKER: usize = 10;
+pub(super) const LAYER_SIZE_EDITOR: usize = 11;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum LayerKey {
@@ -43,6 +44,7 @@ pub(super) enum LayerKey {
         selection_local: PhysicalRect,
         fingerprint: u64,
     },
+    HoveredLine(HoveredLine),
     OcrOverlay {
         revision: u64,
     },
@@ -235,6 +237,10 @@ pub fn render_monitor(
     };
     let mut texts = Vec::with_capacity(5);
 
+    if let Some(line) = session.hovered_line_outline() {
+        draw_hovered_line_outline(&mut surface, &line, mb, scale);
+    }
+
     if let Some((rect, with_handles)) = session.region_frame() {
         let show_pill = session.size_editor.is_none() && !session.ocr_overlay.is_ready();
         let with_actions = with_handles && !session.quick_copy_mode;
@@ -243,11 +249,15 @@ pub fn render_monitor(
             && !session.refresh_held
             && session.hovered_top_badge == Some(TopBadgeButton::Refresh)
             && session.refresh_tooltip_visible;
-        let corner_handle = with_handles
-            .then(|| session.selection_corner_handle())
-            .flatten();
         let dragging_corner = session.drag == DragMode::AdjustingSelectionCornerRadius;
-        let hovering_corner = dragging_corner || session.hovered_selection_corner;
+        let show_corner_handle = dragging_corner || session.hovered_selection_corner;
+        let corner_handle = if with_handles && show_corner_handle {
+            session.selection_corner_handle()
+        } else {
+            None
+        };
+        let hovering_corner = corner_handle.is_some()
+            && (dragging_corner || session.hit_selection_corner_handle(session.cursor));
         draw_region_frame(
             &mut surface,
             rect,

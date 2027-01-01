@@ -13,7 +13,8 @@ pub use d2d::release_d2d_cache;
 #[cfg(not(target_os = "windows"))]
 pub fn release_d2d_cache() {}
 pub use draw::{
-    dist_to_quad_bezier, quad_bezier_midpoint, quad_control_from_midpoint, snap_45_degrees,
+    dist_to_quad_bezier, quad_bezier_bounds, quad_bezier_midpoint, quad_control_from_midpoint,
+    snap_45_degrees,
 };
 pub use types::*;
 

@@ -188,7 +188,7 @@ pub fn dist_to_quad_bezier(
         .fold(f32::INFINITY, f32::min)
 }
 
-pub(in crate::canvas) fn quad_bezier_bounds(
+pub fn quad_bezier_bounds(
     a: PhysicalPoint,
     control: Option<PhysicalPoint>,
     b: PhysicalPoint,

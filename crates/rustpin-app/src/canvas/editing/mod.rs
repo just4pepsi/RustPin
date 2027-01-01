@@ -159,9 +159,9 @@ impl AnnotationCanvas {
         }
     }
 
-    /// 判断点是否命中画布上任意已有折线/直线（供悬浮指针反馈）。
-    pub fn has_polyline_at(&self, pt: PhysicalPoint) -> bool {
-        self.items.iter().any(|item| match item {
+    /// 查找光标命中的最上层已有折线/直线索引（供悬浮高亮与点击选中复用同一套判定）。
+    pub fn find_polyline_at(&self, pt: PhysicalPoint) -> Option<usize> {
+        self.items.iter().rposition(|item| match item {
             Annotation::Polyline {
                 points,
                 controls,
@@ -178,23 +178,24 @@ impl AnnotationCanvas {
         })
     }
 
+    /// 判断点是否命中画布上任意已有折线/直线（供悬浮指针反馈）。
+    pub fn has_polyline_at(&self, pt: PhysicalPoint) -> bool {
+        self.find_polyline_at(pt).is_some()
+    }
+
+    /// 返回当前已选中的折线/直线图元索引。
+    pub fn active_polyline_index(&self) -> Option<usize> {
+        if self.active_tool != Some(ToolKind::Polyline) || self.polyline_draft.is_some() {
+            return None;
+        }
+        let idx = self.last_drawn_index?;
+        matches!(self.items.get(idx), Some(Annotation::Polyline { points, .. }) if points.len() >= 2)
+            .then_some(idx)
+    }
+
     /// 点击画布上任意已有折线/直线时将其重新选中，并同步样式条颜色、粗细与线型。
     pub fn select_polyline_at(&mut self, pt: PhysicalPoint) -> bool {
-        let Some(idx) = self.items.iter().rposition(|item| match item {
-            Annotation::Polyline {
-                points,
-                controls,
-                thickness,
-                ..
-            } => {
-                let tol = (*thickness * 0.5 + 8.0).max(11.0);
-                points.windows(2).enumerate().any(|(seg_idx, w)| {
-                    let ctrl = controls.get(seg_idx).copied().flatten();
-                    dist_to_quad_bezier(pt, w[0], ctrl, w[1]) <= tol
-                })
-            }
-            _ => false,
-        }) else {
+        let Some(idx) = self.find_polyline_at(pt) else {
             return false;
         };
         self.last_drawn_index = Some(idx);
@@ -488,9 +489,9 @@ impl AnnotationCanvas {
         }
     }
 
-    /// 判断点是否命中画布上任意已有图形（供图形模式下悬浮指针反馈）。
-    pub fn has_shape_at(&self, pt: PhysicalPoint) -> bool {
-        self.items.iter().any(|item| match item {
+    /// 查找光标命中的最上层已有图形索引（供悬浮轮廓提示与点击选中复用同一套判定）。
+    pub fn find_shape_at(&self, pt: PhysicalPoint) -> Option<usize> {
+        self.items.iter().rposition(|item| match item {
             Annotation::Shape {
                 kind,
                 rect,
@@ -502,18 +503,23 @@ impl AnnotationCanvas {
         })
     }
 
+    /// 判断点是否命中画布上任意已有图形（供图形模式下悬浮指针反馈）。
+    pub fn has_shape_at(&self, pt: PhysicalPoint) -> bool {
+        self.find_shape_at(pt).is_some()
+    }
+
+    /// 返回当前已选中的图形图元索引。
+    pub fn active_shape_index(&self) -> Option<usize> {
+        if self.active_tool != Some(ToolKind::Shape) || self.draft.is_some() {
+            return None;
+        }
+        let idx = self.last_drawn_index?;
+        matches!(self.items.get(idx), Some(Annotation::Shape { .. })).then_some(idx)
+    }
+
     /// 点击画布上任意已有形状（实心/紧凑图形命中内部，大型空心框命中边框附近）将其重新选中并同步样式。
     pub fn select_shape_at(&mut self, pt: PhysicalPoint) -> Option<PhysicalRect> {
-        let idx = self.items.iter().rposition(|item| match item {
-            Annotation::Shape {
-                kind,
-                rect,
-                thickness,
-                filled,
-                ..
-            } => shape_hit_for_select(*kind, *rect, *thickness, *filled, pt),
-            _ => false,
-        })?;
+        let idx = self.find_shape_at(pt)?;
         self.last_drawn_index = Some(idx);
         if let Annotation::Shape {
             kind,

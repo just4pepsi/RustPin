@@ -42,7 +42,7 @@ impl CaptureSession {
                     self.hovered_snap = None;
                     self.hovered_action = self.hit_toolbar(pt);
                     self.hovered_top_badge = self.hit_top_badge(pt).map(|(b, _)| b);
-                    self.hovered_selection_corner = self.hit_selection_corner_handle(pt);
+                    self.hovered_selection_corner = self.in_selection_corner_zone(pt);
                     if self.hovered_top_badge != Some(TopBadgeButton::Refresh) {
                         self.refresh_tooltip_visible = false;
                     }

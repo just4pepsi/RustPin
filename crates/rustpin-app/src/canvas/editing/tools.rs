@@ -42,9 +42,9 @@ impl AnnotationCanvas {
         d_end <= head_r || d_start <= head_r
     }
 
-    /// 判断点是否命中画布上任意已有箭头（供箭头模式下悬浮指针反馈）。
-    pub fn has_arrow_at(&self, pt: PhysicalPoint) -> bool {
-        self.items.iter().any(|item| match item {
+    /// 查找光标命中的最上层已有箭头索引（供悬浮高亮与点击选中复用同一套判定）。
+    pub fn find_arrow_at(&self, pt: PhysicalPoint) -> Option<usize> {
+        self.items.iter().rposition(|item| match item {
             Annotation::Arrow {
                 start,
                 end,
@@ -56,21 +56,26 @@ impl AnnotationCanvas {
         })
     }
 
+    /// 判断点是否命中画布上任意已有箭头（供箭头模式下悬浮指针反馈）。
+    pub fn has_arrow_at(&self, pt: PhysicalPoint) -> bool {
+        self.find_arrow_at(pt).is_some()
+    }
+
+    /// 返回当前已选中的箭头图元索引。
+    pub fn active_arrow_index(&self) -> Option<usize> {
+        if self.active_tool != Some(ToolKind::Arrow) || self.draft.is_some() {
+            return None;
+        }
+        let idx = self.last_drawn_index?;
+        matches!(self.items.get(idx), Some(Annotation::Arrow { .. })).then_some(idx)
+    }
+
     /// 点击画布上任意已有箭头时将其重新选中，并同步样式条参数（箭头样式、颜色、粗细）。
     pub fn select_arrow_at(
         &mut self,
         pt: PhysicalPoint,
     ) -> Option<(PhysicalPoint, PhysicalPoint, Option<PhysicalPoint>)> {
-        let idx = self.items.iter().rposition(|item| match item {
-            Annotation::Arrow {
-                start,
-                end,
-                control,
-                thickness,
-                ..
-            } => Self::arrow_hit_for_select(*start, *end, *control, *thickness, pt),
-            _ => false,
-        })?;
+        let idx = self.find_arrow_at(pt)?;
         self.last_drawn_index = Some(idx);
         if let Annotation::Arrow {
             start,

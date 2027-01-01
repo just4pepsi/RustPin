@@ -5,12 +5,12 @@ mod move_up;
 
 use rustpin_core::{PhysicalPoint, PhysicalRect};
 
-use crate::canvas::ShapeKind;
+use crate::canvas::{Annotation, ShapeKind, ToolKind};
 use crate::size_editor::SizeEditorHit;
 
 use super::types::{
-    ArrowHit, HitTarget, PolylineHit, ResizeHandle, ShapeHit, SliderTarget, StylePopover,
-    StyleWidget, TextHit, HANDLE_HIT_RADIUS,
+    ArrowHit, DragMode, HitTarget, HoveredLine, PolylineHit, ResizeHandle, ShapeHit, SliderTarget,
+    StylePopover, StyleWidget, TextHit, HANDLE_HIT_RADIUS,
 };
 use super::CaptureSession;
 
@@ -120,6 +120,32 @@ impl CaptureSession {
         Some(PhysicalPoint::new(hx, hy))
     }
 
+    /// 判断光标是否位于截图选区右上角区域（或已左移后的圆角控点附近），用于按需显示圆角标识。
+    pub fn in_selection_corner_zone(&self, pt: PhysicalPoint) -> bool {
+        let (Some(cp), Some(sel)) = (self.selection_corner_handle(), self.selection) else {
+            return false;
+        };
+        let scale = self
+            .monitor_for(PhysicalPoint::new(sel.x, sel.y))
+            .map(|m| m.scale_factor().clamp(1.0, 3.0))
+            .unwrap_or(1.0);
+        let zone_w = ((56.0 * scale).round() as i32).min((sel.width / 2) as i32);
+        let zone_h = ((56.0 * scale).round() as i32).min((sel.height / 2) as i32);
+        let outer_pad = (12.0 * scale).round() as i32;
+        let in_top_right = pt.x >= sel.right() - zone_w
+            && pt.x <= sel.right() + outer_pad
+            && pt.y >= sel.y - outer_pad
+            && pt.y <= sel.y + zone_h;
+        if in_top_right {
+            return true;
+        }
+        // 已设置较大圆角导致控点向左移出固定右上角区域时，移到控点附近同样唤出标识。
+        let near_r = (20.0 * scale).round() as i32;
+        let dx = pt.x - cp.x;
+        let dy = pt.y - cp.y;
+        dx * dx + dy * dy <= near_r * near_r
+    }
+
     /// 命中检测截图选区右上角的圆角拖拽控点。
     pub fn hit_selection_corner_handle(&self, pt: PhysicalPoint) -> bool {
         let Some(cp) = self.selection_corner_handle() else {
@@ -214,6 +240,110 @@ impl CaptureSession {
             return Some(ArrowHit::Shaft);
         }
         None
+    }
+
+    /// 返回当前鼠标悬浮命中的可编辑线条（箭头或折线/直线）轮廓信息，用于实时绘制轮廓高亮提示。
+    pub fn hovered_line_outline(&self) -> Option<HoveredLine> {
+        if self.drag != DragMode::Idle
+            || self.selection.is_none()
+            || self.color_picker.is_some()
+            || self.size_editor.is_some()
+            || self.ocr_overlay.is_active()
+            || self.hit_toolbar(self.cursor).is_some()
+            || self.hit_style_bar(self.cursor).is_some()
+            || self.hit_top_badge(self.cursor).is_some()
+            || self.point_in_toolbar_menu(self.cursor)
+        {
+            return None;
+        }
+        if self.pin_image_bounds.is_some() && self.hit_test(self.cursor) == HitTarget::Outside {
+            return None;
+        }
+
+        match self.canvas.active_tool {
+            Some(ToolKind::Arrow) if self.canvas.draft.is_none() => {
+                // 悬停在当前已选中箭头的控点上时交由控点自身高亮，不重复铺整线轮廓。
+                if matches!(
+                    self.hit_active_arrow(self.cursor),
+                    Some(ArrowHit::Start | ArrowHit::End | ArrowHit::CurveControl)
+                ) {
+                    return None;
+                }
+                let active_idx = self.canvas.active_arrow_index();
+                let idx = self.canvas.find_arrow_at(self.cursor)?;
+                let Annotation::Arrow {
+                    start,
+                    end,
+                    control,
+                    thickness,
+                    ..
+                } = &self.canvas.items[idx]
+                else {
+                    return None;
+                };
+                Some(HoveredLine::Arrow {
+                    start: *start,
+                    end: *end,
+                    control: *control,
+                    thickness_bits: thickness.to_bits(),
+                    is_active: active_idx == Some(idx),
+                })
+            }
+            Some(ToolKind::Polyline) if !self.canvas.is_drawing_polyline() => {
+                if matches!(
+                    self.hit_active_polyline(self.cursor),
+                    Some(PolylineHit::Vertex(_) | PolylineHit::CurveControl(_))
+                ) {
+                    return None;
+                }
+                let active_idx = self.canvas.active_polyline_index();
+                let idx = self.canvas.find_polyline_at(self.cursor)?;
+                let Annotation::Polyline {
+                    points,
+                    controls,
+                    thickness,
+                    ..
+                } = &self.canvas.items[idx]
+                else {
+                    return None;
+                };
+                Some(HoveredLine::Polyline {
+                    points: points.clone(),
+                    controls: controls.clone(),
+                    thickness_bits: thickness.to_bits(),
+                    is_active: active_idx == Some(idx),
+                })
+            }
+            Some(ToolKind::Shape) if self.canvas.draft.is_none() => {
+                // 悬停在当前已选中图形的 8 向缩放控点或圆角控点上时交由控点自身高亮，不重复铺整框轮廓。
+                if matches!(
+                    self.hit_active_shape(self.cursor),
+                    Some(ShapeHit::CornerRadius | ShapeHit::Handle(_))
+                ) {
+                    return None;
+                }
+                let active_idx = self.canvas.active_shape_index();
+                let idx = self.canvas.find_shape_at(self.cursor)?;
+                let Annotation::Shape {
+                    kind,
+                    rect,
+                    thickness,
+                    corner_radius,
+                    ..
+                } = &self.canvas.items[idx]
+                else {
+                    return None;
+                };
+                Some(HoveredLine::Shape {
+                    kind: *kind,
+                    rect: *rect,
+                    thickness_bits: thickness.to_bits(),
+                    corner_radius_bits: corner_radius.to_bits(),
+                    is_active: active_idx == Some(idx),
+                })
+            }
+            _ => None,
+        }
     }
 
     /// 命中检测当前活动折线的顶点控点、线段中点弯曲控点或线段主体（供二次拖拽微调折点/拉弯/整体移动）。

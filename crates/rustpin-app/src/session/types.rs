@@ -2,7 +2,7 @@
 
 use rustpin_core::{PhysicalPoint, PhysicalRect};
 
-use crate::canvas::{ArrowStyle, LineStyle, MosaicEffect, StepFormat, ToolKind};
+use crate::canvas::{ArrowStyle, LineStyle, MosaicEffect, ShapeKind, StepFormat, ToolKind};
 pub(super) const HANDLE_HIT_RADIUS: i32 = 8;
 pub(super) const MIN_SELECTION_PX: u32 = 2;
 
@@ -104,6 +104,31 @@ pub enum TextHit {
     RightHandle,
     Border,
     Inside,
+}
+
+/// 二级编辑中鼠标悬浮命中的可编辑标注（箭头、折线/直线、矩形/椭圆）轮廓描述，用于绘制悬浮高亮提示。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HoveredLine {
+    Arrow {
+        start: PhysicalPoint,
+        end: PhysicalPoint,
+        control: Option<PhysicalPoint>,
+        thickness_bits: u32,
+        is_active: bool,
+    },
+    Polyline {
+        points: Vec<PhysicalPoint>,
+        controls: Vec<Option<PhysicalPoint>>,
+        thickness_bits: u32,
+        is_active: bool,
+    },
+    Shape {
+        kind: ShapeKind,
+        rect: PhysicalRect,
+        thickness_bits: u32,
+        corner_radius_bits: u32,
+        is_active: bool,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

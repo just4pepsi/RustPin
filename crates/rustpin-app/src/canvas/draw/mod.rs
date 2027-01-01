@@ -8,11 +8,10 @@ mod watermark;
 
 pub(super) use mosaic::{draw_mosaic_annotation, draw_mosaic_transparent_preview};
 pub use shapes::{
-    dist_to_quad_bezier, quad_bezier_midpoint, quad_control_from_midpoint, snap_45_degrees,
+    dist_to_quad_bezier, quad_bezier_bounds, quad_bezier_midpoint, quad_control_from_midpoint,
+    snap_45_degrees,
 };
-pub(super) use shapes::{
-    dist_to_segment, draw_styled_segment, quad_bezier_bounds, to_alpha, to_chinese, to_roman,
-};
+pub(super) use shapes::{dist_to_segment, draw_styled_segment, to_alpha, to_chinese, to_roman};
 pub(super) use text::draw_text_label;
 pub(super) use watermark::draw_watermark_tile;
 
