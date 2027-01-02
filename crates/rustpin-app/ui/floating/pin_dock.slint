@@ -1,0 +1,111 @@
+import { Palette } from "../theme.slint";
+
+export struct PinDockTabItem {
+    color: color,
+    active: bool,
+}
+
+// ---------------------------------------------------------------------------
+// 贴图顶部居中多色停靠栏（极薄透明置顶、不进任务栏、悬停展开预览、单击恢复）
+// ---------------------------------------------------------------------------
+export component PinDockWindow inherits Window {
+    title: "RustPin.PinDock";
+    no-frame: true;
+    always-on-top: true;
+    background: transparent;
+    preferred-width: 120px;
+    preferred-height: 12px;
+    min-width: 0px;
+    min-height: 0px;
+
+    in-out property <bool> dark-mode: false;
+    changed dark-mode => { Palette.dark = self.dark-mode; }
+
+    in-out property <[PinDockTabItem]> tabs: [];
+    in-out property <bool> snap-hint: false;
+    in-out property <bool> any-active: false;
+
+    callback tab-hovered(int);
+    callback tab-unhovered();
+    callback tab-clicked(int);
+    callback tab-right-clicked(int, float, float);
+
+    Rectangle {
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        height: root.tabs.length == 0
+            ? 8px
+            : (root.any-active ? 12px : 9px);
+        border-bottom-left-radius: 6px;
+        border-bottom-right-radius: 6px;
+        border-width: 1px;
+        border-color: root.snap-hint
+            ? Palette.accent.with-alpha(0.85)
+            : (Palette.dark ? #475569b8 : #cbd5e1d8);
+        background: root.snap-hint
+            ? Palette.accent.with-alpha(Palette.dark ? 0.28 : 0.20)
+            : (Palette.dark ? #1a202ce0 : #ffffffe0);
+
+        if root.tabs.length > 0: HorizontalLayout {
+            padding-left: 6px;
+            padding-right: 6px;
+            padding-top: 0px;
+            padding-bottom: 2px;
+            spacing: 5px;
+            alignment: center;
+
+            for item[idx] in root.tabs: Rectangle {
+                width: 52px;
+                height: root.any-active ? 9px : 6px;
+                background: transparent;
+
+                Rectangle {
+                    x: 0px;
+                    y: 0px;
+                    width: parent.width;
+                    height: (ta.has-hover || item.active) ? 9px : 6px;
+                    border-bottom-left-radius: 3px;
+                    border-bottom-right-radius: 3px;
+                    background: item.color;
+                    border-width: (ta.has-hover || item.active) ? 1px : 0px;
+                    border-color: Palette.dark ? #f8fafc : #1e293b;
+                }
+
+                ta := TouchArea {
+                    width: parent.width;
+                    height: parent.height;
+                    mouse-cursor: pointer;
+
+                    changed has-hover => {
+                        if self.has-hover {
+                            root.tab-hovered(idx);
+                        } else {
+                            root.tab-unhovered();
+                        }
+                    }
+
+                    pointer-event(event) => {
+                        if event.kind == PointerEventKind.up && event.button == PointerEventButton.left {
+                            root.tab-clicked(idx);
+                        } else if event.kind == PointerEventKind.up && event.button == PointerEventButton.right {
+                            root.tab-right-clicked(
+                                idx,
+                                (parent.x + self.mouse-x) / 1px,
+                                (parent.y + self.mouse-y) / 1px);
+                        }
+                    }
+                }
+            }
+        }
+
+        if root.tabs.length == 0 && root.snap-hint: Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: 1px;
+            width: 72px;
+            height: 4px;
+            border-radius: 2px;
+            background: Palette.accent;
+        }
+    }
+}

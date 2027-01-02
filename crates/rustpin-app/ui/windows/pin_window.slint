@@ -33,8 +33,10 @@ export component PinWindow inherits Window {
     property <length> radius: root.radius-ratio * (min(root.card-w, root.card-h) - 2 * root.mat) + root.mat;
     property <color> highlight: root.accent.brighter(12%);
 
+    callback hover-changed(bool);
     callback drag-started();
     callback drag-moved(float, float);
+    callback drag-ended();
     callback double-clicked();
     callback right-clicked(float, float);
     callback wheel-zoom(float);
@@ -111,6 +113,10 @@ export component PinWindow inherits Window {
             height: max(8px, root.card-h);
             mouse-cursor: move;
 
+            changed has-hover => {
+                root.hover-changed(self.has-hover);
+            }
+
             pointer-event(event) => {
                 if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
                     focus-scope.focus();
@@ -119,9 +125,15 @@ export component PinWindow inherits Window {
                     root.press-y = self.mouse-y;
                     root.drag-started();
                 } else if event.kind == PointerEventKind.up && event.button == PointerEventButton.left {
-                    root.dragging = false;
+                    if root.dragging {
+                        root.dragging = false;
+                        root.drag-ended();
+                    }
                 } else if event.kind == PointerEventKind.cancel {
-                    root.dragging = false;
+                    if root.dragging {
+                        root.dragging = false;
+                        root.drag-ended();
+                    }
                 } else if event.kind == PointerEventKind.up && event.button == PointerEventButton.right {
                     focus-scope.focus();
                     root.right-clicked(

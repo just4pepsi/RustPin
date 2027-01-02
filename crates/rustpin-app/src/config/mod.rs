@@ -161,7 +161,10 @@ pub struct AppConfig {
     pub pin_border_width: u8,
     /// 贴图与 F1 截图统一的圆角档位（`0..=100`，对应 `0..=200px` 物理圆角，`0` 表示直角）。
     pub pin_corner_radius: u8,
+    /// 双击贴图行为：`none`（无）/ `dock`（图片贴边）/ `copy`（复制图片）/ `copy_and_close`（复制并关闭）/ `close`（关闭图片）。
     pub pin_double_click: String,
+    /// 拖动贴图到屏幕顶边时的自动收起行为：`none`（无）/ `snap`（吸附）。
+    pub pin_top_edge_dock: String,
     pub pin_default_topmost: bool,
     pub ocr_engine: String,
     pub ocr_fallback_windows: bool,
@@ -343,6 +346,7 @@ impl Default for AppConfig {
             pin_border_width: 1,
             pin_corner_radius: 0,
             pin_double_click: "close".into(),
+            pin_top_edge_dock: "none".into(),
             pin_default_topmost: true,
             record_delay_secs: 0,
             record_format: "mp4".into(),

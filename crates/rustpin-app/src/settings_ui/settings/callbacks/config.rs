@@ -259,6 +259,37 @@ pub(in crate::settings_ui::settings) fn bind_config_callbacks(
                     cfg.notification_mode = mode.as_key().into();
                     crate::toast::set_notification_mode(mode);
                 }
+                "pin_double_click" => {
+                    cfg.pin_double_click = match idx {
+                        0 => "none",
+                        1 => "dock",
+                        2 => "copy",
+                        3 => "copy_and_close",
+                        _ => "close",
+                    }
+                    .into();
+                    crate::pin::apply_pin_preferences(
+                        &cfg.pin_card_style,
+                        &cfg.pin_border_color,
+                        cfg.pin_border_width,
+                        cfg.pin_corner_radius,
+                        &cfg.pin_double_click,
+                        &cfg.pin_top_edge_dock,
+                        cfg.pin_default_topmost,
+                    );
+                }
+                "pin_top_edge_dock" => {
+                    cfg.pin_top_edge_dock = if idx == 1 { "snap" } else { "none" }.into();
+                    crate::pin::apply_pin_preferences(
+                        &cfg.pin_card_style,
+                        &cfg.pin_border_color,
+                        cfg.pin_border_width,
+                        cfg.pin_corner_radius,
+                        &cfg.pin_double_click,
+                        &cfg.pin_top_edge_dock,
+                        cfg.pin_default_topmost,
+                    );
+                }
                 "ocr_engine" => {
                     cfg.ocr_engine = match idx {
                         1 => "windows",
@@ -326,6 +357,7 @@ pub(in crate::settings_ui::settings) fn bind_config_callbacks(
                         cfg.pin_border_width,
                         cfg.pin_corner_radius,
                         &cfg.pin_double_click,
+                        &cfg.pin_top_edge_dock,
                         cfg.pin_default_topmost,
                     );
                 }
@@ -337,6 +369,7 @@ pub(in crate::settings_ui::settings) fn bind_config_callbacks(
                         cfg.pin_border_width,
                         cfg.pin_corner_radius,
                         &cfg.pin_double_click,
+                        &cfg.pin_top_edge_dock,
                         cfg.pin_default_topmost,
                     );
                 }

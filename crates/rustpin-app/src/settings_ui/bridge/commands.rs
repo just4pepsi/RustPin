@@ -16,6 +16,8 @@ use crate::settings_ui::hosts::translate::quick::QuickTranslateState;
 use crate::settings_ui::{BannerRequest, ToastAction, ToastRequest, TranslateOpenRequest};
 use crate::updater::{DownloadProgress, UpdateCheckResult};
 
+#[cfg(not(target_os = "windows"))]
+use super::PinDockWindow;
 use super::{
     ClipboardPopupWindow, CountdownOverlay, PinMenuWindow, PinWindow, QuickTranslateWindow,
     RecordBarWindow, RecordPopupWindow, RecordResultWindow, SettingsWindow, StitchBarWindow,
@@ -61,6 +63,12 @@ pub(in crate::settings_ui) struct SlintUiCtx {
     pub(in crate::settings_ui) record_result_win: Option<slint::Weak<RecordResultWindow>>,
     pub(in crate::settings_ui) record_result_path: std::rc::Rc<RefCell<Option<PathBuf>>>,
     pub(in crate::settings_ui) pin_wins: HashMap<u64, PinSlot>,
+    pub(in crate::settings_ui) pin_dock_bars: HashMap<rustpin_core::PhysicalRect, PinDockBarSlot>,
+    pub(in crate::settings_ui) pin_dock_preview: Option<u64>,
+    pub(in crate::settings_ui) pin_dock_hide_timer: slint::Timer,
+    pub(in crate::settings_ui) pin_dock_bar_hovered: bool,
+    pub(in crate::settings_ui) pin_dock_preview_hovered: bool,
+    pub(in crate::settings_ui) pin_dock_snap_monitor: Option<rustpin_core::PhysicalRect>,
     pub(in crate::settings_ui) pin_menu_win: Option<slint::Weak<PinMenuWindow>>,
     pub(in crate::settings_ui) pin_menu_hwnd: Option<isize>,
     pub(in crate::settings_ui) pin_menu_shown: bool,
@@ -95,6 +103,16 @@ pub(in crate::settings_ui) enum PinWindowHandle {
 pub(in crate::settings_ui) struct PinSlot {
     pub(in crate::settings_ui) win: PinWindowHandle,
     pub(in crate::settings_ui) state: std::rc::Rc<RefCell<crate::pin::PinState>>,
+}
+
+pub(in crate::settings_ui) struct PinDockBarSlot {
+    #[cfg(target_os = "windows")]
+    pub(in crate::settings_ui) win: std::rc::Rc<crate::settings_ui::hosts::pin::WinPinDockBar>,
+    #[cfg(not(target_os = "windows"))]
+    pub(in crate::settings_ui) win: slint::Weak<PinDockWindow>,
+    pub(in crate::settings_ui) shown: bool,
+    pub(in crate::settings_ui) pin_ids: Vec<u64>,
+    pub(in crate::settings_ui) scale: f32,
 }
 
 pub(in crate::settings_ui) struct TranslateSlot {

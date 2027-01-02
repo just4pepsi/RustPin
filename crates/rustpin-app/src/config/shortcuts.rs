@@ -53,6 +53,7 @@ pub struct SystemShortcuts {
     pub undo: String,
     pub redo: String,
     pub select_all: String,
+    pub pin_dock: String,
     // 截图与标注
     pub toggle_snap: String,
     pub restore_selection: String,
@@ -82,6 +83,7 @@ impl Default for SystemShortcuts {
             undo: "Ctrl+Z".into(),
             redo: "Ctrl+Y".into(),
             select_all: "Ctrl+A".into(),
+            pin_dock: "D".into(),
             toggle_snap: "Tab".into(),
             restore_selection: "R".into(),
             repeat_selection: "Shift+R".into(),
@@ -237,6 +239,11 @@ pub const ALL_SHORTCUTS: &[ShortcutMeta] = &[
         label: "重做",
         scope: ShortcutScope::SystemCommon,
     },
+    ShortcutMeta {
+        id: "sys_pin_dock",
+        label: "图片贴边",
+        scope: ShortcutScope::SystemCommon,
+    },
     // 系统 · 截图与标注（11 项）
     ShortcutMeta {
         id: "sys_toggle_snap",
@@ -350,6 +357,7 @@ pub fn get_shortcut_value<'a>(cfg: &'a AppConfig, id: &str) -> Option<&'a str> {
         "sys_undo" => &cfg.sys_shortcuts.undo,
         "sys_redo" => &cfg.sys_shortcuts.redo,
         "sys_select_all" => &cfg.sys_shortcuts.select_all,
+        "sys_pin_dock" => &cfg.sys_shortcuts.pin_dock,
         "sys_toggle_snap" => &cfg.sys_shortcuts.toggle_snap,
         "sys_restore_selection" => &cfg.sys_shortcuts.restore_selection,
         "sys_repeat_selection" => &cfg.sys_shortcuts.repeat_selection,
@@ -392,6 +400,7 @@ pub fn set_shortcut_value(cfg: &mut AppConfig, id: &str, value: String) -> bool 
         "sys_undo" => &mut cfg.sys_shortcuts.undo,
         "sys_redo" => &mut cfg.sys_shortcuts.redo,
         "sys_select_all" => &mut cfg.sys_shortcuts.select_all,
+        "sys_pin_dock" => &mut cfg.sys_shortcuts.pin_dock,
         "sys_toggle_snap" => &mut cfg.sys_shortcuts.toggle_snap,
         "sys_restore_selection" => &mut cfg.sys_shortcuts.restore_selection,
         "sys_repeat_selection" => &mut cfg.sys_shortcuts.repeat_selection,

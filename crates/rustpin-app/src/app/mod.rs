@@ -314,6 +314,7 @@ pub(crate) fn run_app(config: AppConfig, launch_args: LaunchArgs) -> Result<(), 
         config.pin_border_width,
         config.pin_corner_radius,
         &config.pin_double_click,
+        &config.pin_top_edge_dock,
         config.pin_default_topmost,
     );
 

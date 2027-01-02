@@ -19,8 +19,8 @@ pub(super) const MENU_LOGICAL_W: f32 = 260.0;
 /// 计算贴图右键菜单的保底逻辑高度（与 `pin_menu.slint` 排版严格对齐）。
 pub(super) fn compute_pin_menu_logical_height(has_history: bool, image_tools_open: bool) -> f32 {
     // 外层窗口上下阴影留白 16 + menu-layout 上下内边距 12
-    // + 10 行固定菜单(300) + 3 条分隔线(27) + 12 处行间距(24) = 379，额外留 2px 抗舍入裁切。
-    let mut h = 381.0_f32;
+    // + 11 行固定菜单(330) + 3 条分隔线(27) + 13 处行间距(26) = 411，额外留 2px 抗舍入裁切。
+    let mut h = 413.0_f32;
     if has_history {
         h += 32.0;
     }
@@ -378,11 +378,11 @@ pub(super) fn hide_pin_menu_on_slint_thread() {
 }
 
 pub(super) fn show_pin_menu_at_screen_pos(id: u64, screen_x: i32, screen_y: i32) {
-    let Some((is_topmost, is_collapsed, opacity_pct)) = SLINT_CTX.with(|slot| {
+    let Some((is_topmost, is_collapsed, is_docked, opacity_pct)) = SLINT_CTX.with(|slot| {
         let borrow = slot.borrow();
         let entry = borrow.as_ref()?.pin_wins.get(&id)?;
         let st = entry.state.borrow();
-        Some((st.topmost, st.collapsed, st.opacity))
+        Some((st.topmost, st.collapsed, st.is_docked(), st.opacity))
     }) else {
         return;
     };
@@ -395,6 +395,9 @@ pub(super) fn show_pin_menu_at_screen_pos(id: u64, screen_x: i32, screen_y: i32)
     sync_palette(&menu.global::<Palette>());
     menu.set_is_topmost(is_topmost);
     menu.set_is_collapsed(is_collapsed);
+    menu.set_is_docked(is_docked);
+    let dock_key = crate::config::current_system_shortcuts().pin_dock;
+    menu.set_dock_shortcut(rustpin_platform::format_hotkey_display(&dock_key).into());
     menu.set_opacity_percent(i32::from(opacity_pct));
     menu.set_has_history(crate::pin::has_closed_history());
     menu.set_image_tools_open(false);

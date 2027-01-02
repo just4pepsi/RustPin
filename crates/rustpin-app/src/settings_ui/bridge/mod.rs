@@ -5,7 +5,7 @@ mod dispatch;
 mod win32;
 
 pub(in crate::settings_ui) use commands::{
-    PinSlot, PinWindowHandle, SlintUiCtx, TranslateSlot, UiCmd,
+    PinDockBarSlot, PinSlot, PinWindowHandle, SlintUiCtx, TranslateSlot, UiCmd,
 };
 
 use std::collections::HashMap;
@@ -761,6 +761,12 @@ fn init_slint_ctx_on_current_thread() {
             record_result_win: None,
             record_result_path: std::rc::Rc::new(RefCell::new(None)),
             pin_wins: HashMap::new(),
+            pin_dock_bars: HashMap::new(),
+            pin_dock_preview: None,
+            pin_dock_hide_timer: slint::Timer::default(),
+            pin_dock_bar_hovered: false,
+            pin_dock_preview_hovered: false,
+            pin_dock_snap_monitor: None,
             pin_menu_win: None,
             pin_menu_hwnd: None,
             pin_menu_shown: false,

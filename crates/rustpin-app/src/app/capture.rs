@@ -75,6 +75,7 @@ pub(super) fn complete_capture_on_main_thread() {
                 c.config.pin_border_width,
                 c.config.pin_corner_radius,
                 &c.config.pin_double_click,
+                &c.config.pin_top_edge_dock,
                 c.config.pin_default_topmost,
             );
         }

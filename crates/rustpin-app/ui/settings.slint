@@ -30,6 +30,7 @@ import {
 } from "components/quick_translate/quick_translate_chat.slint";
 import { RecordResultWindow } from "windows/record_result_window.slint";
 import { PinWindow } from "windows/pin_window.slint";
+import { PinDockTabItem, PinDockWindow } from "floating/pin_dock.slint";
 import { PinMenuWindow } from "floating/pin_menu.slint";
 import {
     RecordBarSlot,
@@ -64,6 +65,8 @@ export {
     TranslateSessionItem,
     RecordResultWindow,
     PinWindow,
+    PinDockTabItem,
+    PinDockWindow,
     PinMenuWindow,
     RecordBarSlot,
     RecordBarWindow,
@@ -157,6 +160,8 @@ export component SettingsWindow inherits Window {
     in-out property <int> notification-mode-index: 2;
     in-out property <bool> show-shortcut-guide: true;
     in-out property <bool> capture-cursor: false;
+    in-out property <int> pin-double-click-index: 4;
+    in-out property <int> pin-top-edge-dock-index: 0;
     in-out property <string> data-dir-display: "";
 
     // 保存
@@ -577,6 +582,8 @@ export component SettingsWindow inherits Window {
                 notification-mode-index <=> root.notification-mode-index;
                 show-shortcut-guide <=> root.show-shortcut-guide;
                 capture-cursor <=> root.capture-cursor;
+                pin-double-click-index <=> root.pin-double-click-index;
+                pin-top-edge-dock-index <=> root.pin-top-edge-dock-index;
                 config-bool-changed(k, v) => { root.config-bool-changed(k, v); }
                 config-index-changed(k, v) => { root.config-index-changed(k, v); }
                 preview-notification => { root.preview-notification(); }

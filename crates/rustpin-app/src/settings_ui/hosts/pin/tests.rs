@@ -126,3 +126,52 @@ fn pin_menu_rect_supports_negative_secondary_monitor() {
     assert!(rect.y >= 0);
     assert!(rect.bottom() <= 1080);
 }
+
+#[test]
+fn pin_dock_bar_is_top_centered_and_preview_clamps_to_monitor() {
+    use super::dock::{
+        compute_dock_bar_rect, compute_dock_preview_pos, compute_tab_center_x,
+        find_monitor_for_point, is_cursor_in_top_capsule_zone,
+    };
+    use rustpin_core::MonitorInfo;
+
+    let monitors = [
+        MonitorInfo {
+            id: 0,
+            name: "Primary".into(),
+            bounds: PhysicalRect::from_ltrb(0, 0, 2560, 1440),
+            dpi: 144, // 1.5x
+            is_primary: true,
+        },
+        MonitorInfo {
+            id: 1,
+            name: "Left".into(),
+            bounds: PhysicalRect::from_ltrb(-1920, 0, 0, 1080),
+            dpi: 96, // 1.0x
+            is_primary: false,
+        },
+    ];
+
+    let (m_left, s_left) = find_monitor_for_point(-500, 400, &monitors);
+    assert_eq!(m_left, monitors[1].bounds);
+    assert!((s_left - 1.0).abs() < 1e-3);
+
+    let bar = compute_dock_bar_rect(monitors[0].bounds, 1.5, 3, false);
+    assert_eq!(bar.y, 0);
+    assert!(((bar.x + bar.width as i32 / 2) - 1280).abs() <= 1);
+
+    let cx0 = compute_tab_center_x(bar, 1.5, 0);
+    let cx2 = compute_tab_center_x(bar, 1.5, 2);
+    assert!(cx2 > cx0);
+
+    // 预览图贴近左边缘时自动夹紧在显示器内
+    let (px, py) = compute_dock_preview_pos(monitors[1].bounds, 1.0, -1910, 18, 400, 300, 12);
+    assert!(px >= -1920);
+    assert!(px + 400 <= 0);
+    assert!(py >= 0);
+
+    // 仅鼠标指针进入顶部居中胶囊区才触发吸附；屏幕左上角或下方位置均不触发
+    assert!(is_cursor_in_top_capsule_zone(1280, 10, bar, 1.5));
+    assert!(!is_cursor_in_top_capsule_zone(1280, 120, bar, 1.5));
+    assert!(!is_cursor_in_top_capsule_zone(100, 10, bar, 1.5));
+}

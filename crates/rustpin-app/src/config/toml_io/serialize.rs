@@ -34,6 +34,10 @@ impl AppConfig {
             escape_toml(&self.pin_double_click)
         ));
         out.push_str(&format!(
+            "pin_top_edge_dock = \"{}\"\n",
+            escape_toml(&self.pin_top_edge_dock)
+        ));
+        out.push_str(&format!(
             "pin_default_topmost = {}\n",
             self.pin_default_topmost
         ));
@@ -463,12 +467,13 @@ impl AppConfig {
         let sc = &self.sys_shortcuts;
         let dsc = &default_cfg.sys_shortcuts;
         // 仅写入与默认值不同的系统快捷键（含用户主动清空为 "" 的项）；全部为默认时省略整个分表。
-        let sys_hotkeys: [(&str, &str, &str); 22] = [
+        let sys_hotkeys: [(&str, &str, &str); 23] = [
             ("copy", &sc.copy, &dsc.copy),
             ("save", &sc.save, &dsc.save),
             ("undo", &sc.undo, &dsc.undo),
             ("redo", &sc.redo, &dsc.redo),
             ("select_all", &sc.select_all, &dsc.select_all),
+            ("pin_dock", &sc.pin_dock, &dsc.pin_dock),
             ("toggle_snap", &sc.toggle_snap, &dsc.toggle_snap),
             (
                 "restore_selection",

@@ -164,6 +164,7 @@ impl AppController {
             next.pin_border_width,
             next.pin_corner_radius,
             &next.pin_double_click,
+            &next.pin_top_edge_dock,
             next.pin_default_topmost,
         );
         // 注意：设置页回调可能已提前更新全局 AppearanceState，因此需同时比对配置快照，

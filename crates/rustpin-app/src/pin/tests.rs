@@ -177,3 +177,12 @@ fn pin_max_zoom_scale_caps_large_frames_and_allows_small_cards() {
     let st_large = PinState::new(large, PinPrefs::default());
     assert!((st_large.max_zoom_scale() - (3200.0 / 1920.0)).abs() < 1e-3);
 }
+
+#[test]
+fn dock_color_picker_prefers_unused_and_balances_overflow() {
+    assert_eq!(pick_dock_color_index(&[]), 0);
+    assert_eq!(pick_dock_color_index(&[0, 1]), 2);
+    assert_eq!(pick_dock_color_index(&[0, 2]), 1);
+    let all: Vec<usize> = (0..DOCK_TAB_PALETTE.len()).collect();
+    assert_eq!(pick_dock_color_index(&all), 0);
+}

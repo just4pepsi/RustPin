@@ -16,7 +16,7 @@ const WM_MOUSELEAVE: u32 = 0x02A3;
 
 use super::dcomp::{TIMER_REFINE_CHROME, WIN_PIN_IDS};
 use super::{
-    close_pin_on_slint_thread, execute_pin_action, hide_pin_menu_on_slint_thread,
+    close_pin_on_slint_thread, dock, execute_pin_action, hide_pin_menu_on_slint_thread,
     show_pin_menu_at_screen_pos,
 };
 use crate::settings_ui::bridge::{PinWindowHandle, SLINT_CTX};
@@ -86,20 +86,25 @@ pub(super) unsafe extern "system" fn pin_wnd_proc(
         }
         WM_LBUTTONDOWN => {
             hide_pin_menu_on_slint_thread();
+            dock::begin_drag_monitor_cache();
             let _ = SetFocus(hwnd);
             SetCapture(hwnd);
             let mut pt = POINT::default();
             let _ = GetCursorPos(&mut pt);
-            with_dcomp_pin(id, |win, _| {
+            with_dcomp_pin(id, |win, st| {
                 let r = win.physical_rect();
                 *win.drag_origin.borrow_mut() = Some((pt, POINT { x: r.x, y: r.y }));
+                *win.drag_start_center.borrow_mut() = st.borrow().center_point();
             });
             LRESULT(0)
         }
         WM_MOUSEMOVE => {
+            let mut hover_entered = false;
+            let mut drag_moved: Option<(i32, i32, i32, i32)> = None;
             with_dcomp_pin(id, |win, st| {
                 if !*win.hovered.borrow() {
                     *win.hovered.borrow_mut() = true;
+                    hover_entered = true;
                     let mut tme = TRACKMOUSEEVENT {
                         cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
                         dwFlags: TME_LEAVE,
@@ -113,51 +118,66 @@ pub(super) unsafe extern "system" fn pin_wnd_proc(
                 if let Some((start_cursor, start_pos)) = drag {
                     let mut pt = POINT::default();
                     if GetCursorPos(&mut pt).is_ok() {
-                        let nx = start_pos.x + (pt.x - start_cursor.x);
-                        let ny = start_pos.y + (pt.y - start_cursor.y);
+                        let dx = pt.x - start_cursor.x;
+                        let dy = pt.y - start_cursor.y;
+                        let nx = start_pos.x + dx;
+                        let ny = start_pos.y + dy;
                         win.move_to_pos(nx, ny);
                         let mut rect = win.physical_rect();
                         rect.x = nx;
                         rect.y = ny;
                         st.borrow_mut().moved_to(rect);
+                        drag_moved = Some((dx, dy, pt.x, pt.y));
                     }
                 }
             });
+            if hover_entered {
+                dock::notify_preview_pin_hover_changed(id, true);
+            }
+            if let Some((dx, dy, cx, cy)) = drag_moved {
+                dock::maybe_detach_preview_on_drag(id, dx, dy);
+                dock::update_drag_top_edge_snap(id, cx, cy);
+            }
             LRESULT(0)
         }
         WM_MOUSELEAVE => {
+            let mut left = false;
             with_dcomp_pin(id, |win, st| {
                 if *win.hovered.borrow() {
                     *win.hovered.borrow_mut() = false;
+                    left = true;
                     win.commit_chrome_refine(&st.borrow());
                 }
             });
+            if left {
+                dock::notify_preview_pin_hover_changed(id, false);
+            }
             LRESULT(0)
         }
         WM_LBUTTONUP => {
             if GetCapture() == hwnd {
                 let _ = ReleaseCapture();
             }
-            with_dcomp_pin(id, |win, _| {
-                *win.drag_origin.borrow_mut() = None;
-            });
+            let pre_drag_center = with_dcomp_pin(id, |win, _| {
+                let had_drag = win.drag_origin.borrow_mut().take().is_some();
+                had_drag.then(|| *win.drag_start_center.borrow())
+            })
+            .flatten();
+            if let Some(center) = pre_drag_center {
+                let _ = dock::finish_drag_top_edge_snap(id, center);
+            }
             LRESULT(0)
         }
         WM_LBUTTONDBLCLK => {
             hide_pin_menu_on_slint_thread();
             match crate::pin::current_prefs().double_click {
-                crate::pin::PinDoubleClick::Close => close_pin_on_slint_thread(id),
-                crate::pin::PinDoubleClick::Reset => {
-                    with_dcomp_pin(id, |win, st| {
-                        let mut s = st.borrow_mut();
-                        s.scale = 1.0;
-                        s.opacity = crate::pin::MAX_PIN_OPACITY;
-                        s.collapsed = false;
-                        win.update_image(&s);
-                        win.update_chrome(&s);
-                        win.apply_rect_fast(&s, false);
-                    });
+                crate::pin::PinDoubleClick::Copy => execute_pin_action(id, "copy"),
+                crate::pin::PinDoubleClick::CopyAndClose => {
+                    execute_pin_action(id, "copy");
+                    close_pin_on_slint_thread(id);
                 }
+                crate::pin::PinDoubleClick::Close => close_pin_on_slint_thread(id),
+                crate::pin::PinDoubleClick::Dock => execute_pin_action(id, "dock"),
                 crate::pin::PinDoubleClick::None => {}
             }
             LRESULT(0)
@@ -230,6 +250,10 @@ pub(super) unsafe extern "system" fn pin_wnd_proc(
             }
             if crate::config::matches_system_key(&sc.translate, vk, ctrl, false, shift) {
                 execute_pin_action(id, "translate");
+                return LRESULT(0);
+            }
+            if crate::config::matches_system_key(&sc.pin_dock, vk, ctrl, false, shift) {
+                execute_pin_action(id, "dock");
                 return LRESULT(0);
             }
             match (vk as u8, ctrl, shift) {

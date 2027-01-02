@@ -6,6 +6,7 @@ import {
     SettingRow,
     ToggleSwitch,
 } from "../components/common.slint";
+import { FlatComboBox } from "../components/inputs.slint";
 
 // Tab 0: 系统
 export component SystemPage inherits ScrollView {
@@ -20,6 +21,8 @@ export component SystemPage inherits ScrollView {
     in-out property <int> notification-mode-index: 2;
     in-out property <bool> show-shortcut-guide: true;
     in-out property <bool> capture-cursor: false;
+    in-out property <int> pin-double-click-index: 4;
+    in-out property <int> pin-top-edge-dock-index: 0;
 
     callback config-bool-changed(string, bool);
     callback config-index-changed(string, int);
@@ -71,6 +74,34 @@ export component SystemPage inherits ScrollView {
                 ToggleSwitch {
                     checked <=> root.capture-cursor;
                     toggled(v) => { root.config-bool-changed("capture_cursor", v); }
+                }
+            }
+        }
+
+        SectionCard {
+            title: "贴图交互";
+
+            SettingRow {
+                title: "双击贴图行为";
+                title-tooltip: "设置左键双击悬浮贴图时的动作：支持无操作、图片贴边（收起到屏幕顶部居中色块，悬停预览、拖拽恢复）、复制图片、复制并关闭、关闭图片";
+
+                FlatComboBox {
+                    width: 148px;
+                    model: ["无", "图片贴边", "复制图片", "复制并关闭", "关闭图片"];
+                    current-index <=> root.pin-double-click-index;
+                    selected(idx) => { root.config-index-changed("pin_double_click", idx); }
+                }
+            }
+
+            SettingRow {
+                title: "拖至顶边自动收起";
+                title-tooltip: "设为「吸附」后，将贴图拖动到当前屏幕顶部边缘并松手即可自动收起到顶边多色停靠栏，悬停色块预览、拖拽脱离恢复";
+                divider: false;
+
+                SegmentGroup {
+                    labels: ["无", "吸附"];
+                    current-index <=> root.pin-top-edge-dock-index;
+                    selected(idx) => { root.config-index-changed("pin_top_edge_dock", idx); }
                 }
             }
         }

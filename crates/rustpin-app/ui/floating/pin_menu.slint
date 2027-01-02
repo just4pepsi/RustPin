@@ -115,6 +115,8 @@ export component PinMenuWindow inherits Window {
 
     in-out property <bool> is-topmost: true;
     in-out property <bool> is-collapsed: false;
+    in-out property <bool> is-docked: false;
+    in-out property <string> dock-shortcut: "D";
     in-out property <int> opacity-percent: 100;
     in-out property <bool> has-history: false;
     in-out property <bool> image-tools-open: false;
@@ -287,6 +289,12 @@ export component PinMenuWindow inherits Window {
                 PinMenuRow {
                     label: root.is-collapsed ? "展开原尺寸" : "折叠为缩略图";
                     clicked => { root.action("collapse"); }
+                }
+
+                PinMenuRow {
+                    label: root.is-docked ? "取消图片贴边" : "图片贴边";
+                    shortcut: root.dock-shortcut;
+                    clicked => { root.action("dock"); }
                 }
 
                 PinMenuDivider { }

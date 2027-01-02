@@ -304,6 +304,18 @@ pub(in crate::settings_ui) fn apply_config_to_ui(win: &SettingsWindow, cfg: &App
     );
     win.set_show_shortcut_guide(cfg.show_shortcut_guide);
     win.set_capture_cursor(cfg.capture_cursor);
+    win.set_pin_double_click_index(match cfg.pin_double_click.as_str() {
+        "none" => 0,
+        "dock" => 1,
+        "copy" => 2,
+        "copy_and_close" => 3,
+        _ => 4,
+    });
+    win.set_pin_top_edge_dock_index(if cfg.pin_top_edge_dock == "snap" {
+        1
+    } else {
+        0
+    });
     win.set_data_dir_display(AppConfig::app_data_dir().to_string_lossy().as_ref().into());
 
     // 保存
@@ -554,7 +566,7 @@ pub(in crate::settings_ui) fn sync_shortcuts_to_ui(win: &SettingsWindow, cfg: &A
             &cfg.hotkey_quick_translate,
         ),
     ];
-    let sys_common_rows: [(&str, &str, &str, &str); 5] = [
+    let sys_common_rows: [(&str, &str, &str, &str); 6] = [
         ("sys_select_all", "全选", "", &sc.select_all),
         (
             "sys_copy",
@@ -565,6 +577,12 @@ pub(in crate::settings_ui) fn sync_shortcuts_to_ui(win: &SettingsWindow, cfg: &A
         ("sys_save", "保存", "", &sc.save),
         ("sys_undo", "撤销", "", &sc.undo),
         ("sys_redo", "重做", "", &sc.redo),
+        (
+            "sys_pin_dock",
+            "图片贴边",
+            "贴图获得焦点时按此键快速收起到屏幕顶部居中色块或取消贴边",
+            &sc.pin_dock,
+        ),
     ];
     let sys_capture_rows: [(&str, &str, &str, &str); 11] = [
         (

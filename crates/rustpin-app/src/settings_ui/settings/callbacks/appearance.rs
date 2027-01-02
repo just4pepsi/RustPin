@@ -236,6 +236,7 @@ pub(in crate::settings_ui::settings) fn bind_appearance_callbacks(
                 cfg.pin_border_width,
                 cfg.pin_corner_radius,
                 &cfg.pin_double_click,
+                &cfg.pin_top_edge_dock,
                 cfg.pin_default_topmost,
             );
             let cloned = cfg.clone();
@@ -263,6 +264,7 @@ pub(in crate::settings_ui::settings) fn bind_appearance_callbacks(
                 cfg.pin_border_width,
                 cfg.pin_corner_radius,
                 &cfg.pin_double_click,
+                &cfg.pin_top_edge_dock,
                 cfg.pin_default_topmost,
             );
             let cloned = cfg.clone();
@@ -483,6 +485,7 @@ pub(in crate::settings_ui::settings) fn bind_appearance_callbacks(
                 cfg.pin_border_width,
                 cfg.pin_corner_radius,
                 &cfg.pin_double_click,
+                &cfg.pin_top_edge_dock,
                 cfg.pin_default_topmost,
             );
             let icon_key = cfg.app_icon.clone();

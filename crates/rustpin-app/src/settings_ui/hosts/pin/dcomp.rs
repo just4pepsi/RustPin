@@ -194,6 +194,8 @@ pub(in crate::settings_ui) struct DCompPinWindow {
     pub(super) hovered: RefCell<bool>,
     /// 拖拽起点（屏幕鼠标坐标与窗口初始左上角）。
     pub(super) drag_origin: RefCell<Option<(POINT, POINT)>>,
+    /// 拖拽开始前的贴图中心坐标（用于拖到顶边自动收起后保留原位恢复点）。
+    pub(super) drag_start_center: RefCell<(i32, i32)>,
     pub(super) visible: RefCell<bool>,
 }
 
@@ -298,6 +300,7 @@ impl DCompPinWindow {
             chrome_size: RefCell::new(SIZE { cx: 1, cy: 1 }),
             hovered: RefCell::new(false),
             drag_origin: RefCell::new(None),
+            drag_start_center: RefCell::new(st.center_point()),
             visible: RefCell::new(false),
         };
         win.update_content(st);
@@ -331,6 +334,7 @@ impl DCompPinWindow {
     }
 
     pub(in crate::settings_ui) fn hide(&self) {
+        *self.hovered.borrow_mut() = false;
         if *self.visible.borrow() {
             *self.visible.borrow_mut() = false;
             unsafe {

@@ -289,6 +289,9 @@ fn dispatch_settings_cmd(cmd: UiCmd) {
                 sync_palette(&rr.global::<Palette>());
                 apply_window_dark_titlebar(rr.window(), dark);
             }
+            slint::Timer::single_shot(std::time::Duration::ZERO, || {
+                crate::settings_ui::hosts::pin::refresh_all_dock_bars_theme_on_slint_thread();
+            });
             if let Some(pm) = ctx.pin_menu_win.as_ref().and_then(|wk| wk.upgrade()) {
                 pm.set_dark_mode(dark);
                 sync_palette(&pm.global::<Palette>());

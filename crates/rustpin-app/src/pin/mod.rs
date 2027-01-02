@@ -83,9 +83,51 @@ impl Drop for PinSaveDialogGuard {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PinDoubleClick {
-    Close,
-    Reset,
     None,
+    Dock,
+    Copy,
+    CopyAndClose,
+    Close,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PinTopEdgeBehavior {
+    None,
+    Snap,
+}
+
+/// 贴图停靠栏循环色板（绿 / 红 / 青蓝 / 琥珀 / 紫 / 粉，兼顾浅色与深色桌面辨识度）。
+pub(crate) const DOCK_TAB_PALETTE: [Rgba; 6] = [
+    Rgba::new(0x22, 0xC5, 0x5E, 0xFF),
+    Rgba::new(0xEF, 0x44, 0x44, 0xFF),
+    Rgba::new(0x0E, 0xA5, 0xE9, 0xFF),
+    Rgba::new(0xF5, 0x9E, 0x0B, 0xFF),
+    Rgba::new(0x8B, 0x5C, 0xF6, 0xFF),
+    Rgba::new(0xEC, 0x48, 0x99, 0xFF),
+];
+
+/// 为新贴边贴图挑选颜色索引：优先分配同屏尚未占用的色槽，全部占用后选择出现次数最少者。
+pub(crate) fn pick_dock_color_index(used_indices: &[usize]) -> usize {
+    let mut counts = [0usize; DOCK_TAB_PALETTE.len()];
+    for &idx in used_indices {
+        counts[idx % DOCK_TAB_PALETTE.len()] += 1;
+    }
+    counts
+        .iter()
+        .enumerate()
+        .min_by_key(|&(idx, &count)| (count, idx))
+        .map(|(idx, _)| idx)
+        .unwrap_or(0)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PinDockState {
+    Floating,
+    Docked {
+        monitor_bounds: PhysicalRect,
+        color_index: usize,
+        restore_center: (i32, i32),
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -95,6 +137,7 @@ pub(crate) struct PinPrefs {
     pub border_width: u8,
     pub corner_radius: u8,
     pub double_click: PinDoubleClick,
+    pub top_edge_behavior: PinTopEdgeBehavior,
     pub default_topmost: bool,
 }
 
@@ -106,6 +149,7 @@ impl Default for PinPrefs {
             border_width: 1,
             corner_radius: 0,
             double_click: PinDoubleClick::Close,
+            top_edge_behavior: PinTopEdgeBehavior::None,
             default_topmost: true,
         }
     }
@@ -176,6 +220,9 @@ pub(crate) struct PinState {
     pub topmost: bool,
     pub prefs: PinPrefs,
     pub ctrl_held: bool,
+    pub dock_state: PinDockState,
+    /// 处于顶边悬停预览时的缩略图最长边上限（物理像素）；非预览态为 `None`。
+    pub dock_preview_max_px: Option<u32>,
     /// 锁定内容中心（物理坐标，允许半像素），阴影和边框不参与定位。
     anchor_center: (f64, f64),
 }
@@ -194,8 +241,25 @@ impl PinState {
             topmost: prefs.default_topmost,
             prefs,
             ctrl_held: false,
+            dock_state: PinDockState::Floating,
+            dock_preview_max_px: None,
             anchor_center,
         }
+    }
+
+    pub(crate) fn is_docked(&self) -> bool {
+        matches!(self.dock_state, PinDockState::Docked { .. })
+    }
+
+    pub(crate) fn center_point(&self) -> (i32, i32) {
+        (
+            self.anchor_center.0.round() as i32,
+            self.anchor_center.1.round() as i32,
+        )
+    }
+
+    pub(crate) fn set_center(&mut self, cx: i32, cy: i32) {
+        self.anchor_center = (f64::from(cx), f64::from(cy));
     }
 
     /// 贴图最大允许缩放倍率：小图可放大至 5×，大图限制最长边不超过 3200px（且不低于原始尺寸 1×），
@@ -240,7 +304,11 @@ impl PinState {
     fn display_image_size(&self) -> (i32, i32) {
         let w = self.frame.width();
         let h = self.frame.height();
-        let scale = if self.collapsed {
+        let scale = if let Some(max_edge) = self.dock_preview_max_px {
+            (max_edge as f32 / w.max(h).max(1) as f32)
+                .min(self.scale)
+                .min(1.0)
+        } else if self.collapsed {
             (THUMBNAIL_MAX_PX as f32 / w.max(h) as f32).min(1.0)
         } else {
             self.scale
@@ -315,13 +383,14 @@ pub(crate) fn archive_closed_pin(frame: &CapturedFrame, origin: PhysicalPoint) {
     }
 }
 
-/// 同步设置中心的贴图偏好（外观卡片、边框颜色/粗细/圆角、双击行为、默认置顶），并实时刷新所有已打开的贴图外观。
+/// 同步设置中心的贴图偏好（外观卡片、边框颜色/粗细/圆角、双击行为、顶边吸附、默认置顶），并实时刷新所有已打开的贴图外观。
 pub fn apply_pin_preferences(
     card_style: &str,
     border_color: &str,
     border_width: u8,
     corner_radius: u8,
     double_click: &str,
+    top_edge_dock: &str,
     default_topmost: bool,
 ) {
     let parsed_border = if border_color.trim().is_empty() {
@@ -335,9 +404,15 @@ pub fn apply_pin_preferences(
         border_width: border_width.min(6),
         corner_radius: corner_radius.min(100),
         double_click: match double_click {
-            "reset" => PinDoubleClick::Reset,
             "none" => PinDoubleClick::None,
+            "dock" => PinDoubleClick::Dock,
+            "copy" => PinDoubleClick::Copy,
+            "copy_and_close" => PinDoubleClick::CopyAndClose,
             _ => PinDoubleClick::Close,
+        },
+        top_edge_behavior: match top_edge_dock {
+            "snap" => PinTopEdgeBehavior::Snap,
+            _ => PinTopEdgeBehavior::None,
         },
         default_topmost,
     };

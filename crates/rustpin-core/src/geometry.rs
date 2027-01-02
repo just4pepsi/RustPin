@@ -11,7 +11,7 @@ impl PhysicalPoint {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct PhysicalRect {
     pub x: i32,
     pub y: i32,

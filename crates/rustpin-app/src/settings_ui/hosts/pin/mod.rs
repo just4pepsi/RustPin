@@ -11,6 +11,9 @@ mod dcomp;
 #[cfg(target_os = "windows")]
 mod dcomp_wndproc;
 mod display;
+mod dock;
+#[cfg(target_os = "windows")]
+mod dock_win;
 mod menu;
 #[cfg(target_os = "windows")]
 mod native;
@@ -20,6 +23,9 @@ mod tests;
 #[cfg(target_os = "windows")]
 pub(in crate::settings_ui) use dcomp::DCompPinWindow;
 use display::*;
+pub(in crate::settings_ui) use dock::refresh_all_dock_bars_theme_on_slint_thread;
+#[cfg(target_os = "windows")]
+pub(in crate::settings_ui) use dock_win::WinPinDockBar;
 use menu::{
     hide_pin_menu_on_slint_thread, show_pin_menu_at_screen_pos, show_pin_menu_on_slint_thread,
 };
@@ -45,6 +51,10 @@ pub(super) fn close_pin_on_slint_thread(id: u64) {
     });
     if let Some(entry) = removed {
         let st = entry.state.borrow();
+        let docked_monitor = match st.dock_state {
+            crate::pin::PinDockState::Docked { monitor_bounds, .. } => Some(monitor_bounds),
+            crate::pin::PinDockState::Floating => None,
+        };
         let m = st.metrics();
         let origin = {
             let rect = st.window_rect();
@@ -75,11 +85,13 @@ pub(super) fn close_pin_on_slint_thread(id: u64) {
         drop(st);
         // drop `entry` 会在释放 SLINT_CTX 借用后销毁底层 HWND。
         drop(entry);
+        dock::cleanup_dock_after_pin_closed(id, docked_monitor);
         crate::memory::reclaim_after_transient_close();
     }
 }
 
 fn request_pin_annotate(id: u64) {
+    dock::undock_pin_on_slint_thread(id, true);
     SLINT_CTX.with(|slot| {
         let borrow = slot.borrow();
         let Some(entry) = borrow.as_ref().and_then(|c| c.pin_wins.get(&id)) else {
@@ -111,6 +123,9 @@ pub(super) fn execute_pin_action(id: u64, action: &str) {
         "annotate" => {
             hide_pin_menu_on_slint_thread();
             request_pin_annotate(id);
+        }
+        "dock" => {
+            dock::toggle_pin_dock_on_slint_thread(id);
         }
         "save" => {
             hide_pin_menu_on_slint_thread();
@@ -361,12 +376,26 @@ pub(in crate::settings_ui) fn spawn_pin_on_slint_thread(
     let title = format!("RustPin.Pin.{id}");
     win.set_win_title(title.clone().into());
 
-    win.on_drag_started(|| {
-        hide_pin_menu_on_slint_thread();
+    win.on_hover_changed(move |hovered| {
+        dock::notify_preview_pin_hover_changed(id, hovered);
     });
+    let drag_start_center = std::rc::Rc::new(RefCell::new(state_rc.borrow().center_point()));
+    let drag_accum = std::rc::Rc::new(RefCell::new((0i32, 0i32)));
+    {
+        let st_rc = state_rc.clone();
+        let start_center = drag_start_center.clone();
+        let accum = drag_accum.clone();
+        win.on_drag_started(move || {
+            hide_pin_menu_on_slint_thread();
+            dock::begin_drag_monitor_cache();
+            *start_center.borrow_mut() = st_rc.borrow().center_point();
+            *accum.borrow_mut() = (0, 0);
+        });
+    }
     {
         let weak = win.as_weak();
         let st_rc = state_rc.clone();
+        let accum = drag_accum.clone();
         win.on_drag_moved(move |dx_l, dy_l| {
             if let Some(w) = weak.upgrade() {
                 let scale = w.window().scale_factor().max(1.0);
@@ -379,27 +408,46 @@ pub(in crate::settings_ui) fn spawn_pin_on_slint_thread(
                     st_rc.borrow_mut().moved_to(rect);
                     w.window()
                         .set_position(slint::PhysicalPosition::new(rect.x, rect.y));
+                    let total = {
+                        let mut a = accum.borrow_mut();
+                        a.0 += dx;
+                        a.1 += dy;
+                        *a
+                    };
+                    dock::maybe_detach_preview_on_drag(id, total.0, total.1);
+                    #[cfg(target_os = "windows")]
+                    {
+                        let mut pt = windows::Win32::Foundation::POINT::default();
+                        if unsafe {
+                            windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut pt).is_ok()
+                        } {
+                            dock::update_drag_top_edge_snap(id, pt.x, pt.y);
+                        }
+                    }
+                    #[cfg(not(target_os = "windows"))]
+                    dock::update_drag_top_edge_snap(id, rect.x + rect.width as i32 / 2, rect.y);
                 }
             }
         });
     }
     {
-        let weak = win.as_weak();
-        let st_rc = state_rc.clone();
+        let start_center = drag_start_center;
+        win.on_drag_ended(move || {
+            let center = *start_center.borrow();
+            let _ = dock::finish_drag_top_edge_snap(id, center);
+        });
+    }
+    {
         win.on_double_clicked(move || {
             hide_pin_menu_on_slint_thread();
             match crate::pin::current_prefs().double_click {
-                crate::pin::PinDoubleClick::Close => close_pin_on_slint_thread(id),
-                crate::pin::PinDoubleClick::Reset => {
-                    let mut st = st_rc.borrow_mut();
-                    st.scale = 1.0;
-                    st.opacity = crate::pin::MAX_PIN_OPACITY;
-                    st.collapsed = false;
-                    if let Some(w) = weak.upgrade() {
-                        w.set_card_opacity(st.effective_opacity());
-                        apply_rect(&w, st.window_rect());
-                    }
+                crate::pin::PinDoubleClick::Copy => execute_pin_action(id, "copy"),
+                crate::pin::PinDoubleClick::CopyAndClose => {
+                    execute_pin_action(id, "copy");
+                    close_pin_on_slint_thread(id);
                 }
+                crate::pin::PinDoubleClick::Close => close_pin_on_slint_thread(id),
+                crate::pin::PinDoubleClick::Dock => execute_pin_action(id, "dock"),
                 crate::pin::PinDoubleClick::None => {}
             }
         });
@@ -487,6 +535,10 @@ pub(in crate::settings_ui) fn spawn_pin_on_slint_thread(
             }
             if crate::config::matches_system_key(&sc.translate, vk, ctrl, false, shift) {
                 execute_pin_action(id, "translate");
+                return;
+            }
+            if crate::config::matches_system_key(&sc.pin_dock, vk, ctrl, false, shift) {
+                execute_pin_action(id, "dock");
                 return;
             }
         }
@@ -622,21 +674,28 @@ pub(in crate::settings_ui) fn set_all_pins_hidden_on_slint_thread(hidden: bool) 
     if hidden {
         hide_pin_menu_on_slint_thread();
     }
-    let handles: Vec<PinWindowHandle> = SLINT_CTX.with(|slot| {
+    let handles: Vec<(PinWindowHandle, bool)> = SLINT_CTX.with(|slot| {
         let borrow = slot.borrow();
         let Some(ctx) = borrow.as_ref() else {
             return Vec::new();
         };
         ctx.pin_wins
             .values()
-            .map(|entry| match &entry.win {
-                #[cfg(target_os = "windows")]
-                PinWindowHandle::DComp(w) => PinWindowHandle::DComp(w.clone()),
-                PinWindowHandle::Slint(w) => PinWindowHandle::Slint(w.clone()),
+            .map(|entry| {
+                let handle = match &entry.win {
+                    #[cfg(target_os = "windows")]
+                    PinWindowHandle::DComp(w) => PinWindowHandle::DComp(w.clone()),
+                    PinWindowHandle::Slint(w) => PinWindowHandle::Slint(w.clone()),
+                };
+                (handle, entry.state.borrow().is_docked())
             })
             .collect()
     });
-    for handle in handles {
+    for (handle, is_docked) in handles {
+        if !hidden && is_docked {
+            // 已贴边收起的贴图在恢复全部贴图时保持收起，仅恢复其顶部停靠栏。
+            continue;
+        }
         match handle {
             #[cfg(target_os = "windows")]
             PinWindowHandle::DComp(win) => {
@@ -657,6 +716,7 @@ pub(in crate::settings_ui) fn set_all_pins_hidden_on_slint_thread(hidden: bool) 
             }
         }
     }
+    dock::set_all_dock_bars_hidden(hidden);
 }
 
 /// 在系统保存对话框打开期间临时将置顶贴图降至普通窗口层（`HWND_NOTOPMOST`），

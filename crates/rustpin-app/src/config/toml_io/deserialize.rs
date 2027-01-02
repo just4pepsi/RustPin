@@ -178,8 +178,17 @@ impl AppConfig {
                 }
                 "pin_double_click" => {
                     let s = unescape_toml(val);
-                    if matches!(s.as_str(), "close" | "reset" | "none") {
+                    if matches!(
+                        s.as_str(),
+                        "none" | "dock" | "copy" | "copy_and_close" | "close"
+                    ) {
                         cfg.pin_double_click = s;
+                    }
+                }
+                "pin_top_edge_dock" => {
+                    let s = unescape_toml(val);
+                    if matches!(s.as_str(), "none" | "snap") {
+                        cfg.pin_top_edge_dock = s;
                     }
                 }
                 "pin_default_topmost" => {
@@ -735,6 +744,7 @@ fn apply_system_shortcuts_table_value(
     let sc = &mut cfg.sys_shortcuts;
     match key {
         "copy" => sc.copy = value,
+        "pin_dock" => sc.pin_dock = value,
         // 已移除独立 copy_text 系统快捷键，静默忽略以兼容旧配置
         "copy_text" => {}
         "save" => sc.save = value,
