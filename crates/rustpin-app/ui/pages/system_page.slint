@@ -1,6 +1,8 @@
 import { ScrollView } from "std-widgets.slint";
 import {
+    ActionButton,
     SectionCard,
+    SegmentGroup,
     SettingRow,
     ToggleSwitch,
 } from "../components/common.slint";
@@ -15,10 +17,13 @@ export component SystemPage inherits ScrollView {
     in-out property <bool> run-as-admin-elevated: false;
     in-out property <string> run-as-admin-desc: "";
     in-out property <bool> notify-on-startup: true;
+    in-out property <int> notification-mode-index: 2;
     in-out property <bool> show-shortcut-guide: true;
     in-out property <bool> capture-cursor: false;
 
     callback config-bool-changed(string, bool);
+    callback config-index-changed(string, int);
+    callback preview-notification();
 
     VerticalLayout {
         width: root.width - 14px;
@@ -50,15 +55,6 @@ export component SystemPage inherits ScrollView {
             }
 
             SettingRow {
-                title: "启动后托盘通知";
-
-                ToggleSwitch {
-                    checked <=> root.notify-on-startup;
-                    toggled(v) => { root.config-bool-changed("notify_on_startup", v); }
-                }
-            }
-
-            SettingRow {
                 title: "截图时显示快捷键引导";
 
                 ToggleSwitch {
@@ -75,6 +71,42 @@ export component SystemPage inherits ScrollView {
                 ToggleSwitch {
                     checked <=> root.capture-cursor;
                     toggled(v) => { root.config-bool-changed("capture_cursor", v); }
+                }
+            }
+        }
+
+        SectionCard {
+            title: "通知管理";
+
+            SettingRow {
+                title: "通知方式";
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: end;
+
+                    SegmentGroup {
+                        labels: ["无通知", "图标通知", "弹窗通知"];
+                        current-index <=> root.notification-mode-index;
+                        selected(idx) => { root.config-index-changed("notification_mode", idx); }
+                    }
+
+                    ActionButton {
+                        text: "预览效果";
+                        min-w: 72px;
+                        btn-h: 34px;
+                        clicked => { root.preview-notification(); }
+                    }
+                }
+            }
+
+            SettingRow {
+                title: "启动后托盘通知";
+                divider: false;
+
+                ToggleSwitch {
+                    checked <=> root.notify-on-startup;
+                    toggled(v) => { root.config-bool-changed("notify_on_startup", v); }
                 }
             }
         }

@@ -95,6 +95,10 @@ impl AppConfig {
         }
         out.push_str(&format!("notify_on_startup = {}\n", self.notify_on_startup));
         out.push_str(&format!(
+            "notification_mode = \"{}\"\n",
+            escape_toml(&self.notification_mode)
+        ));
+        out.push_str(&format!(
             "theme_mode = \"{}\"\n",
             escape_toml(&self.theme_mode)
         ));

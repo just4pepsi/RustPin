@@ -15,8 +15,8 @@ use tracing::{error, info, warn};
 
 use super::capture::{capture_image, current_cursor_pos_fallback, place_frame_onto_snapshot};
 use super::{
-    on_bg_update_timer, on_delayed_capture_timer, AppController, GlobalHotkeySet,
-    DELAYED_CAPTURE_TICK,
+    on_bg_update_timer, on_delayed_capture_timer, on_tray_check_timer, AppController,
+    GlobalHotkeySet, DELAYED_CAPTURE_TICK,
 };
 use crate::config::AppConfig;
 use crate::history::{HistoryCategory, HistoryStore};
@@ -79,6 +79,10 @@ impl AppController {
     }
 
     pub(super) fn refresh_tray_tooltip(&mut self) {
+        if self.tray_check_active {
+            // 正在展示托盘对勾完成态时暂不覆盖，待定时器到期恢复时统一刷新 tooltip 与更新红点。
+            return;
+        }
         let tooltip = self.build_tray_tooltip();
         self.tray.update_tooltip(&tooltip);
         let has_update = self.visible_available_update().is_some();
@@ -86,6 +90,30 @@ impl AppController {
             self.last_tray_update_badge = has_update;
             app_icon::apply_tray_icon_with_badge(&mut self.tray, &self.config.app_icon, has_update);
         }
+    }
+
+    /// 将系统托盘图标临时切换为「淡化原图 + 居中对勾」完成态，并在指定毫秒后自动还原。
+    pub(super) fn flash_tray_check(&mut self, duration_ms: u32, tooltip_hint: Option<String>) {
+        self.tray_check_active = true;
+        app_icon::apply_tray_check_icon(&mut self.tray, &self.config.app_icon);
+        if let Some(hint) = tooltip_hint {
+            self.tray.update_tooltip(&hint);
+        }
+        self.tray_check_timer.start(
+            slint::TimerMode::SingleShot,
+            Duration::from_millis(duration_ms as u64),
+            on_tray_check_timer,
+        );
+    }
+
+    /// 结束托盘对勾完成态，精准恢复当前应用图标、更新红点角标与 tooltip。
+    pub(super) fn restore_tray_after_check(&mut self) {
+        self.tray_check_active = false;
+        let tooltip = self.build_tray_tooltip();
+        self.tray.update_tooltip(&tooltip);
+        let has_update = self.visible_available_update().is_some();
+        self.last_tray_update_badge = has_update;
+        app_icon::apply_tray_icon_with_badge(&mut self.tray, &self.config.app_icon, has_update);
     }
 
     pub(super) fn schedule_bg_update_check(&self, delay: Duration) {
@@ -162,12 +190,22 @@ impl AppController {
             &next.demo_toolbar_order,
             &next.demo_toolbar_hidden,
         );
-        if app_icon_changed || theme_changed || next.app_icon == "custom" {
+        let next_notify_mode = config::NotificationMode::from_key(&next.notification_mode);
+        toast::set_notification_mode(next_notify_mode);
+        let cancel_tray_check =
+            self.tray_check_active && next_notify_mode != config::NotificationMode::IconCheck;
+        if app_icon_changed || theme_changed || next.app_icon == "custom" || cancel_tray_check {
+            self.tray_check_timer.stop();
+            self.tray_check_active = false;
             let has_update = self.visible_available_update().is_some();
             self.last_tray_update_badge = has_update;
             app_icon::apply_tray_icon_with_badge(&mut self.tray, &next.app_icon, has_update);
         }
         self.config = next;
+        if cancel_tray_check {
+            let tooltip = self.build_tray_tooltip();
+            self.tray.update_tooltip(&tooltip);
+        }
         if let Err(err) = self.config.save() {
             warn!("failed to persist applied config: {err}");
         }

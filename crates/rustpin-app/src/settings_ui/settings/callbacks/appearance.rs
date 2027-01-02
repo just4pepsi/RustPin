@@ -35,8 +35,11 @@ pub(in crate::settings_ui::settings) fn bind_appearance_callbacks(
             };
             let Some(rgba) = crate::config::parse_theme_color(&normalized) else {
                 if let Some(w) = win_weak.upgrade() {
-                    w.set_notice_text("请输入有效的 6 位十六进制色值，如 #2589FF".into());
-                    w.set_notice_is_error(true);
+                    crate::settings_ui::bridge::show_settings_notice(
+                        &w,
+                        "请输入有效的 6 位十六进制色值，如 #2589FF",
+                        true,
+                    );
                 }
                 return;
             };
@@ -69,8 +72,6 @@ pub(in crate::settings_ui::settings) fn bind_appearance_callbacks(
                 w.set_accent_hue_color(Color::from_rgb_u8(hue_rgb.r, hue_rgb.g, hue_rgb.b));
                 sync_palette(&w.global::<Palette>());
                 sync_pin_appearance_to_ui(&w, &cloned);
-                w.set_notice_text("已更新主题色".into());
-                w.set_notice_is_error(false);
             }
         });
     }
@@ -185,8 +186,7 @@ pub(in crate::settings_ui::settings) fn bind_appearance_callbacks(
             };
             if let Err(err) = crate::app_icon::import_custom_icon(&picked) {
                 if let Some(w) = win_weak.upgrade() {
-                    w.set_notice_text(err.into());
-                    w.set_notice_is_error(true);
+                    crate::settings_ui::bridge::show_settings_notice(&w, err, true);
                 }
                 return;
             }
@@ -198,8 +198,6 @@ pub(in crate::settings_ui::settings) fn bind_appearance_callbacks(
             refresh_all_window_icons_on_slint_thread("custom");
             if let Some(w) = win_weak.upgrade() {
                 sync_app_icon_previews_to_ui(&w, &cloned);
-                w.set_notice_text("已更换应用图标".into());
-                w.set_notice_is_error(false);
             }
         });
     }
@@ -220,8 +218,11 @@ pub(in crate::settings_ui::settings) fn bind_appearance_callbacks(
                 };
                 let Some(rgba) = crate::config::parse_theme_color(&normalized) else {
                     if let Some(w) = win_weak.upgrade() {
-                        w.set_notice_text("请输入有效的 6 位十六进制色值，如 #2589FF".into());
-                        w.set_notice_is_error(true);
+                        crate::settings_ui::bridge::show_settings_notice(
+                            &w,
+                            "请输入有效的 6 位十六进制色值，如 #2589FF",
+                            true,
+                        );
                     }
                     return;
                 };
@@ -376,8 +377,11 @@ pub(in crate::settings_ui::settings) fn bind_appearance_callbacks(
                 false,
             ) {
                 if let Some(w) = win_weak.upgrade() {
-                    w.set_notice_text("至少保留 1 个工具栏按钮".into());
-                    w.set_notice_is_error(true);
+                    crate::settings_ui::bridge::show_settings_notice(
+                        &w,
+                        "至少保留 1 个工具栏按钮",
+                        true,
+                    );
                 }
                 return;
             }
@@ -488,8 +492,7 @@ pub(in crate::settings_ui::settings) fn bind_appearance_callbacks(
             refresh_all_window_icons_on_slint_thread(&icon_key);
             if let Some(w) = win_weak.upgrade() {
                 apply_config_to_ui(&w, &cloned);
-                w.set_notice_text("已恢复默认系统外观".into());
-                w.set_notice_is_error(false);
+                crate::settings_ui::bridge::show_settings_notice(&w, "已恢复默认系统外观", false);
             }
         });
     }
@@ -536,8 +539,7 @@ pub(in crate::settings_ui::settings) fn bind_appearance_callbacks(
                 );
                 sync_toolbar_spec(&w.global::<ToolbarSpec>());
                 sync_toolbar_items_to_ui(&w, &cloned);
-                w.set_notice_text("已恢复默认工具栏外观".into());
-                w.set_notice_is_error(false);
+                crate::settings_ui::bridge::show_settings_notice(&w, "已恢复默认工具栏外观", false);
             }
         });
     }

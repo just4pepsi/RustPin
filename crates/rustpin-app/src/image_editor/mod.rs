@@ -377,11 +377,7 @@ pub(crate) fn execute_export_action(action: EditorAction) {
             if let Err(err) = pin::spawn_pin_window(frame) {
                 error!("failed to pin edited image: {err}");
             } else {
-                toast::show_toast(
-                    "已贴图到桌面".into(),
-                    "可拖动、缩放或右键管理贴图".into(),
-                    None,
-                );
+                toast::show_pill_success("已贴图到桌面".into());
             }
         }
         EditorAction::Save(frame) => match save_png_with_dialog(WindowHandle::NONE, &frame) {
@@ -408,11 +404,7 @@ pub(crate) fn execute_export_action(action: EditorAction) {
                     height = frame.height(),
                     "copied edited image to clipboard"
                 );
-                toast::show_toast(
-                    "已复制到剪贴板".into(),
-                    format!("{} × {} 像素", frame.width(), frame.height()),
-                    None,
-                );
+                toast::show_pill_success("已复制到剪贴板".into());
             }
             Err(err) => error!("failed to copy edited image: {err}"),
         },

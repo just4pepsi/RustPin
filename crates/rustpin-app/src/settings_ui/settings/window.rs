@@ -3,8 +3,7 @@
 use std::sync::atomic::Ordering;
 
 use rustpin_platform::{
-    format_hotkey, format_hotkey_display, format_mouse_hotkey, format_system_hotkey,
-    HotkeyCaptureEvent,
+    format_hotkey, format_mouse_hotkey, format_system_hotkey, HotkeyCaptureEvent,
 };
 use slint::ComponentHandle;
 
@@ -171,8 +170,6 @@ pub(in crate::settings_ui) fn apply_captured_hotkey_event(
                 request_save(cloned.clone());
                 win.set_recording_target("".into());
                 sync_shortcuts_to_ui(win, &cloned);
-                win.set_notice_text("已清空快捷键".into());
-                win.set_notice_is_error(false);
             } else {
                 win.set_recording_target("".into());
             }
@@ -196,8 +193,11 @@ pub(in crate::settings_ui) fn apply_captured_hotkey_event(
                 format_system_hotkey(ctrl, alt, shift, vk)
             };
             let Some(spec) = formatted else {
-                win.set_notice_text("需搭配 Ctrl/Alt/Shift，或使用功能键 / 鼠标键".into());
-                win.set_notice_is_error(true);
+                crate::settings_ui::bridge::show_settings_notice(
+                    win,
+                    "需搭配 Ctrl/Alt/Shift，或使用功能键 / 鼠标键",
+                    true,
+                );
                 return;
             };
             spec
@@ -205,8 +205,11 @@ pub(in crate::settings_ui) fn apply_captured_hotkey_event(
     };
 
     if let Some(conflict_label) = find_shortcut_conflict(&state.borrow(), &target, &combo) {
-        win.set_notice_text(format!("与「{conflict_label}」冲突，请更换按键").into());
-        win.set_notice_is_error(true);
+        crate::settings_ui::bridge::show_settings_notice(
+            win,
+            format!("与「{conflict_label}」冲突，请更换按键"),
+            true,
+        );
         return;
     }
 
@@ -220,7 +223,4 @@ pub(in crate::settings_ui) fn apply_captured_hotkey_event(
     request_save(cloned.clone());
     win.set_recording_target("".into());
     sync_shortcuts_to_ui(win, &cloned);
-    let display = format_hotkey_display(&combo);
-    win.set_notice_text(format!("已设置为 {display}").into());
-    win.set_notice_is_error(false);
 }

@@ -299,6 +299,9 @@ pub(in crate::settings_ui) fn apply_config_to_ui(win: &SettingsWindow, cfg: &App
     sync_toolbar_items_to_ui(win, cfg);
     sync_startup_status_to_ui(win, cfg);
     win.set_notify_on_startup(cfg.notify_on_startup);
+    win.set_notification_mode_index(
+        crate::config::NotificationMode::from_key(&cfg.notification_mode).to_index(),
+    );
     win.set_show_shortcut_guide(cfg.show_shortcut_guide);
     win.set_capture_cursor(cfg.capture_cursor);
     win.set_data_dir_display(AppConfig::app_data_dir().to_string_lossy().as_ref().into());

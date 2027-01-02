@@ -356,8 +356,7 @@ fn dispatch_settings_cmd(cmd: UiCmd) {
                 apply_config_to_ui(&w, &cfg);
             }
             UiCmd::ShowNotice { text, is_error } => {
-                w.set_notice_text(text.into());
-                w.set_notice_is_error(is_error);
+                crate::settings_ui::bridge::show_settings_notice(&w, text, is_error);
             }
             UiCmd::UpdateChecked(res) => {
                 UPDATE_BUSY.store(false, Ordering::SeqCst);
@@ -477,11 +476,17 @@ fn dispatch_settings_cmd(cmd: UiCmd) {
                     drop(cfg);
                     request_save(cloned.clone());
                     apply_config_to_ui(&w, &cloned);
-                    w.set_notice_text("已自动填充检测路径".into());
-                    w.set_notice_is_error(false);
+                    crate::settings_ui::bridge::show_settings_notice(
+                        &w,
+                        "已自动填充检测路径",
+                        false,
+                    );
                 } else {
-                    w.set_notice_text("未检测到本地 OCR 组件，请手动选择".into());
-                    w.set_notice_is_error(true);
+                    crate::settings_ui::bridge::show_settings_notice(
+                        &w,
+                        "未检测到本地 OCR 组件，请手动选择",
+                        true,
+                    );
                 }
             }
             UiCmd::PpOcrProgress(text) => {
@@ -494,14 +499,20 @@ fn dispatch_settings_cmd(cmd: UiCmd) {
                     Ok(path) => {
                         w.set_pp_ocr_ready(true);
                         w.set_pp_ocr_status(format!("模型已安装：{path}").into());
-                        w.set_notice_text("离线 OCR 模型下载完成".into());
-                        w.set_notice_is_error(false);
+                        crate::settings_ui::bridge::show_settings_notice(
+                            &w,
+                            "离线 OCR 模型下载完成",
+                            false,
+                        );
                     }
                     Err(err) => {
                         w.set_pp_ocr_ready(false);
                         w.set_pp_ocr_status(format!("模型下载失败：{err}").into());
-                        w.set_notice_text("离线 OCR 模型下载失败".into());
-                        w.set_notice_is_error(true);
+                        crate::settings_ui::bridge::show_settings_notice(
+                            &w,
+                            "离线 OCR 模型下载失败",
+                            true,
+                        );
                     }
                 }
             }
@@ -510,13 +521,19 @@ fn dispatch_settings_cmd(cmd: UiCmd) {
                 match res {
                     Ok(msg) => {
                         w.set_ai_test_status(msg.into());
-                        w.set_notice_text("AI 连接测试成功".into());
-                        w.set_notice_is_error(false);
+                        crate::settings_ui::bridge::show_settings_notice(
+                            &w,
+                            "AI 连接测试成功",
+                            false,
+                        );
                     }
                     Err(msg) => {
                         w.set_ai_test_status(msg.into());
-                        w.set_notice_text("AI 连接测试失败".into());
-                        w.set_notice_is_error(true);
+                        crate::settings_ui::bridge::show_settings_notice(
+                            &w,
+                            "AI 连接测试失败",
+                            true,
+                        );
                     }
                 }
             }
@@ -526,14 +543,20 @@ fn dispatch_settings_cmd(cmd: UiCmd) {
                     Ok(msg) => {
                         w.set_trans_test_ok(true);
                         w.set_trans_test_status(msg.into());
-                        w.set_notice_text("翻译连接测试成功".into());
-                        w.set_notice_is_error(false);
+                        crate::settings_ui::bridge::show_settings_notice(
+                            &w,
+                            "翻译连接测试成功",
+                            false,
+                        );
                     }
                     Err(msg) => {
                         w.set_trans_test_ok(false);
                         w.set_trans_test_status(msg.into());
-                        w.set_notice_text("翻译连接测试失败".into());
-                        w.set_notice_is_error(true);
+                        crate::settings_ui::bridge::show_settings_notice(
+                            &w,
+                            "翻译连接测试失败",
+                            true,
+                        );
                     }
                 }
             }

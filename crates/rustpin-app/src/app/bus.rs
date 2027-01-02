@@ -36,6 +36,10 @@ pub(crate) enum ControllerMsg {
     RecordFinished(Box<crate::record_ui::RecordFinishNotice>),
     StitchBarEvent(crate::stitch_ui::StitchBarEvent),
     UpdateStateChanged,
+    TrayFlashCheck {
+        duration_ms: u32,
+        tooltip_hint: Option<String>,
+    },
     SettingsApply,
     SaveSettingsWindowPos(Option<rustpin_core::PhysicalPoint>),
     HistoryPin(CapturedFrame),

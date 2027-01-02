@@ -76,6 +76,12 @@ impl AppConfig {
                         cfg.notify_on_startup = b;
                     }
                 }
+                "notification_mode" => {
+                    cfg.notification_mode =
+                        crate::config::NotificationMode::from_key(&unescape_toml(val))
+                            .as_key()
+                            .into();
+                }
                 "show_shortcut_guide" => {
                     if let Ok(b) = val.parse::<bool>() {
                         cfg.show_shortcut_guide = b;

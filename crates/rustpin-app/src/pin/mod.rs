@@ -626,17 +626,12 @@ pub(crate) fn scan_pin_qr(state: &PinState) {
         crate::toast::show_pill_error("复制二维码内容失败".into());
         return;
     }
-    let preview: String = copied
-        .replace(['\r', '\n', '\t'], " ")
-        .chars()
-        .take(48)
-        .collect();
     let title = if results.len() == 1 {
         "已识别并复制二维码".to_string()
     } else {
         format!("已识别 {} 个二维码并复制", results.len())
     };
-    crate::toast::show_toast(title, preview, None);
+    crate::toast::show_pill_success(title);
     info!(
         count = results.len(),
         "decoded QR code(s) from pinned image"

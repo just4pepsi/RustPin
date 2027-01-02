@@ -151,6 +151,35 @@ pub fn is_recording_hotkey() -> bool {
     RECORDING_HOTKEY.load(Ordering::SeqCst)
 }
 
+pub(in crate::settings_ui) fn show_settings_notice(
+    win: &SettingsWindow,
+    text: impl Into<String>,
+    is_error: bool,
+) {
+    let msg = text.into();
+    win.set_notice_text(msg.clone().into());
+    win.set_notice_is_error(is_error);
+    SLINT_CTX.with(|slot| {
+        if let Some(ctx) = slot.borrow().as_ref() {
+            ctx.settings_notice_timer.stop();
+            if !msg.is_empty() {
+                let weak = win.as_weak();
+                let ms = if is_error { 3200 } else { 2200 };
+                ctx.settings_notice_timer.start(
+                    slint::TimerMode::SingleShot,
+                    std::time::Duration::from_millis(ms),
+                    move || {
+                        if let Some(w) = weak.upgrade() {
+                            w.set_notice_text("".into());
+                            w.set_notice_is_error(false);
+                        }
+                    },
+                );
+            }
+        }
+    });
+}
+
 pub fn refresh_theme_if_open() {
     send_ui_cmd(UiCmd::RefreshTheme);
 }
@@ -695,6 +724,7 @@ fn init_slint_ctx_on_current_thread() {
         *slot.borrow_mut() = Some(SlintUiCtx {
             win: None,
             settings_visible: false,
+            settings_notice_timer: slint::Timer::default(),
             settings_unchanged_pos: None,
             state: std::rc::Rc::new(RefCell::new(AppConfig::default())),
             reset_confirm: std::rc::Rc::new(RefCell::new(false)),

@@ -88,6 +88,8 @@ pub(super) struct AppController {
     pub(super) clipboard_debounce_timer: slint::Timer,
     pub(super) _idle_maintenance_timer: slint::Timer,
     pub(super) bg_update_timer: slint::Timer,
+    pub(super) tray_check_timer: slint::Timer,
+    pub(super) tray_check_active: bool,
     pub(super) overlay_quick_copy: bool,
     pub(super) overlay_persist_corner: bool,
     pub(super) editing_pin: Option<u64>,
@@ -223,6 +225,10 @@ fn on_idle_maintenance_timer() {
     let has_overlay = with_controller(|c| c.overlay.is_some()).unwrap_or(false);
     memory::periodic_idle_maintenance(has_overlay);
     maybe_notify_cached_update();
+}
+
+pub(super) fn on_tray_check_timer() {
+    with_controller_mut(AppController::restore_tray_after_check);
 }
 
 pub(super) fn on_bg_update_timer() {
@@ -361,6 +367,10 @@ pub(crate) fn run_app(config: AppConfig, launch_args: LaunchArgs) -> Result<(), 
         );
     }
 
+    toast::set_notification_mode(config::NotificationMode::from_key(
+        &config.notification_mode,
+    ));
+
     let controller = AppController {
         owner,
         tray,
@@ -371,6 +381,8 @@ pub(crate) fn run_app(config: AppConfig, launch_args: LaunchArgs) -> Result<(), 
         clipboard_debounce_timer: slint::Timer::default(),
         _idle_maintenance_timer: idle_maintenance_timer,
         bg_update_timer,
+        tray_check_timer: slint::Timer::default(),
+        tray_check_active: false,
         overlay_quick_copy: false,
         overlay_persist_corner: false,
         editing_pin: None,
@@ -382,16 +394,18 @@ pub(crate) fn run_app(config: AppConfig, launch_args: LaunchArgs) -> Result<(), 
         update_notified_version: String::new(),
         last_tray_update_badge: false,
     };
-    if notify_on_startup
-        && !launch_args.relaunch
-        && !controller
-            .tray
-            .show_notification("RustPin 已启动", "RustPin 正在系统托盘运行。")
-    {
-        warn!("failed to send RustPin startup notification");
-    }
 
     CONTROLLER.with(|slot| *slot.borrow_mut() = Some(controller));
+    if notify_on_startup && !launch_args.relaunch {
+        with_controller(|c| {
+            if !c
+                .tray
+                .show_notification("RustPin 已启动", "RustPin 正在系统托盘运行。")
+            {
+                warn!("failed to send RustPin startup notification");
+            }
+        });
+    }
     controller_bus::set_waker(|| {
         let _ = slint::invoke_from_event_loop(dispatch::drain_controller_bus);
     });

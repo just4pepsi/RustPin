@@ -74,8 +74,6 @@ pub(in crate::settings_ui::settings) fn bind_shortcuts_and_update_callbacks(
             request_save(cloned.clone());
             if let Some(w) = win_weak.upgrade() {
                 sync_shortcuts_to_ui(&w, &cloned);
-                w.set_notice_text("已清空快捷键".into());
-                w.set_notice_is_error(false);
             }
         });
     }
@@ -123,8 +121,7 @@ pub(in crate::settings_ui::settings) fn bind_shortcuts_and_update_callbacks(
             if let Some(w) = win_weak.upgrade() {
                 w.set_recording_target("".into());
                 sync_shortcuts_to_ui(&w, &cloned);
-                w.set_notice_text(label.into());
-                w.set_notice_is_error(false);
+                crate::settings_ui::bridge::show_settings_notice(&w, label, false);
             }
         });
     }
@@ -166,8 +163,7 @@ pub(in crate::settings_ui::settings) fn bind_shortcuts_and_update_callbacks(
             if let Some(w) = win_weak.upgrade() {
                 w.set_reset_confirming(false);
                 apply_config_to_ui(&w, &defaults);
-                w.set_notice_text("已恢复所有默认设置".into());
-                w.set_notice_is_error(false);
+                crate::settings_ui::bridge::show_settings_notice(&w, "已恢复所有默认设置", false);
             }
         });
     }

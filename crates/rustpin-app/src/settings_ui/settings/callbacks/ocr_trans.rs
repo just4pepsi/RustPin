@@ -88,8 +88,7 @@ pub(in crate::settings_ui::settings) fn bind_ocr_and_translate_callbacks(
             if dir.is_dir() {
                 open_folder(&dir);
             } else if let Some(w) = win_weak.upgrade() {
-                w.set_notice_text("目录不存在".into());
-                w.set_notice_is_error(true);
+                crate::settings_ui::bridge::show_settings_notice(&w, "目录不存在", true);
             }
         });
     }

@@ -148,6 +148,8 @@ fn dispatch_controller_msg(msg: ControllerMsg) {
             if let Some(mode) = with_controller(|c| c.config.theme_mode.clone()) {
                 if theme::apply_theme_mode(&mode) {
                     with_controller_mut(|c| {
+                        c.tray_check_timer.stop();
+                        c.tray_check_active = false;
                         let has_update = c.visible_available_update().is_some();
                         c.last_tray_update_badge = has_update;
                         crate::app_icon::apply_tray_icon_with_badge(
@@ -219,13 +221,19 @@ fn dispatch_controller_msg(msg: ControllerMsg) {
                         thumbnail: notice.thumbnail.take(),
                     });
                 }
-                // 初始化或保存失败时没有可交互的成品，仍用轻提示说明原因。
+                // 初始化或保存失败时没有可交互的成品，仍用右下角卡片说明原因。
                 None => toast::show_toast(notice.title, notice.subtitle, None),
             }
             memory::reclaim_after_transient_close();
         }
         ControllerMsg::UpdateStateChanged => {
             with_controller_mut(AppController::refresh_tray_tooltip);
+        }
+        ControllerMsg::TrayFlashCheck {
+            duration_ms,
+            tooltip_hint,
+        } => {
+            with_controller_mut(|c| c.flash_tray_check(duration_ms, tooltip_hint));
         }
         ControllerMsg::SettingsApply => settings_ui::handle_apply_message(),
         ControllerMsg::SaveSettingsWindowPos(pos) => {

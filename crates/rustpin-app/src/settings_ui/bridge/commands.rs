@@ -24,6 +24,7 @@ use super::{
 pub(in crate::settings_ui) struct SlintUiCtx {
     pub(in crate::settings_ui) win: Option<slint::Weak<SettingsWindow>>,
     pub(in crate::settings_ui) settings_visible: bool,
+    pub(in crate::settings_ui) settings_notice_timer: slint::Timer,
     /// 默认居中打开或恢复默认设置时的窗口坐标基线；若关闭前未移动超过阈值则跳过写盘。
     pub(in crate::settings_ui) settings_unchanged_pos: Option<rustpin_core::PhysicalPoint>,
     pub(in crate::settings_ui) state: std::rc::Rc<RefCell<AppConfig>>,

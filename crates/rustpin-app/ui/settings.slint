@@ -97,6 +97,8 @@ export component SettingsWindow inherits Window {
     in-out property <int> active-tab: 0; // 0系统 1外观 2保存 3OCR 4翻译 5快捷键 6历史记录 7关于
     changed active-tab => {
         TooltipHost.visible = false;
+        self.notice-text = "";
+        self.notice-is-error = false;
         if self.active-tab != 5 && self.recording-target != "" {
             self.cancel-hotkey-record();
         }
@@ -152,6 +154,7 @@ export component SettingsWindow inherits Window {
     in-out property <bool> run-as-admin-elevated: false;
     in-out property <string> run-as-admin-desc: "";
     in-out property <bool> notify-on-startup: true;
+    in-out property <int> notification-mode-index: 2;
     in-out property <bool> show-shortcut-guide: true;
     in-out property <bool> capture-cursor: false;
     in-out property <string> data-dir-display: "";
@@ -261,6 +264,7 @@ export component SettingsWindow inherits Window {
     callback config-bool-changed(string, bool);
     callback config-index-changed(string, int);
     callback config-string-changed(string, string);
+    callback preview-notification();
     callback accent-selected(string);
     callback accent-hsv-changed(float, float, float);
     callback app-icon-selected(string);
@@ -542,15 +546,6 @@ export component SettingsWindow inherits Window {
                 color: Palette.text-primary;
             }
 
-            if notice-text != "": Tag {
-                x: parent.width - self.width;
-                y: 4px;
-                text: root.notice-text;
-                bg: notice-is-error ? Palette.danger.with-alpha(0.14) : Palette.bg-tag-blue;
-                fg: notice-is-error ? Palette.danger : Palette.text-accent;
-                font-px: 12px;
-            }
-
             Rectangle {
                 x: 0px;
                 y: 33px;
@@ -579,9 +574,12 @@ export component SettingsWindow inherits Window {
                 run-as-admin-elevated <=> root.run-as-admin-elevated;
                 run-as-admin-desc <=> root.run-as-admin-desc;
                 notify-on-startup <=> root.notify-on-startup;
+                notification-mode-index <=> root.notification-mode-index;
                 show-shortcut-guide <=> root.show-shortcut-guide;
                 capture-cursor <=> root.capture-cursor;
                 config-bool-changed(k, v) => { root.config-bool-changed(k, v); }
+                config-index-changed(k, v) => { root.config-index-changed(k, v); }
+                preview-notification => { root.preview-notification(); }
             }
 
             if active-tab == 1: AppearancePage {
@@ -811,6 +809,60 @@ export component SettingsWindow inherits Window {
                 export-config => { root.export-config(); }
                 browse-data-dir => { root.browse-data-dir(); }
                 open-logs-dir => { root.open-logs-dir(); }
+            }
+        }
+
+        // 底部居中轻量反馈胶囊（仅用于错误/冲突与显式动作结果，自动定时消失，切页即隐藏）
+        if notice-text != "": Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: parent.height - self.height - 18px;
+            width: min(parent.width - 48px, notice-row.preferred-width + 26px);
+            height: 34px;
+            border-radius: 17px;
+            background: Palette.dark ? #1e2430f2 : #fffffff7;
+            border-width: 1px;
+            border-color: root.notice-is-error ? Palette.danger.with-alpha(0.45) : Palette.border-control;
+            drop-shadow-blur: 14px;
+            drop-shadow-offset-y: 3px;
+            drop-shadow-color: Palette.dark ? #00000066 : #0f172a1f;
+            z: 80;
+
+            notice-row := HorizontalLayout {
+                alignment: center;
+                spacing: 7px;
+
+                Rectangle {
+                    y: (parent.height - self.height) / 2;
+                    width: 16px;
+                    height: 16px;
+                    border-radius: 8px;
+                    background: root.notice-is-error
+                        ? Palette.danger.with-alpha(0.16)
+                        : Palette.success.with-alpha(0.16);
+
+                    Image {
+                        width: 10px;
+                        height: 10px;
+                        source: root.notice-is-error
+                            ? @image-url("@/assets/icons/x.svg")
+                            : @image-url("@/assets/icons/check.svg");
+                        colorize: root.notice-is-error
+                            ? (Palette.dark ? #f87171 : #dc2626)
+                            : (Palette.dark ? #4ade80 : #16a34a);
+                        image-fit: contain;
+                    }
+                }
+
+                Text {
+                    text: root.notice-text;
+                    font-size: 12.5px;
+                    font-weight: 500;
+                    color: root.notice-is-error
+                        ? (Palette.dark ? #fca5a5 : #b91c1c)
+                        : Palette.text-primary;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
             }
         }
     }

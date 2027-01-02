@@ -13,6 +13,8 @@ const DEFAULT_DARK_ICON_SVG: &[u8] =
     include_bytes!("../../../../assets/app_icons/default_dark.svg");
 const STACK_ICON_SVG: &[u8] = include_bytes!("../../../../assets/app_icons/stack.svg");
 const R_RUSTPIN_ICON_SVG: &[u8] = include_bytes!("../../../../assets/app_icons/r_rustpin.svg");
+/// 轻量通知态居中极简对勾矢量（叠加在 25% 透明原图标底纹上，无实心大圆底，16×16 槽位仍锐利可辨）。
+const TRAY_CHECK_OVERLAY_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48"><path d="M10.5 25.0L19.8 34.2L38.0 14.5" fill="none" stroke="#10B981" stroke-width="6.2" stroke-linecap="round" stroke-linejoin="round"/></svg>"##;
 const CUSTOM_ICON_FILENAME: &str = "custom_icon.png";
 const NORMALIZED_ICON_SIZE: u32 = 128;
 
@@ -323,6 +325,44 @@ fn draw_corner_update_dot_rgba(rgba: &mut [u8], width: u32, height: u32) {
     }
 }
 
+/// 构造轻量通知用的托盘图标：原图标淡化至 25% 不透明度作为底纹，正中心叠加极简翡翠绿对勾。
+fn build_check_tray_icon_rgba(spec: &str, size: u32) -> (u32, u32, Vec<u8>) {
+    let (_, _, mut base) = resolve_icon_rgba_sized(spec, size);
+    for px in base.as_chunks_mut::<4>().0 {
+        px[3] = (f32::from(px[3]) * 0.25).round().clamp(0.0, 255.0) as u8;
+    }
+    if let Some(overlay) = crate::icons::rasterize_svg(TRAY_CHECK_OVERLAY_SVG, size, size) {
+        for (dst, src) in base
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(overlay.as_chunks::<4>().0.iter())
+        {
+            let sa = f32::from(src[3]) / 255.0;
+            if sa <= 0.0 {
+                continue;
+            }
+            let da = f32::from(dst[3]) / 255.0;
+            let out_a = sa + da * (1.0 - sa);
+            if out_a <= 0.0 {
+                continue;
+            }
+            for c in 0..3 {
+                let premul = f32::from(src[c]) * sa + f32::from(dst[c]) * da * (1.0 - sa);
+                dst[c] = (premul / out_a).round().clamp(0.0, 255.0) as u8;
+            }
+            dst[3] = (out_a * 255.0).round().clamp(0.0, 255.0) as u8;
+        }
+    }
+    (size, size, base)
+}
+
+/// 将系统托盘图标临时切换为「淡化原图 + 居中极简对勾」完成态。
+pub fn apply_tray_check_icon(tray: &mut rustpin_platform::TrayIcon, spec: &str) {
+    let (w, h, rgba) = build_check_tray_icon_rgba(spec, 48);
+    tray.set_icon_rgba(w, h, Some(&rgba));
+}
+
 /// 同步更新系统托盘图标（直接按 48×48 无损光栅化 SVG，并在有新版本时绘制独立角标）。
 pub fn apply_tray_icon_with_badge(
     tray: &mut rustpin_platform::TrayIcon,
@@ -463,5 +503,21 @@ mod tests {
         // 距中心约 7.5px（dot_r=6.0, cutout_r=8.64）处必须为透明镂空。
         let ring_idx = (14 * 48 + 40) * 4;
         assert_eq!(full_bleed[ring_idx + 3], 0);
+    }
+
+    #[test]
+    fn tray_check_icon_renders_faded_base_with_centered_emerald_check() {
+        let (w, h, rgba) = build_check_tray_icon_rgba("default", 48);
+        assert_eq!((w, h), (48, 48));
+        assert_eq!(rgba.len(), 48 * 48 * 4);
+        // 对勾折角中心 (20, 34) 应为高对比度不透明翡翠绿 (#10B981)。
+        let check_idx = (34 * 48 + 20) * 4;
+        assert_eq!(rgba[check_idx + 3], 255);
+        assert!(rgba[check_idx + 1] > rgba[check_idx] && rgba[check_idx + 1] > rgba[check_idx + 2]);
+        // 左上角原图标取景框笔画区域保留淡化底纹（半透明而非全实心 255）。
+        let base_idx = (10 * 48 + 10) * 4;
+        assert!(rgba[base_idx + 3] > 0 && rgba[base_idx + 3] < 100);
+        // 外部边角保持透明。
+        assert_eq!(rgba[3], 0);
     }
 }
