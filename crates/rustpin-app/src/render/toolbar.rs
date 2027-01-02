@@ -30,6 +30,8 @@ fn hovered_toolbar_tooltip(
     let tip = hovered.tooltip()?;
     let rect = match hovered {
         ToolbarAction::QrCode => layout.qr_button?,
+        ToolbarAction::ToggleShapeMenu => layout.shape_chevron_rect?,
+        ToolbarAction::TogglePenMenu => layout.pen_chevron_rect?,
         ToolbarAction::ToggleArrowMenu => layout.arrow_chevron_rect?,
         ToolbarAction::ToggleTextMenu => layout.text_chevron_rect?,
         ToolbarAction::ToggleSaveMenu => layout.save_chevron_rect?,
@@ -283,8 +285,18 @@ pub(super) fn draw_toolbar(
         );
     }
 
-    // 箭头/折线、文本/水印 与 保存/快速保存 组合下拉触发小三角按钮（紧贴对应槽位右侧，隐藏时自动跳过）。
+    // 几何图形/聚光灯、画笔/荧光笔、箭头/折线、文本/水印 与 保存/快速保存 组合下拉触发小三角按钮。
     for (chev_opt, menu_kind, toggle_action) in [
+        (
+            layout.shape_chevron_rect,
+            ToolbarMenu::ShapeGroup,
+            ToolbarAction::ToggleShapeMenu,
+        ),
+        (
+            layout.pen_chevron_rect,
+            ToolbarMenu::PenGroup,
+            ToolbarAction::TogglePenMenu,
+        ),
         (
             layout.arrow_chevron_rect,
             ToolbarMenu::ArrowGroup,
@@ -350,6 +362,8 @@ pub(super) fn draw_toolbar(
         );
 
         let group_tool = match menu.kind {
+            ToolbarMenu::ShapeGroup => session.shape_group_tool,
+            ToolbarMenu::PenGroup => session.pen_group_tool,
             ToolbarMenu::ArrowGroup => session.arrow_group_tool,
             ToolbarMenu::TextGroup => session.text_group_tool,
             ToolbarMenu::None | ToolbarMenu::SaveGroup | ToolbarMenu::Qr => {
@@ -362,7 +376,12 @@ pub(super) fn draw_toolbar(
                 || (session.canvas.active_tool.is_none() && group_tool == kind);
             let is_hov = matches!(
                 session.hovered_action,
-                Some(ToolbarAction::SelectArrowGroupTool(k) | ToolbarAction::SelectTextGroupTool(k)) if k == kind
+                Some(
+                    ToolbarAction::SelectShapeGroupTool(k)
+                        | ToolbarAction::SelectPenGroupTool(k)
+                        | ToolbarAction::SelectArrowGroupTool(k)
+                        | ToolbarAction::SelectTextGroupTool(k)
+                ) if k == kind
             );
             if is_active {
                 surface.fill_rounded_rect(lr, 8.0 * scale, crate::theme::palette().active);

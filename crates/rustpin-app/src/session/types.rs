@@ -2,7 +2,9 @@
 
 use rustpin_core::{PhysicalPoint, PhysicalRect};
 
-use crate::canvas::{ArrowStyle, LineStyle, MosaicEffect, ShapeKind, StepFormat, ToolKind};
+use crate::canvas::{
+    ArrowStyle, BlendMode, LineStyle, MosaicEffect, ShapeKind, StepFormat, ToolKind,
+};
 pub(super) const HANDLE_HIT_RADIUS: i32 = 8;
 pub(super) const MIN_SELECTION_PX: u32 = 2;
 
@@ -72,6 +74,7 @@ pub enum SliderTarget {
     MainSize,
     CornerRadius,
     MosaicStrength,
+    SpotlightOpacity,
     WatermarkOpacity,
     WatermarkSpacing,
 }
@@ -224,6 +227,8 @@ pub enum DragMode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToolbarMenu {
     None,
+    ShapeGroup,
+    PenGroup,
     ArrowGroup,
     TextGroup,
     SaveGroup,
@@ -242,9 +247,13 @@ pub enum SaveMode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToolbarAction {
     Tool(ToolKind),
+    ToggleShapeMenu,
+    TogglePenMenu,
     ToggleArrowMenu,
     ToggleTextMenu,
     ToggleSaveMenu,
+    SelectShapeGroupTool(ToolKind),
+    SelectPenGroupTool(ToolKind),
     SelectArrowGroupTool(ToolKind),
     SelectTextGroupTool(ToolKind),
     SelectSaveGroupMode(SaveMode),
@@ -272,14 +281,18 @@ impl ToolbarAction {
     pub const fn tooltip(self) -> Option<(&'static str, &'static [&'static str])> {
         match self {
             Self::Tool(ToolKind::Pen) => Some(("画笔", &[])),
+            Self::Tool(ToolKind::Highlighter) => Some(("荧光笔", &[])),
             Self::Tool(ToolKind::Arrow) => Some(("箭头", &[])),
             Self::Tool(ToolKind::Polyline) => Some(("折线", &[])),
-            Self::Tool(ToolKind::Shape) => Some(("图形", &[])),
+            Self::Tool(ToolKind::Shape) => Some(("几何图形", &[])),
+            Self::Tool(ToolKind::Spotlight) => Some(("聚光灯", &[])),
             Self::Tool(ToolKind::Mosaic) => Some(("马赛克", &[])),
             Self::Tool(ToolKind::Eraser) => Some(("橡皮擦", &[])),
             Self::Tool(ToolKind::Text) => Some(("文本", &[])),
             Self::Tool(ToolKind::Watermark) => Some(("水印", &[])),
             Self::Tool(ToolKind::Step) => Some(("序号", &[])),
+            Self::ToggleShapeMenu => Some(("切换几何图形 / 聚光灯", &[])),
+            Self::TogglePenMenu => Some(("切换画笔 / 荧光笔", &[])),
             Self::ToggleArrowMenu => Some(("切换箭头 / 折线", &[])),
             Self::ToggleTextMenu => Some(("切换文本 / 水印", &[])),
             Self::ToggleSaveMenu => Some(("切换另存为 / 快速保存", &[])),
@@ -296,7 +309,9 @@ impl ToolbarAction {
             Self::QuickSave => Some(("快速保存", &[])),
             Self::Copy => Some(("复制", &["Ctrl", "C"])),
             Self::Cancel => Some(("取消", &["Esc"])),
-            Self::SelectArrowGroupTool(_)
+            Self::SelectShapeGroupTool(_)
+            | Self::SelectPenGroupTool(_)
+            | Self::SelectArrowGroupTool(_)
             | Self::SelectTextGroupTool(_)
             | Self::SelectSaveGroupMode(_)
             | Self::QrCopy
@@ -317,6 +332,8 @@ pub struct ToolbarLayout {
     pub bar_rect: PhysicalRect,
     pub buttons: Vec<ToolbarButton>,
     pub qr_button: Option<PhysicalRect>,
+    pub shape_chevron_rect: Option<PhysicalRect>,
+    pub pen_chevron_rect: Option<PhysicalRect>,
     pub arrow_chevron_rect: Option<PhysicalRect>,
     pub text_chevron_rect: Option<PhysicalRect>,
     pub save_chevron_rect: Option<PhysicalRect>,
@@ -342,6 +359,7 @@ pub enum StylePopover {
     FontFamily,
     StepFormat,
     MosaicEffect,
+    BlendMode,
     Slider(SliderTarget),
 }
 
@@ -350,6 +368,11 @@ pub enum StyleWidget {
     ShapeRect,
     ShapeEllipse,
     ShapeFill,
+    SpotlightOutline,
+    InlineSpotlightSlider,
+    HighlighterModeRect,
+    HighlighterModeBrush,
+    BlendModePill,
     LineStylePill,
     ArrowStylePill,
     ThicknessBtn,
@@ -387,6 +410,10 @@ impl StyleWidget {
             Self::ShapeRect => Some("矩形"),
             Self::ShapeEllipse => Some("椭圆"),
             Self::ShapeFill => Some("填充"),
+            Self::SpotlightOutline => Some("描边"),
+            Self::HighlighterModeRect => Some("矩形高亮"),
+            Self::HighlighterModeBrush => Some("画笔涂抹"),
+            Self::BlendModePill => Some("混合模式（正片叠底 / 常规）"),
             Self::LineStylePill => Some("线条样式"),
             Self::ArrowStylePill => Some("箭头样式"),
             Self::FontFamilyBtn => Some("字体（点击选择或输入搜索）"),
@@ -413,6 +440,7 @@ impl StyleWidget {
             | Self::StepPreview
             | Self::StepSizeBtn
             | Self::InlineMosaicSlider
+            | Self::InlineSpotlightSlider
             | Self::ClearAllBtn
             | Self::ColorSwatch(_) => None,
         }
@@ -439,6 +467,7 @@ pub enum StyleAction {
     SelectFont(String),
     SelectStepFormat(StepFormat),
     SelectMosaicEffect(MosaicEffect),
+    SelectBlendMode(BlendMode),
     SetCornerRadius(u32),
     SetCornerRadiusFull,
     DragSlider(SliderTarget),
@@ -472,6 +501,10 @@ pub enum PopupLayout {
     MosaicEffects {
         rect: PhysicalRect,
         items: [(MosaicEffect, PhysicalRect); 2],
+    },
+    BlendModes {
+        rect: PhysicalRect,
+        items: [(BlendMode, PhysicalRect); 2],
     },
     Slider {
         target: SliderTarget,

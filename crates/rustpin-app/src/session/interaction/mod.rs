@@ -314,8 +314,8 @@ impl CaptureSession {
                     is_active: active_idx == Some(idx),
                 })
             }
-            Some(ToolKind::Shape) if self.canvas.draft.is_none() => {
-                // 悬停在当前已选中图形的 8 向缩放控点或圆角控点上时交由控点自身高亮，不重复铺整框轮廓。
+            Some(ToolKind::Shape | ToolKind::Spotlight) if self.canvas.draft.is_none() => {
+                // 悬停在当前已选中图形/聚光灯的 8 向缩放控点或圆角控点上时交由控点自身高亮，不重复铺整框轮廓。
                 if matches!(
                     self.hit_active_shape(self.cursor),
                     Some(ShapeHit::CornerRadius | ShapeHit::Handle(_))
@@ -324,19 +324,26 @@ impl CaptureSession {
                 }
                 let active_idx = self.canvas.active_shape_index();
                 let idx = self.canvas.find_shape_at(self.cursor)?;
-                let Annotation::Shape {
-                    kind,
-                    rect,
-                    thickness,
-                    corner_radius,
-                    ..
-                } = &self.canvas.items[idx]
-                else {
-                    return None;
+                let (kind, rect, thickness, corner_radius) = match &self.canvas.items[idx] {
+                    Annotation::Shape {
+                        kind,
+                        rect,
+                        thickness,
+                        corner_radius,
+                        ..
+                    }
+                    | Annotation::Spotlight {
+                        kind,
+                        rect,
+                        thickness,
+                        corner_radius,
+                        ..
+                    } => (*kind, *rect, *thickness, *corner_radius),
+                    _ => return None,
                 };
                 Some(HoveredLine::Shape {
-                    kind: *kind,
-                    rect: *rect,
+                    kind,
+                    rect,
                     thickness_bits: thickness.to_bits(),
                     corner_radius_bits: corner_radius.to_bits(),
                     is_active: active_idx == Some(idx),

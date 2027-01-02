@@ -134,6 +134,33 @@ pub(super) fn draw_style_popup(
                 });
             }
         }
+        PopupLayout::BlendModes { rect, items } => {
+            let local_pop =
+                PhysicalRect::new(rect.x - mb.x, rect.y - mb.y, rect.width, rect.height);
+            surface.draw_soft_shadow(local_pop, radius, (3.0 * scale).round() as i32);
+            surface.fill_rounded_rect(local_pop, radius, crate::theme::palette().toolbar_bg);
+            surface.stroke_rounded_rect(local_pop, radius, 1.0, crate::theme::palette().border);
+            for (bm, gr) in items {
+                let lr = PhysicalRect::new(gr.x - mb.x, gr.y - mb.y, gr.width, gr.height);
+                let sel = session.canvas.highlighter_blend == bm;
+                let tc = if sel {
+                    surface.fill_rounded_rect(lr, 6.0 * scale, crate::theme::accent());
+                    WHITE
+                } else {
+                    crate::theme::palette().text
+                };
+                texts.push(TextRun {
+                    x: lr.x + (10.0 * scale).round() as i32,
+                    y: lr.y,
+                    width: lr.width as i32 - (10.0 * scale).round() as i32,
+                    height: lr.height as i32,
+                    text: bm.label().into(),
+                    style: TextStyle::UiCaption,
+                    align: TextAlign::Left,
+                    color: tc,
+                });
+            }
+        }
         PopupLayout::MosaicEffects { rect, items } => {
             let local_pop =
                 PhysicalRect::new(rect.x - mb.x, rect.y - mb.y, rect.width, rect.height);

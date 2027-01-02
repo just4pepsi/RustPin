@@ -313,7 +313,7 @@ impl ActiveAnnotState {
         let hover_same_tool = match self.session.canvas.active_tool {
             Some(ToolKind::Text) => self.session.canvas.has_text_at(pt),
             Some(ToolKind::Arrow) => self.session.canvas.has_arrow_at(pt),
-            Some(ToolKind::Shape) => self.session.canvas.has_shape_at(pt),
+            Some(ToolKind::Shape | ToolKind::Spotlight) => self.session.canvas.has_shape_at(pt),
             Some(ToolKind::Polyline) => {
                 !self.session.canvas.is_drawing_polyline()
                     && self.session.canvas.has_polyline_at(pt)

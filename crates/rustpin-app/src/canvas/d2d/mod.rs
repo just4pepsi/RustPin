@@ -24,7 +24,10 @@ use windows::Win32::Graphics::Gdi::{
 
 use crate::text::with_canvas_d2d;
 
-use super::draw::{draw_mosaic_annotation, draw_watermark_tile};
+use super::draw::{
+    draw_highlighter, draw_mosaic_annotation, draw_spotlight_mask, draw_spotlight_outlines,
+    draw_watermark_tile, SpotlightHole, SpotlightOutline,
+};
 use super::{Annotation, AnnotationCanvas, LineStyle, StrokeMode};
 
 // 保留导入防止未来渐变扩展或编译校验告警
@@ -278,9 +281,92 @@ pub(super) fn render_canvas_d2d(
             .map(|(_, item)| item)
             .chain(canvas.draft.iter())
             .collect();
+        // 预先收集所有聚光灯孔洞与可选描边，在首个聚光灯 Z 序处一次性并集镂空绘制。
+        let mut spotlight_holes = Vec::new();
+        let mut spotlight_outlines = Vec::new();
+        let mut spotlight_opacity = canvas.spotlight_opacity;
+        for item in &all_items {
+            if let Annotation::Spotlight {
+                kind,
+                rect,
+                opacity,
+                outlined,
+                thickness,
+                color,
+                corner_radius,
+            } = item
+            {
+                if rect.width >= 2 && rect.height >= 2 {
+                    spotlight_holes.push(SpotlightHole {
+                        kind: *kind,
+                        rect: *rect,
+                        corner_radius: *corner_radius,
+                    });
+                    spotlight_opacity = *opacity;
+                    if *outlined {
+                        spotlight_outlines.push(SpotlightOutline {
+                            kind: *kind,
+                            rect: *rect,
+                            corner_radius: *corner_radius,
+                            thickness: *thickness,
+                            color: *color,
+                        });
+                    }
+                }
+            }
+        }
+        let mut spotlight_drawn = false;
         let mut cursor = 0usize;
         while cursor < all_items.len() {
             match all_items[cursor] {
+                Annotation::Spotlight { .. } => {
+                    if !spotlight_drawn {
+                        spotlight_drawn = true;
+                        draw_spotlight_mask(
+                            &spotlight_holes,
+                            spotlight_opacity,
+                            dib.pixels_mut(),
+                            dib_stride,
+                            rh,
+                            sub_origin,
+                            sub_clip,
+                            false,
+                        );
+                        draw_spotlight_outlines(
+                            &spotlight_outlines,
+                            dib.pixels_mut(),
+                            dib_stride,
+                            rh,
+                            sub_origin,
+                            sub_clip,
+                        );
+                    }
+                    cursor += 1;
+                }
+                Annotation::Highlighter {
+                    mode,
+                    rect,
+                    points,
+                    color,
+                    thickness,
+                    blend,
+                } => {
+                    draw_highlighter(
+                        *mode,
+                        *rect,
+                        points,
+                        *color,
+                        *thickness,
+                        *blend,
+                        dib.pixels_mut(),
+                        dib_stride,
+                        rh,
+                        sub_origin,
+                        sub_clip,
+                        false,
+                    );
+                    cursor += 1;
+                }
                 Annotation::Mosaic {
                     mode,
                     rect,
@@ -339,7 +425,10 @@ pub(super) fn render_canvas_d2d(
                     while cursor < all_items.len()
                         && !matches!(
                             all_items[cursor],
-                            Annotation::Mosaic { .. } | Annotation::Watermark { .. }
+                            Annotation::Mosaic { .. }
+                                | Annotation::Watermark { .. }
+                                | Annotation::Spotlight { .. }
+                                | Annotation::Highlighter { .. }
                         )
                     {
                         cursor += 1;

@@ -421,6 +421,41 @@ impl AppConfig {
             "anno_text_group_watermark = {}\n",
             a.text_group_watermark
         ));
+        out.push_str(&format!(
+            "anno_shape_group_spotlight = {}\n",
+            a.shape_group_spotlight
+        ));
+        out.push_str(&format!(
+            "anno_pen_group_highlighter = {}\n",
+            a.pen_group_highlighter
+        ));
+        out.push_str(&format!(
+            "anno_spotlight_opacity = {}\n",
+            a.spotlight_opacity
+        ));
+        out.push_str(&format!(
+            "anno_spotlight_outlined = {}\n",
+            a.spotlight_outlined
+        ));
+        out.push_str(&format!(
+            "anno_highlighter_color = \"{}\"\n",
+            format_hex_rgb(a.highlighter_color)
+        ));
+        out.push_str(&format!(
+            "anno_highlighter_mode = \"{}\"\n",
+            stroke_mode_key(a.highlighter_mode)
+        ));
+        out.push_str(&format!(
+            "anno_highlighter_blend = \"{}\"\n",
+            match a.highlighter_blend {
+                crate::canvas::BlendMode::Multiply => "multiply",
+                crate::canvas::BlendMode::Normal => "normal",
+            }
+        ));
+        out.push_str(&format!(
+            "anno_highlighter_thickness = {}\n",
+            a.highlighter_thickness
+        ));
         let sc = &self.sys_shortcuts;
         let dsc = &default_cfg.sys_shortcuts;
         // 仅写入与默认值不同的系统快捷键（含用户主动清空为 "" 的项）；全部为默认时省略整个分表。

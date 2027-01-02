@@ -128,10 +128,10 @@ impl AnnotationCanvas {
     }
 
     pub fn active_display_color(&self) -> Rgba {
-        if self.active_tool == Some(ToolKind::Watermark) {
-            self.watermark_color
-        } else {
-            self.color
+        match self.active_tool {
+            Some(ToolKind::Watermark) => self.watermark_color,
+            Some(ToolKind::Highlighter) => self.highlighter_color,
+            _ => self.color,
         }
     }
 
@@ -408,13 +408,14 @@ impl AnnotationCanvas {
             Some(ToolKind::Step) => self.step_size,
             Some(ToolKind::Mosaic) => self.mosaic_brush_size,
             Some(ToolKind::Eraser) => self.eraser_size,
+            Some(ToolKind::Highlighter) => self.highlighter_thickness,
             _ => self.thickness.round() as u32,
         }
     }
 
     pub fn set_shape_kind(&mut self, kind: ShapeKind) {
         self.shape_kind = kind;
-        if let Some(Annotation::Shape { kind: k, .. }) =
+        if let Some(Annotation::Shape { kind: k, .. } | Annotation::Spotlight { kind: k, .. }) =
             self.last_drawn_index.and_then(|i| self.items.get_mut(i))
         {
             *k = kind;
@@ -430,12 +431,49 @@ impl AnnotationCanvas {
         }
     }
 
+    /// 设置聚光灯外部压暗遮罩不透明度（`10..=95`，同步更新所有现有聚光灯以保持统一暗度）。
+    pub fn set_spotlight_opacity(&mut self, value: u32) {
+        let next = value.clamp(10, 95) as u8;
+        self.spotlight_opacity = next;
+        for item in &mut self.items {
+            if let Annotation::Spotlight { opacity, .. } = item {
+                *opacity = next;
+            }
+        }
+    }
+
+    /// 切换聚光灯可选描边开关。
+    pub fn toggle_spotlight_outlined(&mut self) {
+        self.spotlight_outlined = !self.spotlight_outlined;
+        if let Some(Annotation::Spotlight { outlined, .. }) =
+            self.last_drawn_index.and_then(|i| self.items.get_mut(i))
+        {
+            *outlined = self.spotlight_outlined;
+        }
+    }
+
+    /// 切换荧光笔绘制模式（矩形高亮块 / 自由画笔）。
+    pub fn set_highlighter_mode(&mut self, mode: super::StrokeMode) {
+        self.highlighter_mode = mode;
+    }
+
+    /// 切换荧光笔混合模式（正片叠底 / 常规半透明）。
+    pub fn set_highlighter_blend(&mut self, blend: super::BlendMode) {
+        self.highlighter_blend = blend;
+        if let Some(Annotation::Highlighter { blend: b, .. }) =
+            self.last_drawn_index.and_then(|i| self.items.get_mut(i))
+        {
+            *b = blend;
+        }
+    }
+
     /// 设置图形圆角档位（0-100 档，对应矩形实际渲染的 0-200px 物理像素圆角）。
     pub fn set_corner_radius(&mut self, value: u32) {
         let next = value.min(100);
         self.shape_corner_radius = next;
-        if let Some(Annotation::Shape { corner_radius, .. }) =
-            self.last_drawn_index.and_then(|i| self.items.get_mut(i))
+        if let Some(
+            Annotation::Shape { corner_radius, .. } | Annotation::Spotlight { corner_radius, .. },
+        ) = self.last_drawn_index.and_then(|i| self.items.get_mut(i))
         {
             *corner_radius = (next * 2) as f32;
         }
@@ -464,33 +502,46 @@ impl AnnotationCanvas {
         changed
     }
 
-    /// 返回当前工具为图形且刚刚绘制的活动图形（用于叠加 8 点缩放控点与画布内圆角拖拽控点）。
+    /// 返回当前工具为图形/聚光灯且刚刚绘制的活动图形（用于叠加 8 点缩放控点与画布内圆角拖拽控点）。
     pub fn active_shape(&self) -> Option<(ShapeKind, PhysicalRect, f32)> {
-        if self.active_tool != Some(ToolKind::Shape) || self.draft.is_some() {
+        if !matches!(
+            self.active_tool,
+            Some(ToolKind::Shape | ToolKind::Spotlight)
+        ) || self.draft.is_some()
+        {
             return None;
         }
         match self.last_drawn_index.and_then(|i| self.items.get(i)) {
-            Some(Annotation::Shape {
-                kind,
-                rect,
-                corner_radius,
-                ..
-            }) => Some((*kind, *rect, *corner_radius)),
+            Some(
+                Annotation::Shape {
+                    kind,
+                    rect,
+                    corner_radius,
+                    ..
+                }
+                | Annotation::Spotlight {
+                    kind,
+                    rect,
+                    corner_radius,
+                    ..
+                },
+            ) => Some((*kind, *rect, *corner_radius)),
             _ => None,
         }
     }
 
-    /// 更新当前活动图形的外接矩形（供画布拖拽移动或 8 点控点缩放）。
+    /// 更新当前活动图形/聚光灯的外接矩形（供画布拖拽移动或 8 点控点缩放）。
     pub fn update_active_shape_rect(&mut self, next_rect: PhysicalRect) {
-        if let Some(Annotation::Shape { rect, .. }) =
+        if let Some(Annotation::Shape { rect, .. } | Annotation::Spotlight { rect, .. }) =
             self.last_drawn_index.and_then(|i| self.items.get_mut(i))
         {
             *rect = next_rect;
         }
     }
 
-    /// 查找光标命中的最上层已有图形索引（供悬浮轮廓提示与点击选中复用同一套判定）。
+    /// 查找光标命中的最上层已有图形/聚光灯索引（供悬浮轮廓提示与点击选中复用同一套判定）。
     pub fn find_shape_at(&self, pt: PhysicalPoint) -> Option<usize> {
+        let is_spotlight_mode = self.active_tool == Some(ToolKind::Spotlight);
         self.items.iter().rposition(|item| match item {
             Annotation::Shape {
                 kind,
@@ -498,48 +549,80 @@ impl AnnotationCanvas {
                 thickness,
                 filled,
                 ..
-            } => shape_hit_for_select(*kind, *rect, *thickness, *filled, pt),
+            } if !is_spotlight_mode => shape_hit_for_select(*kind, *rect, *thickness, *filled, pt),
+            Annotation::Spotlight {
+                kind,
+                rect,
+                thickness,
+                ..
+            } if is_spotlight_mode => shape_hit_for_select(*kind, *rect, *thickness, true, pt),
             _ => false,
         })
     }
 
-    /// 判断点是否命中画布上任意已有图形（供图形模式下悬浮指针反馈）。
+    /// 判断点是否命中画布上任意已有图形/聚光灯（供悬浮指针反馈）。
     pub fn has_shape_at(&self, pt: PhysicalPoint) -> bool {
         self.find_shape_at(pt).is_some()
     }
 
-    /// 返回当前已选中的图形图元索引。
+    /// 返回当前已选中的图形/聚光灯图元索引。
     pub fn active_shape_index(&self) -> Option<usize> {
-        if self.active_tool != Some(ToolKind::Shape) || self.draft.is_some() {
+        if !matches!(
+            self.active_tool,
+            Some(ToolKind::Shape | ToolKind::Spotlight)
+        ) || self.draft.is_some()
+        {
             return None;
         }
         let idx = self.last_drawn_index?;
-        matches!(self.items.get(idx), Some(Annotation::Shape { .. })).then_some(idx)
+        matches!(
+            self.items.get(idx),
+            Some(Annotation::Shape { .. } | Annotation::Spotlight { .. })
+        )
+        .then_some(idx)
     }
 
-    /// 点击画布上任意已有形状（实心/紧凑图形命中内部，大型空心框命中边框附近）将其重新选中并同步样式。
+    /// 点击画布上任意已有形状或聚光灯将其重新选中并同步样式。
     pub fn select_shape_at(&mut self, pt: PhysicalPoint) -> Option<PhysicalRect> {
         let idx = self.find_shape_at(pt)?;
         self.last_drawn_index = Some(idx);
-        if let Annotation::Shape {
-            kind,
-            rect,
-            color,
-            thickness,
-            line_style,
-            filled,
-            corner_radius,
-        } = &self.items[idx]
-        {
-            self.shape_kind = *kind;
-            self.color = *color;
-            self.thickness = *thickness;
-            self.line_style = *line_style;
-            self.shape_filled = *filled;
-            self.shape_corner_radius = (corner_radius * 0.5).round().clamp(0.0, 100.0) as u32;
-            return Some(*rect);
+        match &self.items[idx] {
+            Annotation::Shape {
+                kind,
+                rect,
+                color,
+                thickness,
+                line_style,
+                filled,
+                corner_radius,
+            } => {
+                self.shape_kind = *kind;
+                self.color = *color;
+                self.thickness = *thickness;
+                self.line_style = *line_style;
+                self.shape_filled = *filled;
+                self.shape_corner_radius = (corner_radius * 0.5).round().clamp(0.0, 100.0) as u32;
+                Some(*rect)
+            }
+            Annotation::Spotlight {
+                kind,
+                rect,
+                opacity,
+                outlined,
+                thickness,
+                color,
+                corner_radius,
+            } => {
+                self.shape_kind = *kind;
+                self.spotlight_opacity = *opacity;
+                self.spotlight_outlined = *outlined;
+                self.thickness = *thickness;
+                self.color = *color;
+                self.shape_corner_radius = (corner_radius * 0.5).round().clamp(0.0, 100.0) as u32;
+                Some(*rect)
+            }
+            _ => None,
         }
-        None
     }
 }
 

@@ -24,6 +24,17 @@ impl AnnotationCanvas {
                     corner_radius: (self.shape_corner_radius.min(100) * 2) as f32,
                 });
             }
+            ToolKind::Spotlight => {
+                self.draft = Some(Annotation::Spotlight {
+                    kind: self.shape_kind,
+                    rect: PhysicalRect::new(pt.x, pt.y, 1, 1),
+                    opacity: self.spotlight_opacity,
+                    outlined: self.spotlight_outlined,
+                    thickness: self.thickness,
+                    color: self.color,
+                    corner_radius: (self.shape_corner_radius.min(100) * 2) as f32,
+                });
+            }
             ToolKind::Arrow => {
                 self.draft = Some(Annotation::Arrow {
                     start: pt,
@@ -43,6 +54,16 @@ impl AnnotationCanvas {
                     color: self.color,
                     thickness: self.thickness,
                     line_style: self.line_style,
+                });
+            }
+            ToolKind::Highlighter => {
+                self.draft = Some(Annotation::Highlighter {
+                    mode: self.highlighter_mode,
+                    rect: PhysicalRect::new(pt.x, pt.y, 1, 1),
+                    points: vec![pt],
+                    color: self.highlighter_color,
+                    thickness: self.highlighter_thickness as f32,
+                    blend: self.highlighter_blend,
                 });
             }
             ToolKind::Text => {
@@ -113,9 +134,23 @@ impl AnnotationCanvas {
             return;
         };
         match draft {
-            Annotation::Shape { rect, .. } => {
+            Annotation::Shape { rect, .. } | Annotation::Spotlight { rect, .. } => {
                 *rect = PhysicalRect::from_points(anchor, pt);
             }
+            Annotation::Highlighter {
+                mode, rect, points, ..
+            } => match mode {
+                StrokeMode::Rect => *rect = PhysicalRect::from_points(anchor, pt),
+                StrokeMode::Brush => {
+                    if let Some(&last) = points.last() {
+                        let dx = pt.x - last.x;
+                        let dy = pt.y - last.y;
+                        if dx * dx + dy * dy >= 4 {
+                            points.push(pt);
+                        }
+                    }
+                }
+            },
             Annotation::Arrow { end, .. } => {
                 *end = pt;
             }
@@ -164,7 +199,15 @@ impl AnnotationCanvas {
             return;
         };
         let valid = match &draft {
-            Annotation::Shape { rect, .. } => rect.width >= 4 && rect.height >= 4,
+            Annotation::Shape { rect, .. } | Annotation::Spotlight { rect, .. } => {
+                rect.width >= 4 && rect.height >= 4
+            }
+            Annotation::Highlighter {
+                mode, rect, points, ..
+            } => match mode {
+                StrokeMode::Rect => rect.width >= 4 && rect.height >= 4,
+                StrokeMode::Brush => !points.is_empty(),
+            },
             Annotation::Mosaic {
                 mode, rect, points, ..
             } => match mode {

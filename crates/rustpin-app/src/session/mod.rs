@@ -62,6 +62,8 @@ pub struct CaptureSession {
     pub pin_image_bounds: Option<PhysicalRect>,
     pub drag: DragMode,
     pub color_format: ColorFormat,
+    pub shape_group_tool: ToolKind,
+    pub pen_group_tool: ToolKind,
     pub arrow_group_tool: ToolKind,
     pub text_group_tool: ToolKind,
     pub save_mode: SaveMode,
@@ -125,6 +127,8 @@ impl CaptureSession {
             pin_image_bounds: None,
             drag: DragMode::Idle,
             color_format: ColorFormat::Hex,
+            shape_group_tool: ToolKind::Shape,
+            pen_group_tool: ToolKind::Pen,
             arrow_group_tool: ToolKind::Arrow,
             text_group_tool: ToolKind::Text,
             save_mode: SaveMode::SaveAs,
@@ -384,6 +388,22 @@ impl CaptureSession {
         c.watermark_opacity = prefs.watermark_opacity.clamp(5, 100);
         c.watermark_angle = prefs.watermark_angle;
         c.watermark_spacing = prefs.watermark_spacing.clamp(36, 240);
+        self.shape_group_tool = if prefs.shape_group_spotlight {
+            ToolKind::Spotlight
+        } else {
+            ToolKind::Shape
+        };
+        self.pen_group_tool = if prefs.pen_group_highlighter {
+            ToolKind::Highlighter
+        } else {
+            ToolKind::Pen
+        };
+        c.spotlight_opacity = prefs.spotlight_opacity.clamp(10, 95);
+        c.spotlight_outlined = prefs.spotlight_outlined;
+        c.highlighter_color = prefs.highlighter_color;
+        c.highlighter_mode = prefs.highlighter_mode;
+        c.highlighter_blend = prefs.highlighter_blend;
+        c.highlighter_thickness = prefs.highlighter_thickness.clamp(4, 100);
         self.arrow_group_tool = if prefs.arrow_group_polyline {
             ToolKind::Polyline
         } else {
@@ -429,6 +449,14 @@ impl CaptureSession {
             watermark_spacing: c.watermark_spacing,
             arrow_group_polyline: self.arrow_group_tool == ToolKind::Polyline,
             text_group_watermark: self.text_group_tool == ToolKind::Watermark,
+            shape_group_spotlight: self.shape_group_tool == ToolKind::Spotlight,
+            pen_group_highlighter: self.pen_group_tool == ToolKind::Highlighter,
+            spotlight_opacity: c.spotlight_opacity,
+            spotlight_outlined: c.spotlight_outlined,
+            highlighter_color: c.highlighter_color,
+            highlighter_mode: c.highlighter_mode,
+            highlighter_blend: c.highlighter_blend,
+            highlighter_thickness: c.highlighter_thickness,
         }
     }
 

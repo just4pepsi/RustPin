@@ -8,7 +8,8 @@ use rustpin_core::{CapturedFrame, PhysicalPoint, PhysicalRect, Rgba};
 #[cfg(target_os = "windows")]
 use super::d2d;
 use super::draw::{
-    draw_annotation, draw_mosaic_transparent_preview, draw_styled_segment, draw_text_label,
+    draw_annotation, draw_highlighter, draw_mosaic_transparent_preview, draw_spotlight_mask,
+    draw_spotlight_outlines, draw_styled_segment, draw_text_label, SpotlightHole, SpotlightOutline,
 };
 use super::*;
 
@@ -90,11 +91,35 @@ impl AnnotationCanvas {
         watermark_origin: Option<PhysicalPoint>,
     ) {
         let editing_idx = self.editing_text.as_ref().and_then(|e| e.editing_index);
+        let (holes, outlines, sp_opacity) = self.collect_spotlights(editing_idx);
+        let mut spotlight_drawn = false;
         for (idx, item) in self.items.iter().enumerate() {
             if Some(idx) == editing_idx {
                 continue;
             }
             match item {
+                Annotation::Spotlight { .. } => {
+                    if !spotlight_drawn {
+                        spotlight_drawn = true;
+                        draw_spotlight_mask(
+                            &holes, sp_opacity, bgra, width, height, origin, clip, true,
+                        );
+                        draw_spotlight_outlines(&outlines, bgra, width, height, origin, clip);
+                    }
+                }
+                Annotation::Highlighter {
+                    mode,
+                    rect,
+                    points,
+                    color,
+                    thickness,
+                    blend,
+                } => {
+                    draw_highlighter(
+                        *mode, *rect, points, *color, *thickness, *blend, bgra, width, height,
+                        origin, clip, true,
+                    );
+                }
                 Annotation::Mosaic {
                     mode,
                     rect,
@@ -124,6 +149,27 @@ impl AnnotationCanvas {
         }
         if let Some(item) = &self.draft {
             match item {
+                Annotation::Spotlight { .. } => {
+                    if !spotlight_drawn {
+                        draw_spotlight_mask(
+                            &holes, sp_opacity, bgra, width, height, origin, clip, true,
+                        );
+                        draw_spotlight_outlines(&outlines, bgra, width, height, origin, clip);
+                    }
+                }
+                Annotation::Highlighter {
+                    mode,
+                    rect,
+                    points,
+                    color,
+                    thickness,
+                    blend,
+                } => {
+                    draw_highlighter(
+                        *mode, *rect, points, *color, *thickness, *blend, bgra, width, height,
+                        origin, clip, true,
+                    );
+                }
                 Annotation::Mosaic {
                     mode,
                     rect,
@@ -170,16 +216,84 @@ impl AnnotationCanvas {
             return;
         }
         let editing_idx = self.editing_text.as_ref().and_then(|e| e.editing_index);
+        let (holes, outlines, sp_opacity) = self.collect_spotlights(editing_idx);
+        let mut spotlight_drawn = false;
         for (idx, item) in self.items.iter().enumerate() {
             if Some(idx) == editing_idx {
+                continue;
+            }
+            if matches!(item, Annotation::Spotlight { .. }) {
+                if !spotlight_drawn {
+                    spotlight_drawn = true;
+                    draw_spotlight_mask(
+                        &holes, sp_opacity, bgra, width, height, origin, clip, false,
+                    );
+                    draw_spotlight_outlines(&outlines, bgra, width, height, origin, clip);
+                }
                 continue;
             }
             draw_annotation(item, bgra, width, height, origin, clip, watermark_origin);
         }
         if let Some(item) = &self.draft {
-            draw_annotation(item, bgra, width, height, origin, clip, watermark_origin);
+            if matches!(item, Annotation::Spotlight { .. }) {
+                if !spotlight_drawn {
+                    draw_spotlight_mask(
+                        &holes, sp_opacity, bgra, width, height, origin, clip, false,
+                    );
+                    draw_spotlight_outlines(&outlines, bgra, width, height, origin, clip);
+                }
+            } else {
+                draw_annotation(item, bgra, width, height, origin, clip, watermark_origin);
+            }
         }
         self.render_draft_overlays(bgra, width, height, origin, clip);
+    }
+
+    fn collect_spotlights(
+        &self,
+        editing_idx: Option<usize>,
+    ) -> (Vec<SpotlightHole>, Vec<SpotlightOutline>, u8) {
+        let mut holes = Vec::new();
+        let mut outlines = Vec::new();
+        let mut opacity = self.spotlight_opacity;
+        for item in self
+            .items
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| Some(*i) != editing_idx)
+            .map(|(_, item)| item)
+            .chain(self.draft.iter())
+        {
+            if let Annotation::Spotlight {
+                kind,
+                rect,
+                opacity: op,
+                outlined,
+                thickness,
+                color,
+                corner_radius,
+            } = item
+            {
+                if rect.width >= 2 && rect.height >= 2 {
+                    holes.push(SpotlightHole {
+                        kind: *kind,
+                        rect: *rect,
+                        corner_radius: *corner_radius,
+                    });
+                    opacity = *op;
+                    if *outlined {
+                        outlines.push(SpotlightOutline {
+                            kind: *kind,
+                            rect: *rect,
+                            corner_radius: *corner_radius,
+                            thickness: *thickness,
+                            color: *color,
+                        });
+                    }
+                }
+            }
+        }
+        (holes, outlines, opacity)
     }
 
     fn render_draft_overlays(
@@ -409,6 +523,41 @@ fn hash_annotation(item: &Annotation, h: &mut DefaultHasher) {
             (*line_style as u8).hash(h);
             filled.hash(h);
             corner_radius.to_bits().hash(h);
+        }
+        Annotation::Spotlight {
+            kind,
+            rect,
+            opacity,
+            outlined,
+            thickness,
+            color,
+            corner_radius,
+        } => {
+            8u8.hash(h);
+            (*kind as u8).hash(h);
+            (rect.x, rect.y, rect.width, rect.height).hash(h);
+            (opacity, outlined).hash(h);
+            thickness.to_bits().hash(h);
+            (color.r, color.g, color.b, color.a).hash(h);
+            corner_radius.to_bits().hash(h);
+        }
+        Annotation::Highlighter {
+            mode,
+            rect,
+            points,
+            color,
+            thickness,
+            blend,
+        } => {
+            9u8.hash(h);
+            (*mode as u8, *blend as u8).hash(h);
+            (rect.x, rect.y, rect.width, rect.height).hash(h);
+            points.len().hash(h);
+            for p in points {
+                (p.x, p.y).hash(h);
+            }
+            (color.r, color.g, color.b, color.a).hash(h);
+            thickness.to_bits().hash(h);
         }
         Annotation::Arrow {
             start,

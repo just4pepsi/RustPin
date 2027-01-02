@@ -44,10 +44,12 @@ enum LucideIcon {
     Eraser,
     ExternalLink,
     FolderDown,
+    Highlighter,
     Mosaic,
     Italic,
     Languages,
     LayoutGrid,
+    Lightbulb,
     LineStyle,
     Minus,
     Numbers,
@@ -89,10 +91,12 @@ impl LucideIcon {
             Self::Eraser => include_bytes!("../../../../assets/icons/eraser.svg"),
             Self::ExternalLink => include_bytes!("../../../../assets/icons/external-link.svg"),
             Self::FolderDown => include_bytes!("../../../../assets/icons/folder-down.svg"),
+            Self::Highlighter => include_bytes!("../../../../assets/icons/highlighter.svg"),
             Self::Mosaic => include_bytes!("../../../../assets/icons/mosaic.svg"),
             Self::Italic => include_bytes!("../../../../assets/icons/italic.svg"),
             Self::Languages => include_bytes!("../../../../assets/icons/languages.svg"),
             Self::LayoutGrid => include_bytes!("../../../../assets/icons/layout-grid.svg"),
+            Self::Lightbulb => include_bytes!("../../../../assets/icons/lightbulb.svg"),
             Self::LineStyle => include_bytes!("../../../../assets/icons/line-style.svg"),
             Self::Minus => include_bytes!("../../../../assets/icons/minus.svg"),
             Self::Numbers => include_bytes!("../../../../assets/icons/numbers.svg"),
@@ -211,7 +215,9 @@ pub(crate) fn draw_toolbar_icon_sized(
 ) {
     let icon = match action {
         ToolbarAction::Tool(ToolKind::Shape) => LucideIcon::Square,
+        ToolbarAction::Tool(ToolKind::Spotlight) => LucideIcon::Lightbulb,
         ToolbarAction::Tool(ToolKind::Pen) => LucideIcon::Pencil,
+        ToolbarAction::Tool(ToolKind::Highlighter) => LucideIcon::Highlighter,
         ToolbarAction::Tool(ToolKind::Arrow) => LucideIcon::ArrowUpRight,
         ToolbarAction::Tool(ToolKind::Polyline) => LucideIcon::Spline,
         ToolbarAction::Tool(ToolKind::Text) => LucideIcon::Type,
@@ -232,9 +238,13 @@ pub(crate) fn draw_toolbar_icon_sized(
         ToolbarAction::Cancel => LucideIcon::X,
         ToolbarAction::Copy => LucideIcon::Copy,
         ToolbarAction::QrCode => LucideIcon::QrCode,
-        ToolbarAction::ToggleArrowMenu
+        ToolbarAction::ToggleShapeMenu
+        | ToolbarAction::TogglePenMenu
+        | ToolbarAction::ToggleArrowMenu
         | ToolbarAction::ToggleTextMenu
         | ToolbarAction::ToggleSaveMenu
+        | ToolbarAction::SelectShapeGroupTool(_)
+        | ToolbarAction::SelectPenGroupTool(_)
         | ToolbarAction::SelectArrowGroupTool(_)
         | ToolbarAction::SelectTextGroupTool(_)
         | ToolbarAction::SelectSaveGroupMode(_)

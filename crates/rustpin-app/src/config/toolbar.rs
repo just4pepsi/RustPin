@@ -96,14 +96,14 @@ pub struct ToolbarSlotMeta {
 pub const TOOLBAR_SLOTS: [ToolbarSlotMeta; 16] = [
     ToolbarSlotMeta {
         key: "shape",
-        label: "形状",
+        label: "几何图形 / 聚光灯",
         icon_id: 0,
         group: 0,
         action: Some(ToolbarAction::Tool(ToolKind::Shape)),
     },
     ToolbarSlotMeta {
         key: "pen",
-        label: "画笔",
+        label: "画笔 / 荧光笔",
         icon_id: 1,
         group: 0,
         action: Some(ToolbarAction::Tool(ToolKind::Pen)),
@@ -291,14 +291,14 @@ pub const RECORD_TOOLBAR_SLOTS: [ToolbarSlotMeta; 11] = [
 pub const DEMO_TOOLBAR_SLOTS: [ToolbarSlotMeta; 14] = [
     ToolbarSlotMeta {
         key: "shape",
-        label: "形状",
+        label: "几何图形 / 聚光灯",
         icon_id: 0,
         group: 0,
         action: Some(ToolbarAction::Tool(ToolKind::Shape)),
     },
     ToolbarSlotMeta {
         key: "pen",
-        label: "画笔",
+        label: "画笔 / 荧光笔",
         icon_id: 1,
         group: 0,
         action: Some(ToolbarAction::Tool(ToolKind::Pen)),

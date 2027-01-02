@@ -2,7 +2,7 @@
 
 use rustpin_core::{PhysicalPoint, PhysicalRect};
 
-use crate::canvas::{ArrowStyle, LineStyle, MosaicEffect, StepFormat, ToolKind};
+use crate::canvas::{ArrowStyle, BlendMode, LineStyle, MosaicEffect, StepFormat, ToolKind};
 
 use super::super::{
     CaptureSession, DragMode, PopupLayout, SliderTarget, StylePopover, StyleWidget,
@@ -115,6 +115,25 @@ impl CaptureSession {
                     items,
                 })
             }
+            StylePopover::BlendMode => {
+                let pad = (6.0 * scale).round() as i32;
+                let iw = (108.0 * scale).round() as i32;
+                let ih = (28.0 * scale).round() as i32;
+                let pw = iw + pad * 2;
+                let ph = ih * 2 + pad * 2;
+                let (px, py) = place(anchor_x(StyleWidget::BlendModePill), pw, ph);
+                let mut items = [(BlendMode::Multiply, PhysicalRect::default()); 2];
+                for (i, &bm) in BlendMode::ALL.iter().enumerate() {
+                    items[i] = (
+                        bm,
+                        PhysicalRect::new(px + pad, py + pad + i as i32 * ih, iw as u32, ih as u32),
+                    );
+                }
+                Some(PopupLayout::BlendModes {
+                    rect: PhysicalRect::new(px, py, pw as u32, ph as u32),
+                    items,
+                })
+            }
             StylePopover::MosaicEffect => {
                 let pad = (6.0 * scale).round() as i32;
                 let iw = (108.0 * scale).round() as i32;
@@ -149,6 +168,13 @@ impl CaptureSession {
                         48,
                         self.canvas.mosaic_strength,
                         StyleWidget::InlineMosaicSlider,
+                    ),
+                    SliderTarget::SpotlightOpacity => (
+                        "不透明",
+                        10,
+                        95,
+                        self.canvas.spotlight_opacity as u32,
+                        StyleWidget::InlineSpotlightSlider,
                     ),
                     SliderTarget::WatermarkOpacity => (
                         "透明",
@@ -198,6 +224,13 @@ impl CaptureSession {
                             6,
                             100,
                             self.canvas.eraser_size,
+                            StyleWidget::ThicknessBtn,
+                        ),
+                        Some(ToolKind::Highlighter) => (
+                            "粗细",
+                            4,
+                            100,
+                            self.canvas.highlighter_thickness,
                             StyleWidget::ThicknessBtn,
                         ),
                         Some(ToolKind::Shape) => (

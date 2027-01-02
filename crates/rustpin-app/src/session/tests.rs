@@ -860,3 +860,63 @@ fn save_group_dropdown_switches_mode_and_triggers_immediately() {
     // Ctrl+S 对应的 confirm_save 始终保留「另存为」语义。
     assert_eq!(session.confirm_save(), Some(CaptureOutcome::SaveImage(sel)));
 }
+
+#[test]
+fn shape_spotlight_and_pen_highlighter_groups_roundtrip_and_switch() {
+    let mut cfg = crate::config::AppConfig::default();
+    cfg.annotation.shape_group_spotlight = true;
+    cfg.annotation.pen_group_highlighter = true;
+    cfg.annotation.spotlight_opacity = 65;
+    cfg.annotation.spotlight_outlined = true;
+    cfg.annotation.highlighter_mode = crate::canvas::StrokeMode::Rect;
+    cfg.annotation.highlighter_blend = crate::canvas::BlendMode::Normal;
+    cfg.annotation.highlighter_thickness = 22;
+    cfg.annotation.highlighter_color = Rgba::new(0x52, 0xF0, 0x72, 0xFF);
+
+    let toml = cfg.to_toml_string();
+    let parsed = crate::config::AppConfig::from_toml_str(&toml);
+    assert!(parsed.annotation.shape_group_spotlight);
+    assert!(parsed.annotation.pen_group_highlighter);
+    assert_eq!(parsed.annotation.spotlight_opacity, 65);
+    assert!(parsed.annotation.spotlight_outlined);
+    assert_eq!(
+        parsed.annotation.highlighter_mode,
+        crate::canvas::StrokeMode::Rect
+    );
+    assert_eq!(
+        parsed.annotation.highlighter_blend,
+        crate::canvas::BlendMode::Normal
+    );
+    assert_eq!(parsed.annotation.highlighter_thickness, 22);
+    assert_eq!(
+        parsed.annotation.highlighter_color,
+        Rgba::new(0x52, 0xF0, 0x72, 0xFF)
+    );
+
+    let mut session = dummy_demo_session();
+    session.demo_canvas_mode = false;
+    session.selection = Some(PhysicalRect::new(100, 100, 480, 320));
+    session.apply_annotation_prefs(&parsed.annotation);
+    assert_eq!(session.shape_group_tool, ToolKind::Spotlight);
+    assert_eq!(session.pen_group_tool, ToolKind::Highlighter);
+
+    let tb = session.toolbar_layout().expect("toolbar should exist");
+    let shape_chev = tb.shape_chevron_rect.expect("shape chevron should exist");
+    let pen_chev = tb.pen_chevron_rect.expect("pen chevron should exist");
+    assert_eq!(
+        session.hit_toolbar(PhysicalPoint::new(shape_chev.x + 2, shape_chev.y + 2)),
+        Some(ToolbarAction::ToggleShapeMenu)
+    );
+    assert_eq!(
+        session.hit_toolbar(PhysicalPoint::new(pen_chev.x + 2, pen_chev.y + 2)),
+        Some(ToolbarAction::TogglePenMenu)
+    );
+
+    session.select_shape_group_tool(ToolKind::Spotlight);
+    assert_eq!(session.canvas.active_tool, Some(ToolKind::Spotlight));
+    assert!(session.style_bar_layout().is_some());
+
+    session.select_pen_group_tool(ToolKind::Highlighter);
+    assert_eq!(session.canvas.active_tool, Some(ToolKind::Highlighter));
+    assert!(session.style_bar_layout().is_some());
+}

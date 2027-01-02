@@ -79,7 +79,8 @@ pub(super) fn collect_style_bar_bounds(
             | PopupLayout::ArrowStyles { rect, .. }
             | PopupLayout::FontList { rect, .. }
             | PopupLayout::StepFormats { rect, .. }
-            | PopupLayout::MosaicEffects { rect, .. } => (*rect, 0),
+            | PopupLayout::MosaicEffects { rect, .. }
+            | PopupLayout::BlendModes { rect, .. } => (*rect, 0),
             PopupLayout::Slider { rect, .. } => (*rect, (5.5 * scale).round().max(4.0) as i32 + 3),
         };
         let local_pop = PhysicalRect::new(gr.x - mb.x, gr.y - mb.y, gr.width, gr.height);

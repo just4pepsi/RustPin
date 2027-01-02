@@ -603,6 +603,45 @@ impl AppConfig {
                         cfg.annotation.text_group_watermark = b;
                     }
                 }
+                "anno_shape_group_spotlight" => {
+                    if let Ok(b) = val.parse::<bool>() {
+                        cfg.annotation.shape_group_spotlight = b;
+                    }
+                }
+                "anno_pen_group_highlighter" => {
+                    if let Ok(b) = val.parse::<bool>() {
+                        cfg.annotation.pen_group_highlighter = b;
+                    }
+                }
+                "anno_spotlight_opacity" => {
+                    if let Ok(n) = val.parse::<u8>() {
+                        cfg.annotation.spotlight_opacity = n.clamp(10, 95);
+                    }
+                }
+                "anno_spotlight_outlined" => {
+                    if let Ok(b) = val.parse::<bool>() {
+                        cfg.annotation.spotlight_outlined = b;
+                    }
+                }
+                "anno_highlighter_color" => {
+                    if let Some(c) = parse_theme_color(&unescape_toml(val)) {
+                        cfg.annotation.highlighter_color = c;
+                    }
+                }
+                "anno_highlighter_mode" => {
+                    cfg.annotation.highlighter_mode = parse_stroke_mode(&unescape_toml(val));
+                }
+                "anno_highlighter_blend" => {
+                    cfg.annotation.highlighter_blend = match val.trim_matches('"') {
+                        "normal" => crate::canvas::BlendMode::Normal,
+                        _ => crate::canvas::BlendMode::Multiply,
+                    };
+                }
+                "anno_highlighter_thickness" => {
+                    if let Ok(n) = val.parse::<u32>() {
+                        cfg.annotation.highlighter_thickness = n.clamp(4, 100);
+                    }
+                }
                 _ => {}
             }
         }

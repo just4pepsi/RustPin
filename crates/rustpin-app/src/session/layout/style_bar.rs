@@ -71,6 +71,24 @@ impl CaptureSession {
                 specs.push(None);
                 push_colors(&mut specs);
             }
+            ToolKind::Spotlight => {
+                specs.push(Some((StyleWidget::ShapeRect, sq)));
+                specs.push(Some((StyleWidget::ShapeEllipse, sq)));
+                specs.push(None);
+                specs.push(Some((
+                    StyleWidget::InlineSpotlightSlider,
+                    (206.0 * scale).round() as i32,
+                )));
+                specs.push(None);
+                specs.push(Some((
+                    StyleWidget::SpotlightOutline,
+                    (62.0 * scale).round() as i32,
+                )));
+                specs.push(Some((
+                    StyleWidget::ThicknessBtn,
+                    (64.0 * scale).round() as i32,
+                )));
+            }
             ToolKind::Pen | ToolKind::Polyline => {
                 specs.push(Some((
                     StyleWidget::LineStylePill,
@@ -81,6 +99,20 @@ impl CaptureSession {
                     (64.0 * scale).round() as i32,
                 )));
                 specs.push(None);
+                push_colors(&mut specs);
+            }
+            ToolKind::Highlighter => {
+                specs.push(Some((StyleWidget::HighlighterModeRect, sq)));
+                specs.push(Some((StyleWidget::HighlighterModeBrush, sq)));
+                specs.push(Some((
+                    StyleWidget::ThicknessBtn,
+                    (64.0 * scale).round() as i32,
+                )));
+                specs.push(None);
+                specs.push(Some((
+                    StyleWidget::BlendModePill,
+                    (92.0 * scale).round() as i32,
+                )));
                 push_colors(&mut specs);
             }
             ToolKind::Arrow => {
@@ -293,6 +325,28 @@ impl CaptureSession {
     }
 
     pub fn update_slider_from_x(&mut self, target: SliderTarget, x: i32) {
+        if target == SliderTarget::SpotlightOpacity {
+            if let Some(bar) = self.style_bar_layout() {
+                if let Some(item) = bar
+                    .items
+                    .iter()
+                    .find(|it| it.widget == StyleWidget::InlineSpotlightSlider)
+                {
+                    let scale = self
+                        .monitor_for(PhysicalPoint::new(item.rect.x, item.rect.y))
+                        .map_or(1.0, |m| m.scale_factor().clamp(1.0, 3.0));
+                    let track_x = item.rect.x + (56.0 * scale).round() as i32;
+                    let track_w = (item.rect.width as i32
+                        - (56.0 * scale).round() as i32
+                        - (42.0 * scale).round() as i32)
+                        .max(1);
+                    let t = ((x - track_x) as f32 / track_w as f32).clamp(0.0, 1.0);
+                    let val = (10.0 + t * 85.0).round() as u32;
+                    self.canvas.set_spotlight_opacity(val);
+                    return;
+                }
+            }
+        }
         if target == SliderTarget::MosaicStrength {
             if let Some(bar) = self.style_bar_layout() {
                 if let Some(item) = bar
@@ -322,6 +376,9 @@ impl CaptureSession {
                 SliderTarget::MainSize => self.canvas.set_thickness_value(value),
                 SliderTarget::MosaicStrength => {
                     self.canvas.set_mosaic_strength(value.round() as u32)
+                }
+                SliderTarget::SpotlightOpacity => {
+                    self.canvas.set_spotlight_opacity(value.round() as u32)
                 }
                 SliderTarget::WatermarkOpacity => {
                     self.canvas.set_watermark_opacity(value.round() as u32)
@@ -380,6 +437,11 @@ impl CaptureSession {
                         return Some(StyleAction::SelectMosaicEffect(*ef));
                     }
                 }
+                PopupLayout::BlendModes { items, .. } => {
+                    if let Some((bm, _)) = items.iter().find(|(_, r)| r.contains(pt)) {
+                        return Some(StyleAction::SelectBlendMode(*bm));
+                    }
+                }
                 PopupLayout::Slider {
                     target,
                     track_rect,
@@ -411,6 +473,15 @@ impl CaptureSession {
         let hit = bar.items.iter().find(|it| it.rect.contains(pt))?;
         if hit.widget == StyleWidget::InlineMosaicSlider {
             return Some(StyleAction::DragSlider(SliderTarget::MosaicStrength));
+        }
+        if hit.widget == StyleWidget::InlineSpotlightSlider {
+            return Some(StyleAction::DragSlider(SliderTarget::SpotlightOpacity));
+        }
+        if hit.widget == StyleWidget::ThicknessBtn
+            && self.canvas.active_tool == Some(ToolKind::Spotlight)
+            && !self.canvas.spotlight_outlined
+        {
+            return None;
         }
         if hit.widget == StyleWidget::StepPreview {
             return None;
@@ -446,6 +517,10 @@ impl CaptureSession {
             }
             StyleAction::SelectMosaicEffect(ef) => {
                 self.canvas.set_mosaic_effect(ef);
+                self.style_popover = StylePopover::None;
+            }
+            StyleAction::SelectBlendMode(bm) => {
+                self.canvas.set_highlighter_blend(bm);
                 self.style_popover = StylePopover::None;
             }
             StyleAction::SetCornerRadius(v) => {
@@ -504,6 +579,18 @@ impl CaptureSession {
                     self.style_popover = StylePopover::None;
                 }
                 StyleWidget::ShapeFill => self.canvas.toggle_shape_filled(),
+                StyleWidget::SpotlightOutline => self.canvas.toggle_spotlight_outlined(),
+                StyleWidget::HighlighterModeRect => {
+                    self.canvas.set_highlighter_mode(StrokeMode::Rect);
+                    self.style_popover = StylePopover::None;
+                }
+                StyleWidget::HighlighterModeBrush => {
+                    self.canvas.set_highlighter_mode(StrokeMode::Brush);
+                    self.style_popover = StylePopover::None;
+                }
+                StyleWidget::BlendModePill => {
+                    toggle_pop(&mut self.style_popover, StylePopover::BlendMode)
+                }
                 StyleWidget::LineStylePill => {
                     toggle_pop(&mut self.style_popover, StylePopover::LineStyle)
                 }
@@ -592,7 +679,12 @@ impl CaptureSession {
                 }
                 StyleWidget::ActiveSwatch => {
                     let cur = self.canvas.active_display_color();
-                    let matched = self.canvas.palette.iter().position(|&c| c == cur);
+                    let pal = if self.canvas.active_tool == Some(ToolKind::Highlighter) {
+                        &self.canvas.highlighter_palette
+                    } else {
+                        &self.canvas.palette
+                    };
+                    let matched = pal.iter().position(|&c| c == cur);
                     let anchor = self
                         .style_bar_layout()
                         .and_then(|bar| {
@@ -605,7 +697,13 @@ impl CaptureSession {
                     self.open_color_picker(matched, anchor);
                 }
                 StyleWidget::ColorSwatch(i) => {
-                    if let Some(&c) = self.canvas.palette.get(i) {
+                    let is_hl = self.canvas.active_tool == Some(ToolKind::Highlighter);
+                    let swatch_opt = if is_hl {
+                        self.canvas.highlighter_palette.get(i).copied()
+                    } else {
+                        self.canvas.palette.get(i).copied()
+                    };
+                    if let Some(c) = swatch_opt {
                         if self.canvas.active_display_color() == c {
                             let anchor = self
                                 .style_bar_layout()
@@ -623,7 +721,9 @@ impl CaptureSession {
                         }
                     }
                 }
-                StyleWidget::InlineMosaicSlider | StyleWidget::StepPreview => {}
+                StyleWidget::InlineMosaicSlider
+                | StyleWidget::InlineSpotlightSlider
+                | StyleWidget::StepPreview => {}
             },
         }
     }
@@ -681,6 +781,11 @@ impl CaptureSession {
             Some(
                 StyleWidget::ThicknessBtn | StyleWidget::FontSizeBtn | StyleWidget::StepSizeBtn,
             ) => {
+                if self.canvas.active_tool == Some(ToolKind::Spotlight)
+                    && !self.canvas.spotlight_outlined
+                {
+                    return;
+                }
                 self.style_popover = StylePopover::Slider(SliderTarget::MainSize);
                 return;
             }
@@ -710,6 +815,9 @@ impl CaptureSession {
                             | StyleWidget::StepSizeBtn
                     ),
                     SliderTarget::MosaicStrength => it.widget == StyleWidget::InlineMosaicSlider,
+                    SliderTarget::SpotlightOpacity => {
+                        it.widget == StyleWidget::InlineSpotlightSlider
+                    }
                     SliderTarget::WatermarkOpacity => it.widget == StyleWidget::WatermarkOpacityBtn,
                     SliderTarget::WatermarkSpacing => it.widget == StyleWidget::WatermarkSpacingBtn,
                 };
@@ -769,6 +877,7 @@ impl CaptureSession {
                     | PopupLayout::FontList { rect, .. }
                     | PopupLayout::StepFormats { rect, .. }
                     | PopupLayout::MosaicEffects { rect, .. }
+                    | PopupLayout::BlendModes { rect, .. }
                     | PopupLayout::Slider { rect, .. } => rect.contains(self.cursor),
                 });
             if on_ui {

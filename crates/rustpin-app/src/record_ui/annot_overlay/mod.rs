@@ -27,8 +27,8 @@ use super::worker::AnnotationBurnBus;
 
 pub(super) fn tool_kind_key(tool: Option<ToolKind>) -> &'static str {
     match tool {
-        Some(ToolKind::Pen) => "pen",
-        Some(ToolKind::Shape) => "shape",
+        Some(ToolKind::Pen | ToolKind::Highlighter) => "pen",
+        Some(ToolKind::Shape | ToolKind::Spotlight) => "shape",
         Some(ToolKind::Arrow) => "arrow",
         Some(ToolKind::Polyline) => "polyline",
         Some(ToolKind::Text | ToolKind::Watermark) => "text",

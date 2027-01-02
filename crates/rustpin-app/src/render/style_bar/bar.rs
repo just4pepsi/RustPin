@@ -2,7 +2,7 @@
 
 use rustpin_core::PhysicalRect;
 
-use crate::canvas::{ShapeKind, StrokeMode};
+use crate::canvas::{ShapeKind, StrokeMode, ToolKind};
 use crate::floating_ui::{draw_tooltip_card, measure_tooltip};
 use crate::icons::{
     draw_checkmark_icon, draw_corner_radius_icon, draw_mode_brush_icon, draw_mode_rect_icon,
@@ -190,8 +190,13 @@ pub(in crate::render) fn draw_style_bar(
                 );
             }
             StyleWidget::ThicknessBtn => {
-                let active = session.style_popover == StylePopover::Slider(SliderTarget::MainSize);
-                let icon_color = if active || is_hovered {
+                let disabled = session.canvas.active_tool == Some(ToolKind::Spotlight)
+                    && !session.canvas.spotlight_outlined;
+                let active = !disabled
+                    && session.style_popover == StylePopover::Slider(SliderTarget::MainSize);
+                let icon_color = if disabled {
+                    crate::theme::palette().text_disabled
+                } else if active || is_hovered {
                     crate::theme::accent()
                 } else {
                     crate::theme::palette().text
@@ -209,7 +214,7 @@ pub(in crate::render) fn draw_style_bar(
                 surface.fill_rounded_rect(
                     vrc,
                     6.0 * scale,
-                    if active || is_hovered {
+                    if active || (!disabled && is_hovered) {
                         crate::theme::palette().active
                     } else {
                         crate::theme::palette().hover
@@ -223,7 +228,9 @@ pub(in crate::render) fn draw_style_bar(
                     text: format!("{}", session.canvas.current_size_value()),
                     style: TextStyle::UiValue,
                     align: TextAlign::Center,
-                    color: if active {
+                    color: if disabled {
+                        crate::theme::palette().text_disabled
+                    } else if active {
                         crate::theme::accent()
                     } else {
                         crate::theme::palette().text
@@ -693,6 +700,134 @@ pub(in crate::render) fn draw_style_bar(
             StyleWidget::InlineMosaicSlider => {
                 draw_slider_track(surface, local, scale, 4, 48, session.canvas.mosaic_strength);
             }
+            StyleWidget::InlineSpotlightSlider => {
+                let label_w = (54.0 * scale).round() as i32;
+                let value_w = (40.0 * scale).round() as i32;
+                texts.push(TextRun {
+                    x: local.x,
+                    y: local.y,
+                    width: label_w,
+                    height: local.height as i32,
+                    text: "不透明度".into(),
+                    style: TextStyle::UiCaption,
+                    align: TextAlign::Left,
+                    color: crate::theme::palette().text,
+                });
+                let track = PhysicalRect::new(
+                    local.x + label_w + (2.0 * scale).round() as i32,
+                    local.y,
+                    (local.width as i32 - label_w - value_w - (4.0 * scale).round() as i32).max(20)
+                        as u32,
+                    local.height,
+                );
+                draw_slider_track(
+                    surface,
+                    track,
+                    scale,
+                    10,
+                    95,
+                    session.canvas.spotlight_opacity as u32,
+                );
+                texts.push(TextRun {
+                    x: local.right() - value_w,
+                    y: local.y,
+                    width: value_w,
+                    height: local.height as i32,
+                    text: format!("{}%", session.canvas.spotlight_opacity),
+                    style: TextStyle::UiCaption,
+                    align: TextAlign::Center,
+                    color: crate::theme::palette().text,
+                });
+            }
+            StyleWidget::SpotlightOutline => {
+                let outlined = session.canvas.spotlight_outlined;
+                let box_sz = (15.0 * scale).round() as u32;
+                let bx = local.x + (3.0 * scale).round() as i32;
+                let by = local.y + (local.height as i32 - box_sz as i32) / 2;
+                let box_rc = PhysicalRect::new(bx, by, box_sz, box_sz);
+                if outlined {
+                    surface.fill_rounded_rect(box_rc, 4.0 * scale, crate::theme::accent());
+                    let mcx = bx as f32 + box_sz as f32 * 0.5;
+                    let mcy = by as f32 + box_sz as f32 * 0.5;
+                    draw_checkmark_icon(surface, mcx, mcy, box_sz as f32 * 0.85, WHITE);
+                } else {
+                    surface.stroke_rounded_rect(
+                        box_rc,
+                        4.0 * scale,
+                        1.4 * scale,
+                        crate::theme::palette().grip,
+                    );
+                }
+                texts.push(TextRun {
+                    x: bx + box_sz as i32 + (4.0 * scale).round() as i32,
+                    y: local.y,
+                    width: (local.width as i32 - box_sz as i32 - (6.0 * scale).round() as i32)
+                        .max(20),
+                    height: local.height as i32,
+                    text: "描边".into(),
+                    style: TextStyle::UiCaption,
+                    align: TextAlign::Left,
+                    color: crate::theme::palette().text,
+                });
+            }
+            StyleWidget::HighlighterModeRect => {
+                let active = session.canvas.highlighter_mode == StrokeMode::Rect;
+                let c = if active {
+                    surface.fill_rounded_rect(local, 6.0 * scale, crate::theme::palette().active);
+                    crate::theme::accent()
+                } else {
+                    if is_hovered {
+                        surface.fill_rounded_rect(
+                            local,
+                            6.0 * scale,
+                            crate::theme::palette().hover,
+                        );
+                    }
+                    crate::theme::palette().text
+                };
+                draw_mode_rect_icon(surface, cx, cy, scale, c);
+            }
+            StyleWidget::HighlighterModeBrush => {
+                let active = session.canvas.highlighter_mode == StrokeMode::Brush;
+                let c = if active {
+                    surface.fill_rounded_rect(local, 6.0 * scale, crate::theme::palette().active);
+                    crate::theme::accent()
+                } else {
+                    if is_hovered {
+                        surface.fill_rounded_rect(
+                            local,
+                            6.0 * scale,
+                            crate::theme::palette().hover,
+                        );
+                    }
+                    crate::theme::palette().text
+                };
+                draw_mode_brush_icon(surface, cx, cy, scale, c);
+            }
+            StyleWidget::BlendModePill => {
+                surface.fill_rounded_rect(
+                    local,
+                    local.height as f32 * 0.5,
+                    crate::theme::palette().hover,
+                );
+                texts.push(TextRun {
+                    x: local.x + (8.0 * scale).round() as i32,
+                    y: local.y,
+                    width: (local.width as i32 - (24.0 * scale).round() as i32).max(28),
+                    height: local.height as i32,
+                    text: session.canvas.highlighter_blend.label().into(),
+                    style: TextStyle::UiCaption,
+                    align: TextAlign::Center,
+                    color: crate::theme::palette().text,
+                });
+                draw_chevron(
+                    surface,
+                    local.right() as f32 - 11.0 * scale,
+                    cy,
+                    scale,
+                    session.style_popover == StylePopover::BlendMode,
+                );
+            }
             StyleWidget::WatermarkClearBtn => {
                 if is_hovered {
                     surface.fill_rounded_rect(local, 6.0 * scale, crate::theme::palette().hover);
@@ -751,7 +886,11 @@ pub(in crate::render) fn draw_style_bar(
                 }
             }
             StyleWidget::ColorSwatch(i) => {
-                let color = session.canvas.palette[i];
+                let color = if session.canvas.active_tool == Some(ToolKind::Highlighter) {
+                    session.canvas.highlighter_palette[i]
+                } else {
+                    session.canvas.palette[i]
+                };
                 if color.a < 255 {
                     draw_swatch_checkerboard(surface, local, swatch_r, scale);
                 }

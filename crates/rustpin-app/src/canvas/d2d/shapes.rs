@@ -192,7 +192,10 @@ pub(super) unsafe fn draw_vector_item_d2d(
                 origin,
             );
         }
-        Annotation::Mosaic { .. } | Annotation::Watermark { .. } => {}
+        Annotation::Mosaic { .. }
+        | Annotation::Watermark { .. }
+        | Annotation::Spotlight { .. }
+        | Annotation::Highlighter { .. } => {}
     }
 }
 

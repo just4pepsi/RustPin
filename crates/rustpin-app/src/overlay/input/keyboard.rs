@@ -666,6 +666,30 @@ impl OverlayShared {
                     self.finish(CaptureOutcome::Cancelled);
                 }
             }
+            OverlayKey::Char('!' | '1')
+                if shift_down && !ctrl_down && core.session.selection.is_some() =>
+            {
+                core.session.select_shape_group_tool(ToolKind::Shape);
+                self.mark_dirty();
+            }
+            OverlayKey::Char(')' | '0')
+                if shift_down && !ctrl_down && core.session.selection.is_some() =>
+            {
+                core.session.select_shape_group_tool(ToolKind::Spotlight);
+                self.mark_dirty();
+            }
+            OverlayKey::Char('%' | '5')
+                if shift_down && !ctrl_down && core.session.selection.is_some() =>
+            {
+                core.session.select_pen_group_tool(ToolKind::Pen);
+                self.mark_dirty();
+            }
+            OverlayKey::Char('^' | '6')
+                if shift_down && !ctrl_down && core.session.selection.is_some() =>
+            {
+                core.session.select_pen_group_tool(ToolKind::Highlighter);
+                self.mark_dirty();
+            }
             OverlayKey::Char('@' | '2')
                 if shift_down && !ctrl_down && core.session.selection.is_some() =>
             {

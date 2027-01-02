@@ -17,10 +17,24 @@ pub const COLOR_PALETTE: [Rgba; 6] = [
     Rgba::new(0xFF, 0xFF, 0xFF, 0xFF),
 ];
 
+/// 荧光笔默认亮黄配色及 6 枚预设荧光色（参考 PixPin 高亮色盘）。
+pub const DEFAULT_HIGHLIGHTER_COLOR: Rgba = Rgba::new(0xFF, 0xF2, 0x00, 0xFF);
+pub const DEFAULT_SPOTLIGHT_OPACITY: u8 = 70;
+pub const HIGHLIGHTER_PALETTE: [Rgba; 6] = [
+    Rgba::new(0xFF, 0xF2, 0x00, 0xFF),
+    Rgba::new(0x52, 0xF0, 0x72, 0xFF),
+    Rgba::new(0xFF, 0xA7, 0x26, 0xFF),
+    Rgba::new(0x40, 0xF0, 0xF5, 0xFF),
+    Rgba::new(0x95, 0xA5, 0xFF, 0xFF),
+    Rgba::new(0xFF, 0x96, 0xD6, 0xFF),
+];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToolKind {
     Shape,
+    Spotlight,
     Pen,
+    Highlighter,
     Arrow,
     Polyline,
     Text,
@@ -28,6 +42,26 @@ pub enum ToolKind {
     Step,
     Mosaic,
     Eraser,
+}
+
+/// 荧光笔混合模式。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BlendMode {
+    /// 正片叠底（白底高亮、黑字保持纯黑锐利）。
+    Multiply,
+    /// 常规半透明叠加。
+    Normal,
+}
+
+impl BlendMode {
+    pub const ALL: [Self; 2] = [Self::Multiply, Self::Normal];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Multiply => "正片叠底",
+            Self::Normal => "常规",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -380,6 +414,15 @@ pub enum Annotation {
         filled: bool,
         corner_radius: f32,
     },
+    Spotlight {
+        kind: ShapeKind,
+        rect: PhysicalRect,
+        opacity: u8,
+        outlined: bool,
+        thickness: f32,
+        color: Rgba,
+        corner_radius: f32,
+    },
     Arrow {
         start: PhysicalPoint,
         end: PhysicalPoint,
@@ -401,6 +444,14 @@ pub enum Annotation {
         color: Rgba,
         thickness: f32,
         line_style: LineStyle,
+    },
+    Highlighter {
+        mode: StrokeMode,
+        rect: PhysicalRect,
+        points: Vec<PhysicalPoint>,
+        color: Rgba,
+        thickness: f32,
+        blend: BlendMode,
     },
     Text {
         pos: PhysicalPoint,
@@ -446,7 +497,7 @@ impl Annotation {
     pub(super) fn hit_test(&self, pt: PhysicalPoint, radius: f32) -> bool {
         let pad = radius.round().max(8.0) as i32;
         match self {
-            Self::Shape { rect, .. } => {
+            Self::Shape { rect, .. } | Self::Spotlight { rect, .. } => {
                 pt.x >= rect.x - pad
                     && pt.x <= rect.right() + pad
                     && pt.y >= rect.y - pad
@@ -487,6 +538,29 @@ impl Annotation {
             Self::Pen { points, .. } => points
                 .windows(2)
                 .any(|w| dist_to_segment(pt, w[0], w[1]) <= radius.max(10.0)),
+            Self::Highlighter {
+                mode,
+                rect,
+                points,
+                thickness,
+                ..
+            } => match mode {
+                StrokeMode::Rect => {
+                    pt.x >= rect.x - pad
+                        && pt.x <= rect.right() + pad
+                        && pt.y >= rect.y - pad
+                        && pt.y <= rect.bottom() + pad
+                }
+                StrokeMode::Brush => {
+                    let r = (*thickness * 0.5).max(radius);
+                    points
+                        .windows(2)
+                        .any(|w| dist_to_segment(pt, w[0], w[1]) <= r.max(10.0))
+                        || points.first().is_some_and(|p| {
+                            ((pt.x - p.x) as f32).hypot((pt.y - p.y) as f32) <= r.max(10.0)
+                        })
+                }
+            },
             Self::Text {
                 pos,
                 max_width,
@@ -526,7 +600,9 @@ impl Annotation {
 
     pub(super) fn intersects_rect(&self, area: PhysicalRect) -> bool {
         match self {
-            Self::Shape { rect, .. } => rect.intersect(&area).is_some(),
+            Self::Shape { rect, .. } | Self::Spotlight { rect, .. } => {
+                rect.intersect(&area).is_some()
+            }
             Self::Mosaic {
                 mode, rect, points, ..
             } => match mode {
@@ -552,6 +628,12 @@ impl Annotation {
                 }) || points.iter().any(|&p| area.contains(p))
             }
             Self::Pen { points, .. } => points.iter().any(|&p| area.contains(p)),
+            Self::Highlighter {
+                mode, rect, points, ..
+            } => match mode {
+                StrokeMode::Rect => rect.intersect(&area).is_some(),
+                StrokeMode::Brush => points.iter().any(|&p| area.contains(p)),
+            },
             Self::Text {
                 pos,
                 max_width,

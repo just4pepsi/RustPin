@@ -596,6 +596,22 @@ pub(super) unsafe extern "system" fn annot_wnd_proc(
                 }
                 if shift {
                     match vk {
+                        x if x == b'1' as u16 => {
+                            st.session.select_shape_group_tool(ToolKind::Shape);
+                            st.present();
+                        }
+                        x if x == b'0' as u16 => {
+                            st.session.select_shape_group_tool(ToolKind::Spotlight);
+                            st.present();
+                        }
+                        x if x == b'5' as u16 => {
+                            st.session.select_pen_group_tool(ToolKind::Pen);
+                            st.present();
+                        }
+                        x if x == b'6' as u16 => {
+                            st.session.select_pen_group_tool(ToolKind::Highlighter);
+                            st.present();
+                        }
                         x if x == b'2' as u16 => {
                             st.session.select_arrow_group_tool(ToolKind::Polyline);
                             st.present();

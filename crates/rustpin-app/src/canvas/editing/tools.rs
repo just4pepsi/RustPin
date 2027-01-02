@@ -530,7 +530,22 @@ impl AnnotationCanvas {
             Some(ToolKind::Eraser) => {
                 self.eraser_size = (value.round() as u32).clamp(6, 100);
             }
-            Some(ToolKind::Shape | ToolKind::Pen | ToolKind::Arrow | ToolKind::Polyline) => {
+            Some(ToolKind::Highlighter) => {
+                let next = (value.round() as u32).clamp(4, 100);
+                self.highlighter_thickness = next;
+                if let Some(Annotation::Highlighter { thickness, .. }) =
+                    self.last_drawn_index.and_then(|i| self.items.get_mut(i))
+                {
+                    *thickness = next as f32;
+                }
+            }
+            Some(
+                ToolKind::Shape
+                | ToolKind::Spotlight
+                | ToolKind::Pen
+                | ToolKind::Arrow
+                | ToolKind::Polyline,
+            ) => {
                 let next = value.round().clamp(1.0, 100.0);
                 self.thickness = next;
                 self.sync_last_thickness(next);
@@ -546,6 +561,15 @@ impl AnnotationCanvas {
             self.sync_active_watermark();
             return;
         }
+        if self.active_tool == Some(ToolKind::Highlighter) {
+            self.highlighter_color = color;
+            if let Some(Annotation::Highlighter { color: c, .. }) =
+                self.last_drawn_index.and_then(|i| self.items.get_mut(i))
+            {
+                *c = color;
+            }
+            return;
+        }
         self.color = color;
         if let Some(d) = self.polyline_draft.as_mut() {
             d.color = color;
@@ -557,9 +581,11 @@ impl AnnotationCanvas {
         if let Some(item) = self.last_drawn_index.and_then(|i| self.items.get_mut(i)) {
             match item {
                 Annotation::Shape { color: c, .. }
+                | Annotation::Spotlight { color: c, .. }
                 | Annotation::Arrow { color: c, .. }
                 | Annotation::Polyline { color: c, .. }
                 | Annotation::Pen { color: c, .. }
+                | Annotation::Highlighter { color: c, .. }
                 | Annotation::Text { color: c, .. }
                 | Annotation::Step { color: c, .. } => *c = color,
                 Annotation::Mosaic { .. } | Annotation::Watermark { .. } => {}
@@ -620,7 +646,33 @@ impl AnnotationCanvas {
                 self.eraser_size = next;
                 changed
             }
-            Some(ToolKind::Shape | ToolKind::Pen | ToolKind::Arrow | ToolKind::Polyline) => {
+            Some(ToolKind::Highlighter) => {
+                let step = if self.highlighter_thickness < 12 {
+                    1
+                } else if self.highlighter_thickness < 30 {
+                    2
+                } else {
+                    4
+                };
+                let next = (self.highlighter_thickness as i32 + delta * step).clamp(4, 100) as u32;
+                let changed = next != self.highlighter_thickness;
+                self.highlighter_thickness = next;
+                if changed {
+                    if let Some(Annotation::Highlighter { thickness, .. }) =
+                        self.last_drawn_index.and_then(|i| self.items.get_mut(i))
+                    {
+                        *thickness = next as f32;
+                    }
+                }
+                changed
+            }
+            Some(
+                ToolKind::Shape
+                | ToolKind::Spotlight
+                | ToolKind::Pen
+                | ToolKind::Arrow
+                | ToolKind::Polyline,
+            ) => {
                 let step = if self.thickness < 12.0 {
                     1.0
                 } else if self.thickness < 30.0 {
@@ -648,6 +700,7 @@ impl AnnotationCanvas {
         }
         if let Some(
             Annotation::Shape { thickness, .. }
+            | Annotation::Spotlight { thickness, .. }
             | Annotation::Arrow { thickness, .. }
             | Annotation::Polyline { thickness, .. }
             | Annotation::Pen { thickness, .. },

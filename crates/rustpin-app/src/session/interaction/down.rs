@@ -20,7 +20,10 @@ impl CaptureSession {
             self.drag = DragMode::AdjustingSelectionCornerRadius;
             return;
         }
-        if self.canvas.active_tool == Some(ToolKind::Shape) {
+        if matches!(
+            self.canvas.active_tool,
+            Some(ToolKind::Shape | ToolKind::Spotlight)
+        ) {
             if let Some((_, shape_rect, _)) = self.canvas.active_shape() {
                 if let Some(hit) = self.hit_active_shape(pt) {
                     match hit {

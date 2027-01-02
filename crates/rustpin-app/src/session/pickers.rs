@@ -448,7 +448,7 @@ impl CaptureSession {
         }
         if let Some(tool) = self.canvas.active_tool {
             let allow_copy = match tool {
-                ToolKind::Shape => {
+                ToolKind::Shape | ToolKind::Spotlight => {
                     self.hit_active_shape(pt).is_none() && !self.canvas.has_shape_at(pt)
                 }
                 ToolKind::Arrow => {
@@ -459,7 +459,7 @@ impl CaptureSession {
                         && self.hit_active_mosaic_rect(pt).is_none()
                         && !self.canvas.has_mosaic_rect_at(pt)
                 }
-                ToolKind::Pen | ToolKind::Watermark => true,
+                ToolKind::Pen | ToolKind::Highlighter | ToolKind::Watermark => true,
                 ToolKind::Eraser => self.canvas.eraser_mode == crate::canvas::StrokeMode::Rect,
                 ToolKind::Text => {
                     if self.canvas.has_text_at(pt) {

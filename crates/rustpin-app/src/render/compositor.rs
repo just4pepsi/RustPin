@@ -3,7 +3,7 @@
 use rustpin_core::{MonitorInfo, PhysicalPoint, PhysicalRect, Rgba};
 
 use crate::canvas::{
-    ArrowStyle, LineStyle, MosaicEffect, ShapeKind, StepFormat, StrokeMode, ToolKind,
+    ArrowStyle, BlendMode, LineStyle, MosaicEffect, ShapeKind, StepFormat, StrokeMode, ToolKind,
 };
 use crate::color_picker::{PickerColorFormat, PickerFocus, PickerHit};
 use crate::session::{
@@ -105,8 +105,11 @@ pub(super) enum LayerKey {
     Toolbar {
         bar_rect: PhysicalRect,
         active_tool: Option<ToolKind>,
+        shape_group_tool: ToolKind,
+        pen_group_tool: ToolKind,
         arrow_group_tool: ToolKind,
         text_group_tool: ToolKind,
+        save_quick_mode: bool,
         toolbar_menu: ToolbarMenu,
         hovered_action: Option<ToolbarAction>,
         can_undo: bool,
@@ -131,6 +134,13 @@ pub(super) enum LayerKey {
         shape_kind: ShapeKind,
         shape_filled: bool,
         shape_corner_radius: u32,
+        spotlight_opacity: u8,
+        spotlight_outlined: bool,
+        highlighter_mode: StrokeMode,
+        highlighter_blend: BlendMode,
+        highlighter_color: Rgba,
+        highlighter_thickness: u32,
+        highlighter_palette: [Rgba; 6],
         line_style: LineStyle,
         arrow_style: ArrowStyle,
         text_size: u32,

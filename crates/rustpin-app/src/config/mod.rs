@@ -47,7 +47,8 @@ use rustpin_platform::{
 };
 
 use crate::canvas::{
-    ArrowStyle, LineStyle, MosaicEffect, ShapeKind, StepFormat, StrokeMode, COLOR_PALETTE,
+    ArrowStyle, BlendMode, LineStyle, MosaicEffect, ShapeKind, StepFormat, StrokeMode,
+    COLOR_PALETTE, DEFAULT_HIGHLIGHTER_COLOR, DEFAULT_SPOTLIGHT_OPACITY,
 };
 
 use self::migrate::resolve_initial_data_dir;
@@ -87,6 +88,14 @@ pub struct AnnotationPrefs {
     pub watermark_spacing: u32,
     pub arrow_group_polyline: bool,
     pub text_group_watermark: bool,
+    pub shape_group_spotlight: bool,
+    pub pen_group_highlighter: bool,
+    pub spotlight_opacity: u8,
+    pub spotlight_outlined: bool,
+    pub highlighter_color: Rgba,
+    pub highlighter_mode: StrokeMode,
+    pub highlighter_blend: BlendMode,
+    pub highlighter_thickness: u32,
 }
 
 impl Default for AnnotationPrefs {
@@ -121,6 +130,14 @@ impl Default for AnnotationPrefs {
             watermark_spacing: 90,
             arrow_group_polyline: false,
             text_group_watermark: false,
+            shape_group_spotlight: false,
+            pen_group_highlighter: false,
+            spotlight_opacity: DEFAULT_SPOTLIGHT_OPACITY,
+            spotlight_outlined: false,
+            highlighter_color: DEFAULT_HIGHLIGHTER_COLOR,
+            highlighter_mode: StrokeMode::Brush,
+            highlighter_blend: BlendMode::Multiply,
+            highlighter_thickness: 12,
         }
     }
 }
