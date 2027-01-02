@@ -132,6 +132,8 @@ pub const DEFAULT_SAVE_NAME_TEMPLATE: &str = "RustPin_{{YYYY-MM-DD_HH-mm-ss}}";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppConfig {
     pub auto_save: bool,
+    /// 工具栏「保存」主按钮是否默认执行快速保存（直存到 `save_dir`，关闭时为弹出另存为对话框）。
+    pub save_quick_mode: bool,
     pub save_dir: String,
     /// 自动保存与录屏文件名模板（不含扩展名），支持 `{{YYYY}}`、`{{MM}}`、`{{DD}}`、`{{HH}}`、`{{mm}}`、`{{ss}}`、`{{date}}`、`{{time}}`、`{{datetime}}`、`{{timestamp}}`。
     pub save_name_template: String,
@@ -314,6 +316,7 @@ impl Default for AppConfig {
     fn default() -> Self {
         Self {
             auto_save: false,
+            save_quick_mode: false,
             save_dir: default_save_dir().to_string_lossy().into_owned(),
             save_name_template: DEFAULT_SAVE_NAME_TEMPLATE.into(),
             pin_card_style: "elevated".into(),
@@ -680,19 +683,13 @@ impl AppConfig {
         }
     }
 
-    /// 按当前命名模板生成自动保存截图的文件名（不含目录）。
-    pub fn format_auto_save_filename(&self) -> String {
-        let stem = self.render_save_name_stem();
-        format!("{stem}.png")
-    }
-
     /// 按当前命名模板生成录屏成品文件名（不含目录）。
     pub fn format_record_filename(&self, ext: &str) -> String {
         let stem = self.render_save_name_stem();
         format!("{stem}.{ext}")
     }
 
-    fn render_save_name_stem(&self) -> String {
+    pub fn render_save_name_stem(&self) -> String {
         let local_stamp = local_datetime_stamp();
         let unix_ts = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -885,6 +882,22 @@ fn default_save_dir() -> PathBuf {
     AppConfig::default_app_data_dir().join("pictures")
 }
 
+/// 在 `dir` 下生成不覆盖已有文件的 PNG 路径；重名时依次追加 `_2`、`_3`……后缀。
+pub fn unique_png_path(dir: &Path, stem: &str) -> PathBuf {
+    let candidate = dir.join(format!("{stem}.png"));
+    if !candidate.exists() {
+        return candidate;
+    }
+    let mut index = 2u32;
+    loop {
+        let next = dir.join(format!("{stem}_{index}.png"));
+        if !next.exists() {
+            return next;
+        }
+        index = index.saturating_add(1);
+    }
+}
+
 #[cfg(test)]
 mod save_name_tests {
     use super::*;
@@ -919,5 +932,41 @@ mod save_name_tests {
             render_save_name_template("", "2026-12-28_11-38-28", 0),
             "RustPin_2026-12-28_11-38-28"
         );
+    }
+
+    #[test]
+    fn unique_png_path_appends_suffix_on_collision() {
+        let dir = std::env::temp_dir().join(format!(
+            "rustpin_unique_save_test_{}_{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let p1 = unique_png_path(&dir, "RustPin_test");
+        assert_eq!(p1, dir.join("RustPin_test.png"));
+        fs::write(&p1, b"1").unwrap();
+
+        let p2 = unique_png_path(&dir, "RustPin_test");
+        assert_eq!(p2, dir.join("RustPin_test_2.png"));
+        fs::write(&p2, b"2").unwrap();
+
+        let p3 = unique_png_path(&dir, "RustPin_test");
+        assert_eq!(p3, dir.join("RustPin_test_3.png"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn save_quick_mode_roundtrips_toml() {
+        let mut cfg = AppConfig::default();
+        assert!(!cfg.save_quick_mode);
+        cfg.save_quick_mode = true;
+        let toml = cfg.to_toml_string();
+        assert!(toml.contains("save_quick_mode = true"));
+        let parsed = AppConfig::from_toml_str(&toml);
+        assert!(parsed.save_quick_mode);
     }
 }

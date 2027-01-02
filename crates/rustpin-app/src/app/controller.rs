@@ -258,7 +258,8 @@ impl AppController {
             if let Err(err) = std::fs::create_dir_all(&dir) {
                 error!(dir = %dir.display(), "failed to create auto-save dir: {err}");
             } else {
-                let path = dir.join(self.config.format_auto_save_filename());
+                let path =
+                    crate::config::unique_png_path(&dir, &self.config.render_save_name_stem());
                 match frame.encode_png() {
                     Ok(bytes) => {
                         if let Err(err) = std::fs::write(&path, bytes) {
@@ -535,6 +536,7 @@ impl AppController {
                 } else {
                     u32::from(self.config.pin_corner_radius.min(100))
                 },
+                save_quick_mode: self.config.save_quick_mode,
                 annotation_prefs: self.config.annotation.clone(),
                 pin_viewport: None,
                 ocr_config: self.config.to_ocr_config(),
@@ -614,6 +616,7 @@ impl AppController {
                 last_selection: self.config.last_selection,
                 initial_selection,
                 initial_corner_radius: 0,
+                save_quick_mode: self.config.save_quick_mode,
                 annotation_prefs: self.config.annotation.clone(),
                 pin_viewport,
                 ocr_config: self.config.to_ocr_config(),

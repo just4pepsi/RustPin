@@ -7,8 +7,8 @@ use crate::text::{measure_text_width, TextStyle};
 use crate::theme::ToolbarTheme;
 
 use super::super::{
-    CaptureOutcome, CaptureSession, DragMode, QrMenuLayout, StylePopover, ToolbarAction,
-    ToolbarButton, ToolbarLayout, ToolbarMenu, ToolbarMenuLayout,
+    CaptureOutcome, CaptureSession, DragMode, QrMenuLayout, SaveMenuLayout, SaveMode, StylePopover,
+    ToolbarAction, ToolbarButton, ToolbarLayout, ToolbarMenu, ToolbarMenuLayout,
 };
 
 impl CaptureSession {
@@ -93,7 +93,12 @@ impl CaptureSession {
 
         let chevron_count = visible_actions
             .iter()
-            .filter(|a| matches!(a, ToolbarAction::Tool(ToolKind::Arrow | ToolKind::Text)))
+            .filter(|a| {
+                matches!(
+                    a,
+                    ToolbarAction::Tool(ToolKind::Arrow | ToolKind::Text) | ToolbarAction::Save
+                )
+            })
             .count() as i32;
         let count = visible_actions.len() as i32 + i32::from(has_qr);
         let div_count = divider_before.len() as i32;
@@ -130,6 +135,7 @@ impl CaptureSession {
         let mut dividers = Vec::with_capacity(divider_before.len());
         let mut arrow_chevron_rect = None;
         let mut text_chevron_rect = None;
+        let mut save_chevron_rect = None;
 
         let mut cx = bar_x + m.pad_x + m.grip_w;
         let by = bar_y + m.pad_y;
@@ -141,6 +147,9 @@ impl CaptureSession {
             let action = match raw_action {
                 ToolbarAction::Tool(ToolKind::Arrow) => ToolbarAction::Tool(self.arrow_group_tool),
                 ToolbarAction::Tool(ToolKind::Text) => ToolbarAction::Tool(self.text_group_tool),
+                ToolbarAction::Save if self.save_mode == SaveMode::QuickSave => {
+                    ToolbarAction::QuickSave
+                }
                 other => other,
             };
             buttons.push(ToolbarButton {
@@ -158,6 +167,14 @@ impl CaptureSession {
                 cx += chevron_w;
             } else if raw_action == ToolbarAction::Tool(ToolKind::Text) {
                 text_chevron_rect = Some(PhysicalRect::new(
+                    cx,
+                    by,
+                    chevron_w as u32,
+                    m.btn_size as u32,
+                ));
+                cx += chevron_w;
+            } else if raw_action == ToolbarAction::Save {
+                save_chevron_rect = Some(PhysicalRect::new(
                     cx,
                     by,
                     chevron_w as u32,
@@ -192,6 +209,7 @@ impl CaptureSession {
             qr_button,
             arrow_chevron_rect,
             text_chevron_rect,
+            save_chevron_rect,
             dividers,
         })
     }
@@ -240,7 +258,7 @@ impl CaptureSession {
                     })?
                     .rect
             }
-            ToolbarMenu::None | ToolbarMenu::Qr => return None,
+            ToolbarMenu::None | ToolbarMenu::SaveGroup | ToolbarMenu::Qr => return None,
         };
         let anchor_x = anchor_btn.x - (6.0 * scale).round() as i32;
         let mx = anchor_x.clamp(mb.x + 8, (mb.right() - menu_w - 8).max(mb.x + 8));
@@ -266,12 +284,59 @@ impl CaptureSession {
                 (ToolKind::Text, "文本", "Shift+8", r0),
                 (ToolKind::Watermark, "水印", "Shift+-", r1),
             ],
-            ToolbarMenu::None | ToolbarMenu::Qr => return None,
+            ToolbarMenu::None | ToolbarMenu::SaveGroup | ToolbarMenu::Qr => return None,
         };
         Some(ToolbarMenuLayout {
             kind: self.toolbar_menu,
             rect: PhysicalRect::new(mx, my, menu_w as u32, menu_h as u32),
             items,
+        })
+    }
+
+    /// 保存 / 快速保存 组合按钮的悬浮下拉切换菜单（默认在工具栏上方弹出，空间不足时下翻）。
+    pub fn save_menu_layout(&self) -> Option<SaveMenuLayout> {
+        if self.toolbar_menu != ToolbarMenu::SaveGroup {
+            return None;
+        }
+        let bar = self.toolbar_layout()?;
+        let monitor = self.monitor_for(PhysicalPoint::new(bar.bar_rect.x, bar.bar_rect.y))?;
+        let mb = monitor.bounds;
+        let scale = monitor.scale_factor().clamp(1.0, 3.0);
+
+        let pad = (6.0 * scale).round() as i32;
+        let row_h = (34.0 * scale).round() as i32;
+        let row_gap = (2.0 * scale).round() as i32;
+        let item_w = (166.0 * scale).round() as i32;
+        let menu_w = item_w + pad * 2;
+        let menu_h = pad * 2 + row_h * 2 + row_gap;
+        let gap_y = (8.0 * scale).round() as i32;
+
+        let anchor_btn = bar
+            .buttons
+            .iter()
+            .find(|b| matches!(b.action, ToolbarAction::Save | ToolbarAction::QuickSave))?
+            .rect;
+        let anchor_x = anchor_btn.x - (6.0 * scale).round() as i32;
+        let mx = anchor_x.clamp(mb.x + 8, (mb.right() - menu_w - 8).max(mb.x + 8));
+        let my = if bar.bar_rect.y - gap_y - menu_h >= mb.y + 8 {
+            bar.bar_rect.y - gap_y - menu_h
+        } else {
+            (bar.bar_rect.bottom() + gap_y).min((mb.bottom() - menu_h - 8).max(mb.y + 8))
+        };
+
+        let r0 = PhysicalRect::new(mx + pad, my + pad, item_w as u32, row_h as u32);
+        let r1 = PhysicalRect::new(
+            mx + pad,
+            my + pad + row_h + row_gap,
+            item_w as u32,
+            row_h as u32,
+        );
+        Some(SaveMenuLayout {
+            rect: PhysicalRect::new(mx, my, menu_w as u32, menu_h as u32),
+            items: [
+                (SaveMode::SaveAs, "另存为", "Ctrl+S", r0),
+                (SaveMode::QuickSave, "快速保存", "", r1),
+            ],
         })
     }
 
@@ -374,6 +439,7 @@ impl CaptureSession {
     pub fn point_in_toolbar_menu(&self, pt: PhysicalPoint) -> bool {
         self.toolbar_menu_layout()
             .is_some_and(|m| m.rect.contains(pt))
+            || self.save_menu_layout().is_some_and(|m| m.rect.contains(pt))
             || self.qr_menu_layout().is_some_and(|m| m.rect.contains(pt))
     }
 
@@ -405,8 +471,13 @@ impl CaptureSession {
                 return Some(match menu.kind {
                     ToolbarMenu::ArrowGroup => ToolbarAction::SelectArrowGroupTool(kind),
                     ToolbarMenu::TextGroup => ToolbarAction::SelectTextGroupTool(kind),
-                    ToolbarMenu::None | ToolbarMenu::Qr => return None,
+                    ToolbarMenu::None | ToolbarMenu::SaveGroup | ToolbarMenu::Qr => return None,
                 });
+            }
+        }
+        if let Some(menu) = self.save_menu_layout() {
+            if let Some(&(mode, _, _, _)) = menu.items.iter().find(|(_, _, _, r)| r.contains(pt)) {
+                return Some(ToolbarAction::SelectSaveGroupMode(mode));
             }
         }
         if let Some(qr_menu) = self.qr_menu_layout() {
@@ -429,6 +500,9 @@ impl CaptureSession {
         }
         if layout.text_chevron_rect.is_some_and(|r| r.contains(pt)) {
             return Some(ToolbarAction::ToggleTextMenu);
+        }
+        if layout.save_chevron_rect.is_some_and(|r| r.contains(pt)) {
+            return Some(ToolbarAction::ToggleSaveMenu);
         }
         if layout.qr_button.is_some_and(|r| r.contains(pt)) {
             return Some(ToolbarAction::QrCode);
@@ -456,6 +530,15 @@ impl CaptureSession {
                     ToolbarMenu::None
                 } else {
                     ToolbarMenu::TextGroup
+                };
+                self.style_popover = StylePopover::None;
+                None
+            }
+            ToolbarAction::ToggleSaveMenu => {
+                self.toolbar_menu = if self.toolbar_menu == ToolbarMenu::SaveGroup {
+                    ToolbarMenu::None
+                } else {
+                    ToolbarMenu::SaveGroup
                 };
                 self.style_popover = StylePopover::None;
                 None
@@ -489,6 +572,15 @@ impl CaptureSession {
             ToolbarAction::SelectTextGroupTool(kind) => {
                 self.select_text_group_tool(kind);
                 None
+            }
+            ToolbarAction::SelectSaveGroupMode(mode) => {
+                // 选中保存方式后同步记住为下次默认，并直接执行该保存动作，避免多点一次。
+                self.save_mode = mode;
+                self.toolbar_menu = ToolbarMenu::None;
+                match mode {
+                    SaveMode::SaveAs => self.confirm_save(),
+                    SaveMode::QuickSave => self.confirm_quick_save(),
+                }
             }
             ToolbarAction::Tool(kind) => {
                 self.toolbar_menu = ToolbarMenu::None;
@@ -531,6 +623,10 @@ impl CaptureSession {
             ToolbarAction::Save => {
                 self.toolbar_menu = ToolbarMenu::None;
                 self.confirm_save()
+            }
+            ToolbarAction::QuickSave => {
+                self.toolbar_menu = ToolbarMenu::None;
+                self.confirm_quick_save()
             }
             ToolbarAction::Copy => {
                 self.toolbar_menu = ToolbarMenu::None;

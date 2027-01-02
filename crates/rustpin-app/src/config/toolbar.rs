@@ -187,7 +187,7 @@ pub const TOOLBAR_SLOTS: [ToolbarSlotMeta; 16] = [
     },
     ToolbarSlotMeta {
         key: "save",
-        label: "保存",
+        label: "保存 / 快速保存",
         icon_id: 13,
         group: 2,
         action: Some(ToolbarAction::Save),
@@ -368,7 +368,7 @@ pub const DEMO_TOOLBAR_SLOTS: [ToolbarSlotMeta; 14] = [
     },
     ToolbarSlotMeta {
         key: "save",
-        label: "保存",
+        label: "保存 / 快速保存",
         icon_id: 13,
         group: 2,
         action: Some(ToolbarAction::Save),

@@ -804,3 +804,59 @@ fn capture_cursor_toggle_and_config_roundtrip() {
         Some(Rgba::from_bgra([0x33, 0x33, 0x33, 0x33]))
     );
 }
+
+#[test]
+fn save_group_dropdown_switches_mode_and_triggers_immediately() {
+    let mut session = dummy_demo_session();
+    session.demo_canvas_mode = false;
+    let sel = PhysicalRect::new(100, 100, 320, 240);
+    session.selection = Some(sel);
+
+    let layout = session.toolbar_layout().expect("toolbar should exist");
+    let chev = layout
+        .save_chevron_rect
+        .expect("save chevron should exist next to save button");
+    assert!(layout
+        .buttons
+        .iter()
+        .any(|b| b.action == ToolbarAction::Save));
+    assert_eq!(
+        session.hit_toolbar(PhysicalPoint::new(chev.x + 2, chev.y + 2)),
+        Some(ToolbarAction::ToggleSaveMenu)
+    );
+
+    assert!(session
+        .trigger_toolbar(ToolbarAction::ToggleSaveMenu)
+        .is_none());
+    assert_eq!(session.toolbar_menu, ToolbarMenu::SaveGroup);
+
+    let menu = session.save_menu_layout().expect("save menu should open");
+    assert!(session.point_in_toolbar_menu(PhysicalPoint::new(menu.rect.x + 4, menu.rect.y + 4)));
+    let quick_rect = menu.items[1].3;
+    let hit = session.hit_toolbar(PhysicalPoint::new(quick_rect.x + 6, quick_rect.y + 6));
+    assert_eq!(
+        hit,
+        Some(ToolbarAction::SelectSaveGroupMode(SaveMode::QuickSave))
+    );
+
+    // 选中「快速保存」应立即记忆模式、收起菜单并返回 QuickSaveImage 动作。
+    assert_eq!(
+        session.trigger_toolbar(hit.unwrap()),
+        Some(CaptureOutcome::QuickSaveImage(sel))
+    );
+    assert_eq!(session.save_mode, SaveMode::QuickSave);
+    assert_eq!(session.toolbar_menu, ToolbarMenu::None);
+
+    // 下次打开工具栏时主按钮直接呈现为 QuickSave。
+    let layout2 = session.toolbar_layout().expect("toolbar should exist");
+    assert!(layout2
+        .buttons
+        .iter()
+        .any(|b| b.action == ToolbarAction::QuickSave));
+    assert_eq!(
+        session.trigger_toolbar(ToolbarAction::QuickSave),
+        Some(CaptureOutcome::QuickSaveImage(sel))
+    );
+    // Ctrl+S 对应的 confirm_save 始终保留「另存为」语义。
+    assert_eq!(session.confirm_save(), Some(CaptureOutcome::SaveImage(sel)));
+}

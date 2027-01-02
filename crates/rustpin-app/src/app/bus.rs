@@ -51,6 +51,9 @@ pub(crate) enum ControllerMsg {
         kind: &'static str,
     },
     SaveImageFailed(String),
+    QuickSaveCompleted {
+        path: std::path::PathBuf,
+    },
     ClipboardUpdated,
     BgUpdateDone {
         source_key: String,

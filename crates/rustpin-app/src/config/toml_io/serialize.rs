@@ -11,6 +11,7 @@ impl AppConfig {
         let mut out = String::new();
         out.push_str("# RustPin 配置文件\n");
         out.push_str(&format!("auto_save = {}\n", self.auto_save));
+        out.push_str(&format!("save_quick_mode = {}\n", self.save_quick_mode));
         out.push_str(&format!("save_dir = \"{}\"\n", escape_toml(&self.save_dir)));
         out.push_str(&format!(
             "save_name_template = \"{}\"\n",

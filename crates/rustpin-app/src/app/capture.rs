@@ -33,12 +33,13 @@ pub(super) fn complete_capture_on_main_thread() {
 
     // 先同步隐藏所有全屏置顶 Overlay，再持久化标注样式、圆角与鼠标光标偏好并执行剪贴板/保存/贴图动作。
     let result = overlay.take_result();
-    let (snapshot, outcome, next_prefs, corner_level, next_capture_cursor) = (
+    let (snapshot, outcome, next_prefs, corner_level, next_capture_cursor, save_quick_mode) = (
         result.snapshot,
         result.outcome,
         result.annotation_prefs,
         result.corner_level,
         result.next_capture_cursor,
+        result.save_quick_mode,
     );
     let corner_radius_px = corner_level.min(100) * 2;
     with_controller_mut(|c| {
@@ -46,6 +47,10 @@ pub(super) fn complete_capture_on_main_thread() {
         let mut sync_ui = false;
         if c.config.annotation != next_prefs {
             c.config.annotation = next_prefs;
+            dirty = true;
+        }
+        if c.config.save_quick_mode != save_quick_mode {
+            c.config.save_quick_mode = save_quick_mode;
             dirty = true;
         }
         if let Some(enabled) = next_capture_cursor {
@@ -174,6 +179,75 @@ fn prepare_save_image(
     PreparedHistoryImage::from_frame(&cropped).map(Some)
 }
 
+/// 在后台线程执行裁剪、圆角裁切、单次 PNG/缩略图编码，并直接写入配置目录（重名自动追加序号）与归档。
+fn spawn_quick_save_image_worker(
+    snapshot: CapturedFrame,
+    rect: PhysicalRect,
+    corner_radius: u32,
+    save_dir: PathBuf,
+    stem: String,
+) {
+    let spawned = std::thread::Builder::new()
+        .name("rustpin-quick-save".into())
+        .spawn(move || {
+            let prepared = match prepare_save_image(snapshot, rect, corner_radius) {
+                Ok(Some(prepared)) => prepared,
+                Ok(None) => {
+                    error!("failed to crop screenshot for quick saving");
+                    controller_bus::send(ControllerMsg::SaveImageFailed(
+                        "快速保存失败：选区无效".into(),
+                    ));
+                    return;
+                }
+                Err(err) => {
+                    error!("failed to encode screenshot PNG for quick save: {err}");
+                    controller_bus::send(ControllerMsg::SaveImageFailed(format!(
+                        "快速保存失败：{err}"
+                    )));
+                    return;
+                }
+            };
+
+            if let Err(err) = std::fs::create_dir_all(&save_dir) {
+                error!(dir = %save_dir.display(), "failed to create quick-save dir: {err}");
+                controller_bus::send(ControllerMsg::SaveImageFailed(format!(
+                    "快速保存失败：无法创建目录（{err}）"
+                )));
+                controller_bus::send(ControllerMsg::ArchivePreparedImage {
+                    prepared,
+                    category: HistoryCategory::Screenshot,
+                    kind: "截图 · 快速保存",
+                });
+                return;
+            }
+
+            let target_path = crate::config::unique_png_path(&save_dir, &stem);
+            match std::fs::write(&target_path, &prepared.png_bytes) {
+                Ok(()) => {
+                    info!(path = %target_path.display(), "quick-saved screenshot");
+                    controller_bus::send(ControllerMsg::QuickSaveCompleted { path: target_path });
+                }
+                Err(err) => {
+                    error!(path = %target_path.display(), "failed to quick-save PNG: {err}");
+                    controller_bus::send(ControllerMsg::SaveImageFailed(format!(
+                        "快速保存失败：{err}"
+                    )));
+                }
+            }
+            controller_bus::send(ControllerMsg::ArchivePreparedImage {
+                prepared,
+                category: HistoryCategory::Screenshot,
+                kind: "截图 · 快速保存",
+            });
+        });
+    if let Err(err) = spawned {
+        error!("failed to spawn quick save worker thread: {err}");
+        controller_bus::send(ControllerMsg::SaveImageFailed(format!(
+            "快速保存失败：{err}"
+        )));
+    }
+}
+
 fn handle_capture_outcome(
     owner: WindowHandle,
     snapshot: CapturedFrame,
@@ -277,6 +351,22 @@ fn handle_capture_outcome(
 
             if editing_pin.is_none() {
                 with_controller_mut(|c| c.remember_selection(rect));
+            }
+        }
+        CaptureOutcome::QuickSaveImage(rect) => {
+            let save_params = with_controller_mut(|c| {
+                if editing_pin.is_none() {
+                    c.remember_selection(rect);
+                }
+                (
+                    crate::record_ui::record_output_dir(&c.config),
+                    c.config.render_save_name_stem(),
+                )
+            });
+            if let Some((save_dir, stem)) = save_params {
+                spawn_quick_save_image_worker(snapshot, rect, corner_radius, save_dir, stem);
+            } else {
+                drop_snapshot_async(snapshot);
             }
         }
         CaptureOutcome::PinImage(rect) => {

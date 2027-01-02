@@ -43,6 +43,7 @@ enum LucideIcon {
     Droplet,
     Eraser,
     ExternalLink,
+    FolderDown,
     Mosaic,
     Italic,
     Languages,
@@ -87,6 +88,7 @@ impl LucideIcon {
             Self::Droplet => include_bytes!("../../../../assets/icons/droplet.svg"),
             Self::Eraser => include_bytes!("../../../../assets/icons/eraser.svg"),
             Self::ExternalLink => include_bytes!("../../../../assets/icons/external-link.svg"),
+            Self::FolderDown => include_bytes!("../../../../assets/icons/folder-down.svg"),
             Self::Mosaic => include_bytes!("../../../../assets/icons/mosaic.svg"),
             Self::Italic => include_bytes!("../../../../assets/icons/italic.svg"),
             Self::Languages => include_bytes!("../../../../assets/icons/languages.svg"),
@@ -226,13 +228,16 @@ pub(crate) fn draw_toolbar_icon_sized(
         ToolbarAction::Translate => LucideIcon::Languages,
         ToolbarAction::Pin => LucideIcon::Pin,
         ToolbarAction::Save => LucideIcon::Download,
+        ToolbarAction::QuickSave => LucideIcon::FolderDown,
         ToolbarAction::Cancel => LucideIcon::X,
         ToolbarAction::Copy => LucideIcon::Copy,
         ToolbarAction::QrCode => LucideIcon::QrCode,
         ToolbarAction::ToggleArrowMenu
         | ToolbarAction::ToggleTextMenu
+        | ToolbarAction::ToggleSaveMenu
         | ToolbarAction::SelectArrowGroupTool(_)
         | ToolbarAction::SelectTextGroupTool(_)
+        | ToolbarAction::SelectSaveGroupMode(_)
         | ToolbarAction::QrCopy
         | ToolbarAction::QrOpenUrl
         | ToolbarAction::QrPrev

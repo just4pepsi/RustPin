@@ -74,6 +74,8 @@ pub struct OverlayResult {
     pub corner_level: u32,
     /// 本轮通过快捷键切换后的下次截图 `capture_cursor` 状态（未切换时为 `None`）。
     pub next_capture_cursor: Option<bool>,
+    /// 本轮结束后工具栏「保存」组合按钮记住的快速保存模式状态。
+    pub save_quick_mode: bool,
 }
 
 /// 单次事件处理后需要宿主窗口层执行的副作用。
@@ -98,6 +100,7 @@ pub struct OverlayOptions {
     pub last_selection: Option<PhysicalRect>,
     pub initial_selection: Option<PhysicalRect>,
     pub initial_corner_radius: u32,
+    pub save_quick_mode: bool,
     pub annotation_prefs: AnnotationPrefs,
     pub pin_viewport: Option<PinViewport>,
     pub ocr_config: rustpin_ocr::OcrConfig,
@@ -141,6 +144,11 @@ impl ActiveOverlay {
             session.show_cursor = options.show_cursor && session.captured_cursor.is_some();
         }
         session.apply_annotation_prefs(&options.annotation_prefs);
+        session.save_mode = if options.save_quick_mode {
+            crate::session::SaveMode::QuickSave
+        } else {
+            crate::session::SaveMode::SaveAs
+        };
         if !options.demo_canvas_mode
             && !options.record_select_mode
             && options.pin_viewport.is_none()

@@ -369,6 +369,7 @@ impl OverlayShared {
         let prefs = core.session.export_annotation_prefs();
         let corner_level = core.session.capture_corner_radius;
         let next_capture_cursor = core.session.cursor_pref_next;
+        let save_quick_mode = core.session.save_mode == crate::session::SaveMode::QuickSave;
         let mut snapshot = core.pin_viewport.take().map_or_else(
             || {
                 std::mem::replace(
@@ -415,6 +416,7 @@ impl OverlayShared {
             annotation_prefs: prefs,
             corner_level,
             next_capture_cursor,
+            save_quick_mode,
         })
     }
 }

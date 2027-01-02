@@ -53,6 +53,11 @@ impl AppConfig {
                         cfg.auto_save = b;
                     }
                 }
+                "save_quick_mode" => {
+                    if let Ok(b) = val.parse::<bool>() {
+                        cfg.save_quick_mode = b;
+                    }
+                }
                 "auto_start" => {
                     if let Ok(b) = val.parse::<bool>() {
                         cfg.auto_start = b;

@@ -46,10 +46,10 @@ export component SavePage inherits ScrollView {
 
                 PathPickerField {
                     text <=> root.save-dir;
-                    placeholder-text: "选择截图默认保存目录";
+                    placeholder-text: "选择自动保存、快速保存与录屏共用的输出目录";
                     is-folder: true;
                     show-open-btn: true;
-                    browse-tooltip: "选择默认保存目录";
+                    browse-tooltip: "选择自动保存、快速保存与录屏共用的输出目录";
                     edited(s) => { root.config-string-changed("save_dir", s); }
                     browse-clicked => { root.browse-save-dir(); }
                     open-clicked => { root.open-save-dir(); }

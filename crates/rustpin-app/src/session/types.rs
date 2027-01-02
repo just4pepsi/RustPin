@@ -226,7 +226,17 @@ pub enum ToolbarMenu {
     None,
     ArrowGroup,
     TextGroup,
+    SaveGroup,
     Qr,
+}
+
+/// 主工具栏「保存」组合按钮当前记住的默认动作。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SaveMode {
+    /// 弹出系统另存为对话框。
+    SaveAs,
+    /// 直接保存到配置的默认保存目录（不弹窗）。
+    QuickSave,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -234,8 +244,10 @@ pub enum ToolbarAction {
     Tool(ToolKind),
     ToggleArrowMenu,
     ToggleTextMenu,
+    ToggleSaveMenu,
     SelectArrowGroupTool(ToolKind),
     SelectTextGroupTool(ToolKind),
+    SelectSaveGroupMode(SaveMode),
     Undo,
     ToggleWhiteboard,
     ClearCanvas,
@@ -250,6 +262,7 @@ pub enum ToolbarAction {
     QrNext,
     Pin,
     Save,
+    QuickSave,
     Copy,
     Cancel,
 }
@@ -269,6 +282,7 @@ impl ToolbarAction {
             Self::Tool(ToolKind::Step) => Some(("序号", &[])),
             Self::ToggleArrowMenu => Some(("切换箭头 / 折线", &[])),
             Self::ToggleTextMenu => Some(("切换文本 / 水印", &[])),
+            Self::ToggleSaveMenu => Some(("切换另存为 / 快速保存", &[])),
             Self::Undo => Some(("撤销", &["Ctrl", "Z"])),
             Self::ToggleWhiteboard => Some(("白板模式", &[])),
             Self::ClearCanvas => Some(("清空标注", &[])),
@@ -278,11 +292,13 @@ impl ToolbarAction {
             Self::Translate => Some(("翻译", &["T"])),
             Self::QrCode => Some(("二维码", &[])),
             Self::Pin => Some(("贴图", &[])),
-            Self::Save => Some(("保存", &["Ctrl", "S"])),
+            Self::Save => Some(("另存为", &["Ctrl", "S"])),
+            Self::QuickSave => Some(("快速保存", &[])),
             Self::Copy => Some(("复制", &["Ctrl", "C"])),
             Self::Cancel => Some(("取消", &["Esc"])),
             Self::SelectArrowGroupTool(_)
             | Self::SelectTextGroupTool(_)
+            | Self::SelectSaveGroupMode(_)
             | Self::QrCopy
             | Self::QrOpenUrl
             | Self::QrPrev
@@ -303,6 +319,7 @@ pub struct ToolbarLayout {
     pub qr_button: Option<PhysicalRect>,
     pub arrow_chevron_rect: Option<PhysicalRect>,
     pub text_chevron_rect: Option<PhysicalRect>,
+    pub save_chevron_rect: Option<PhysicalRect>,
     pub dividers: Vec<i32>,
 }
 
@@ -310,6 +327,11 @@ pub struct ToolbarMenuLayout {
     pub kind: ToolbarMenu,
     pub rect: PhysicalRect,
     pub items: [(ToolKind, &'static str, &'static str, PhysicalRect); 2],
+}
+
+pub struct SaveMenuLayout {
+    pub rect: PhysicalRect,
+    pub items: [(SaveMode, &'static str, &'static str, PhysicalRect); 2],
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -486,6 +508,7 @@ pub struct QrMenuLayout {
 pub enum CaptureOutcome {
     CopyImage(PhysicalRect),
     SaveImage(PhysicalRect),
+    QuickSaveImage(PhysicalRect),
     PinImage(PhysicalRect),
     PinTranslatedImage(PhysicalRect),
     TranslateImage(PhysicalRect),

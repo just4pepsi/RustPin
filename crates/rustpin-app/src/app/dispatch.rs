@@ -258,6 +258,13 @@ fn dispatch_controller_msg(msg: ControllerMsg) {
         ControllerMsg::SaveImageFailed(message) => {
             toast::show_pill_error(message);
         }
+        ControllerMsg::QuickSaveCompleted { path } => {
+            let file_name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| path.to_string_lossy().into_owned());
+            toast::show_toast("已快速保存".into(), file_name, Some(path));
+        }
         ControllerMsg::ClipboardUpdated => {
             let suppressed = with_controller_mut(|c| {
                 if c.quick_translate_capturing {
