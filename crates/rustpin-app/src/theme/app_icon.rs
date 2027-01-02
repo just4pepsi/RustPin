@@ -13,8 +13,8 @@ const DEFAULT_DARK_ICON_SVG: &[u8] =
     include_bytes!("../../../../assets/app_icons/default_dark.svg");
 const STACK_ICON_SVG: &[u8] = include_bytes!("../../../../assets/app_icons/stack.svg");
 const R_RUSTPIN_ICON_SVG: &[u8] = include_bytes!("../../../../assets/app_icons/r_rustpin.svg");
-/// 轻量通知态居中极简对勾矢量（叠加在 25% 透明原图标底纹上，无实心大圆底，16×16 槽位仍锐利可辨）。
-const TRAY_CHECK_OVERLAY_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48"><path d="M10.5 25.0L19.8 34.2L38.0 14.5" fill="none" stroke="#10B981" stroke-width="6.2" stroke-linecap="round" stroke-linejoin="round"/></svg>"##;
+/// 轻量通知态居中极简对勾矢量（叠加在 18% 透明原图标底纹上，高饱和亮绿加粗笔画确保 16×16 槽位醒目清晰）。
+const TRAY_CHECK_OVERLAY_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48"><path d="M8.5 25.5L19.2 36.2L40.0 12.0" fill="none" stroke="#00C853" stroke-width="8.5" stroke-linecap="round" stroke-linejoin="round"/></svg>"##;
 const CUSTOM_ICON_FILENAME: &str = "custom_icon.png";
 const NORMALIZED_ICON_SIZE: u32 = 128;
 
@@ -325,11 +325,11 @@ fn draw_corner_update_dot_rgba(rgba: &mut [u8], width: u32, height: u32) {
     }
 }
 
-/// 构造轻量通知用的托盘图标：原图标淡化至 25% 不透明度作为底纹，正中心叠加极简翡翠绿对勾。
+/// 构造轻量通知用的托盘图标：原图标淡化至 18% 不透明度作为底纹，正中心叠加高对比度亮绿粗对勾。
 fn build_check_tray_icon_rgba(spec: &str, size: u32) -> (u32, u32, Vec<u8>) {
     let (_, _, mut base) = resolve_icon_rgba_sized(spec, size);
     for px in base.as_chunks_mut::<4>().0 {
-        px[3] = (f32::from(px[3]) * 0.25).round().clamp(0.0, 255.0) as u8;
+        px[3] = (f32::from(px[3]) * 0.18).round().clamp(0.0, 255.0) as u8;
     }
     if let Some(overlay) = crate::icons::rasterize_svg(TRAY_CHECK_OVERLAY_SVG, size, size) {
         for (dst, src) in base
@@ -510,8 +510,8 @@ mod tests {
         let (w, h, rgba) = build_check_tray_icon_rgba("default", 48);
         assert_eq!((w, h), (48, 48));
         assert_eq!(rgba.len(), 48 * 48 * 4);
-        // 对勾折角中心 (20, 34) 应为高对比度不透明翡翠绿 (#10B981)。
-        let check_idx = (34 * 48 + 20) * 4;
+        // 对勾折角中心 (19, 36) 应为高对比度不透明亮绿色 (#00C853)。
+        let check_idx = (36 * 48 + 19) * 4;
         assert_eq!(rgba[check_idx + 3], 255);
         assert!(rgba[check_idx + 1] > rgba[check_idx] && rgba[check_idx + 1] > rgba[check_idx + 2]);
         // 左上角原图标取景框笔画区域保留淡化底纹（半透明而非全实心 255）。

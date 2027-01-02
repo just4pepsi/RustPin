@@ -17,7 +17,7 @@ pub const COLOR_PALETTE: [Rgba; 6] = [
     Rgba::new(0xFF, 0xFF, 0xFF, 0xFF),
 ];
 
-/// 荧光笔默认亮黄配色及 6 枚预设荧光色（参考 PixPin 高亮色盘）。
+/// 荧光笔默认亮黄配色及 6 枚预设荧光色。
 pub const DEFAULT_HIGHLIGHTER_COLOR: Rgba = Rgba::new(0xFF, 0xF2, 0x00, 0xFF);
 pub const DEFAULT_SPOTLIGHT_OPACITY: u8 = 70;
 pub const HIGHLIGHTER_PALETTE: [Rgba; 6] = [
