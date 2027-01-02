@@ -14,8 +14,8 @@ use super::callbacks::{
     bind_shortcuts_and_update_callbacks,
 };
 use crate::settings_ui::bridge::{
-    controller_bus, request_save, ControllerMsg, SettingsWindow, HISTORY_OPEN, IS_OPEN,
-    RECORDING_HOTKEY, SLINT_CTX,
+    controller_bus, request_save, schedule_apply_settings_window_chrome, ControllerMsg,
+    SettingsWindow, HISTORY_OPEN, IS_OPEN, RECORDING_HOTKEY, SLINT_CTX,
 };
 use crate::settings_ui::hosts::history::{bind_history_callbacks, sync_history_page_for_win};
 use crate::settings_ui::settings::settings_helpers::{
@@ -122,6 +122,8 @@ pub(in crate::settings_ui) fn ensure_settings_window(
         });
         return Err(format!("显示 SettingsWindow 失败: {err}"));
     }
+    // `winit` 在 `about_to_wait` 才真正创建 HWND 并写入 `settings.slint` 默认图标，延后补刷自定义图标与深浅标题栏。
+    schedule_apply_settings_window_chrome(0);
     Ok(win)
 }
 

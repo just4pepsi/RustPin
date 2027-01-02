@@ -263,15 +263,44 @@ fn rgba_to_slint(c: rustpin_core::Rgba) -> Color {
 }
 
 /// 同步更新单个原生窗口的标题栏/任务栏图标。
-pub(in crate::settings_ui) fn apply_window_app_icon(win: &slint::Window, icon_spec: &str) {
+pub(in crate::settings_ui) fn apply_window_app_icon(win: &slint::Window, icon_spec: &str) -> bool {
     #[cfg(target_os = "windows")]
     if let Some(raw) = native_hwnd(win) {
         crate::app_icon::apply_window_icon_by_hwnd(raw, icon_spec);
+        return true;
     }
     #[cfg(not(target_os = "windows"))]
     {
         let _ = (win, icon_spec);
     }
+    false
+}
+
+/// 在 `winit` 于 `about_to_wait` 完成建窗/显示并写入默认 `Window.icon` 后，
+/// 补刷设置中心原生标题栏深浅色与当前配置的应用图标（覆盖首次打开与关闭后再次打开）。
+pub(in crate::settings_ui) fn schedule_apply_settings_window_chrome(attempt: u8) {
+    let delay_ms = if attempt == 0 { 1 } else { 16 };
+    slint::Timer::single_shot(std::time::Duration::from_millis(delay_ms), move || {
+        let target = SLINT_CTX.with(|slot| {
+            let borrow = slot.borrow();
+            let ctx = borrow.as_ref()?;
+            if !ctx.settings_visible {
+                return None;
+            }
+            let w = ctx.win.as_ref()?.upgrade()?;
+            let cfg = ctx.state.borrow();
+            let dark = crate::settings_ui::settings::settings_helpers::config_prefers_dark(&cfg);
+            Some((w, cfg.app_icon.clone(), dark))
+        });
+        let Some((w, icon_spec, dark)) = target else {
+            return;
+        };
+        apply_window_dark_titlebar(w.window(), dark);
+        let applied = apply_window_app_icon(w.window(), &icon_spec);
+        if !applied && attempt < 10 {
+            schedule_apply_settings_window_chrome(attempt + 1);
+        }
+    });
 }
 
 /// 同步更新所有已创建的带标题栏窗口（设置中心、翻译、快捷翻译、剪贴板弹窗、录屏结果）的图标。

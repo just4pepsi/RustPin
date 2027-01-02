@@ -6,9 +6,10 @@ use slint::{Color, ComponentHandle};
 use tracing::{error, info};
 
 use super::{
-    apply_window_app_icon, apply_window_dark_titlebar, pending_ui_cmds, request_save, sync_palette,
-    sync_toolbar_spec, Palette, ToolbarSpec, UiCmd, BANNER_VISIBLE, DETECT_OCR_BUSY, HISTORY_OPEN,
-    IS_OPEN, PP_OCR_DOWNLOADING, RECORDING_HOTKEY, SLINT_CTX, UPDATE_BUSY,
+    apply_window_app_icon, apply_window_dark_titlebar, pending_ui_cmds, request_save,
+    schedule_apply_settings_window_chrome, sync_palette, sync_toolbar_spec, Palette, ToolbarSpec,
+    UiCmd, BANNER_VISIBLE, DETECT_OCR_BUSY, HISTORY_OPEN, IS_OPEN, PP_OCR_DOWNLOADING,
+    RECORDING_HOTKEY, SLINT_CTX, UPDATE_BUSY,
 };
 use crate::controller_bus::{self, ControllerMsg};
 use crate::settings_ui::hosts::bars::{
@@ -245,6 +246,7 @@ fn handle_open_settings(
         let _ = w.show();
         apply_window_dark_titlebar(w.window(), config_prefers_dark(&cfg));
         apply_window_app_icon(w.window(), &cfg.app_icon);
+        schedule_apply_settings_window_chrome(0);
         ctx.settings_visible = true;
         IS_OPEN.store(true, Ordering::SeqCst);
         if tab == crate::settings_ui::TAB_ABOUT && auto_start_update {
