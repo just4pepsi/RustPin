@@ -103,6 +103,10 @@ impl AppConfig {
             escape_toml(&self.notification_mode)
         ));
         out.push_str(&format!(
+            "history_retention = \"{}\"\n",
+            escape_toml(&self.history_retention)
+        ));
+        out.push_str(&format!(
             "theme_mode = \"{}\"\n",
             escape_toml(&self.theme_mode)
         ));

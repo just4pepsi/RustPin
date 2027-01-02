@@ -153,9 +153,21 @@ impl AppController {
         let auto_check_changed = self.config.update_check_interval != next.update_check_interval;
         let update_source_changed = self.config.update_source != next.update_source;
         let expected_history_dir = AppConfig::app_data_dir().join("history");
+        let retention_changed = self.config.history_retention != next.history_retention;
         if self.history.root() != expected_history_dir {
             self.history = HistoryStore::open(expected_history_dir);
+            self.history
+                .prune_expired(config::HistoryRetention::from_key(&next.history_retention));
             history_ui::refresh_if_open();
+        } else if retention_changed {
+            self.history.reload();
+            let pruned = self
+                .history
+                .prune_expired(config::HistoryRetention::from_key(&next.history_retention));
+            if pruned > 0 {
+                history_ui::refresh_if_open();
+                settings_ui::refresh_clipboard_popup_if_open();
+            }
         }
         let app_icon_changed = self.config.app_icon != next.app_icon;
         pin::apply_pin_preferences(

@@ -59,6 +59,66 @@ impl NotificationMode {
     }
 }
 
+/// 历史记录自动保留时长。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(u8)]
+pub enum HistoryRetention {
+    /// 保留最近 7 天。
+    Days7 = 0,
+    /// 保留最近 30 天。
+    Days30 = 1,
+    /// 永久保留（不按时间自动清理，默认兼容旧版本）。
+    #[default]
+    Forever = 2,
+}
+
+impl HistoryRetention {
+    pub const fn as_key(self) -> &'static str {
+        match self {
+            Self::Days7 => "7d",
+            Self::Days30 => "30d",
+            Self::Forever => "forever",
+        }
+    }
+
+    pub fn from_key(s: &str) -> Self {
+        match s.trim() {
+            "7d" => Self::Days7,
+            "30d" => Self::Days30,
+            _ => Self::Forever,
+        }
+    }
+
+    pub const fn to_index(self) -> i32 {
+        self as i32
+    }
+
+    pub const fn from_index(idx: i32) -> Self {
+        match idx {
+            0 => Self::Days7,
+            1 => Self::Days30,
+            _ => Self::Forever,
+        }
+    }
+
+    /// 返回保留天数；`Forever` 返回 `None`。
+    pub const fn days(self) -> Option<u64> {
+        match self {
+            Self::Days7 => Some(7),
+            Self::Days30 => Some(30),
+            Self::Forever => None,
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Days7 => "7天",
+            Self::Days30 => "30天",
+            Self::Forever => "永久",
+        }
+    }
+}
+
 pub(super) fn escape_toml(s: &str) -> String {
     s.replace('\\', "\\\\").replace('"', "\\\"")
 }

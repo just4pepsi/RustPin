@@ -102,3 +102,20 @@ fn round_trips_appearance_fields_and_clamps_bounds() {
     let parsed_show_all = AppConfig::from_toml_str(&show_all_toml);
     assert!(parsed_show_all.record_toolbar_hidden.is_empty());
 }
+
+#[test]
+fn round_trips_history_retention_and_falls_back_on_invalid() {
+    for key in ["7d", "30d", "forever"] {
+        let cfg = AppConfig {
+            history_retention: key.into(),
+            ..AppConfig::default()
+        };
+        let toml = cfg.to_toml_string();
+        assert!(toml.contains(&format!("history_retention = \"{key}\"")));
+        let parsed = AppConfig::from_toml_str(&toml);
+        assert_eq!(parsed.history_retention, key);
+    }
+
+    let invalid = AppConfig::from_toml_str("history_retention = \"999d\"\n");
+    assert_eq!(invalid.history_retention, "forever");
+}

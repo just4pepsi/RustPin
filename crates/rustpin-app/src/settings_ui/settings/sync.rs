@@ -376,6 +376,11 @@ pub(in crate::settings_ui) fn apply_config_to_ui(win: &SettingsWindow, cfg: &App
     // 快捷键（全局 + 系统）
     sync_shortcuts_to_ui(win, cfg);
 
+    // 历史记录
+    win.set_history_retention_index(
+        crate::config::HistoryRetention::from_key(&cfg.history_retention).to_index(),
+    );
+
     // 关于 / 更新
     let interval_idx = match cfg.update_check_interval.as_str() {
         "weekly" => 1,

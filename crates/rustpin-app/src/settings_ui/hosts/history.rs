@@ -306,7 +306,10 @@ fn perform_history_copy(win: &SettingsWindow, entry: &crate::history::HistoryEnt
     }
 }
 
-pub(in crate::settings_ui) fn bind_history_callbacks(win: &SettingsWindow) {
+pub(in crate::settings_ui) fn bind_history_callbacks(
+    win: &SettingsWindow,
+    state: &std::rc::Rc<RefCell<crate::config::AppConfig>>,
+) {
     let Some(h) = history_ctx_handles() else {
         return;
     };
@@ -344,6 +347,50 @@ pub(in crate::settings_ui) fn bind_history_callbacks(win: &SettingsWindow) {
             *handles.selected.borrow_mut() = None;
             if let Some(w) = weak.upgrade() {
                 sync_history_page(&w, &handles, false);
+            }
+        });
+    }
+    {
+        let weak = win.as_weak();
+        let handles = h.clone();
+        let st = state.clone();
+        win.on_history_retention_changed(move |idx| {
+            let retention = crate::config::HistoryRetention::from_index(idx);
+            let cloned = {
+                let mut cfg = st.borrow_mut();
+                cfg.history_retention = retention.as_key().into();
+                cfg.clone()
+            };
+            crate::settings_ui::bridge::request_save(cloned);
+
+            let pruned = {
+                let mut store = handles.store.borrow_mut();
+                store.reload();
+                let removed = store.prune_expired(retention);
+                let alive: std::collections::HashSet<u64> =
+                    store.entries().iter().map(|e| e.id).collect();
+                handles
+                    .thumb_cache
+                    .borrow_mut()
+                    .retain(|id, _| alive.contains(id));
+                removed
+            };
+            if pruned > 0 {
+                *handles.selected.borrow_mut() = None;
+                crate::settings_ui::refresh_clipboard_popup_if_open();
+            }
+            if let Some(w) = weak.upgrade() {
+                w.set_history_retention_index(retention.to_index());
+                sync_history_page(&w, &handles, false);
+                let notice = if pruned > 0 {
+                    format!(
+                        "保存时间已设为{}，已清理 {pruned} 条过期记录",
+                        retention.label()
+                    )
+                } else {
+                    format!("保存时间已设为{}", retention.label())
+                };
+                crate::settings_ui::bridge::show_settings_notice(&w, notice, false);
             }
         });
     }

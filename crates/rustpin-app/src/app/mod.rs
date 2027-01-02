@@ -224,6 +224,21 @@ pub(super) fn on_clipboard_debounce_timer() {
 fn on_idle_maintenance_timer() {
     let has_overlay = with_controller(|c| c.overlay.is_some()).unwrap_or(false);
     memory::periodic_idle_maintenance(has_overlay);
+    let pruned = with_controller_mut(|c| {
+        let retention = config::HistoryRetention::from_key(&c.config.history_retention);
+        if c.history.has_expired(retention) {
+            // 先从磁盘重载再清理，避免覆盖设置页中已执行的删除/清空操作。
+            c.history.reload();
+            c.history.prune_expired(retention)
+        } else {
+            0
+        }
+    })
+    .unwrap_or(0);
+    if pruned > 0 {
+        history_ui::refresh_if_open();
+        settings_ui::refresh_clipboard_popup_if_open();
+    }
     maybe_notify_cached_update();
 }
 
@@ -372,6 +387,11 @@ pub(crate) fn run_app(config: AppConfig, launch_args: LaunchArgs) -> Result<(), 
         &config.notification_mode,
     ));
 
+    let mut history = HistoryStore::open_default();
+    history.prune_expired(config::HistoryRetention::from_key(
+        &config.history_retention,
+    ));
+
     let controller = AppController {
         owner,
         tray,
@@ -388,7 +408,7 @@ pub(crate) fn run_app(config: AppConfig, launch_args: LaunchArgs) -> Result<(), 
         overlay_persist_corner: false,
         editing_pin: None,
         config,
-        history: HistoryStore::open_default(),
+        history,
         quick_translate_capturing: false,
         clipboard_suppress_until: None,
         update_in_flight: false,

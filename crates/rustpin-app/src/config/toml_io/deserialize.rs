@@ -82,6 +82,12 @@ impl AppConfig {
                             .as_key()
                             .into();
                 }
+                "history_retention" => {
+                    cfg.history_retention =
+                        crate::config::HistoryRetention::from_key(&unescape_toml(val))
+                            .as_key()
+                            .into();
+                }
                 "show_shortcut_guide" => {
                     if let Ok(b) = val.parse::<bool>() {
                         cfg.show_shortcut_guide = b;

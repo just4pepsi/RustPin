@@ -1,19 +1,23 @@
 import { ScrollView } from "std-widgets.slint";
 import { Palette, TooltipHost } from "../../theme.slint";
 import { ActionButton, Tag } from "../../components/common.slint";
+import { FlatComboBox } from "../../components/inputs.slint";
 import { HistoryCard, HistoryItem } from "history_card.slint";
 import {
     HistoryClearConfirmDialog,
     HistoryFilterPopover,
 } from "history_overlays.slint";
 
-export { HistoryItem }
+export {
+    HistoryItem,
+}
 
 // Tab 6: 统一历史记录（下划线大字 Tab + 漏斗筛选浮层 + 卡片内纯图标操作 + 清空二次确认）
 export component HistoryPage inherits Rectangle {
     in-out property <[HistoryItem]> items: [];
     in-out property <int> category-index: 0;      // 0全部 1截图 2录屏 3贴图 4剪切板
     in-out property <int> time-range-index: 0;    // 0全部时间 1今天 2近7天 3近30天
+    in-out property <int> retention-index: 2;     // 0保存7天 1保存30天 2永久保存
     in-out property <string> search-text: "";
     in-out property <int> selected-index: -1;
     in-out property <int> total-count: 0;
@@ -24,6 +28,7 @@ export component HistoryPage inherits Rectangle {
 
     callback category-changed(int);
     callback time-range-changed(int);
+    callback retention-changed(int);
     callback search-changed(string);
     callback activate-item(int);
     callback pin-item(int);
@@ -66,12 +71,12 @@ export component HistoryPage inherits Rectangle {
             HorizontalLayout {
                 width: self.preferred-width;
                 height: parent.height;
-                spacing: 4px;
+                spacing: 2px;
                 alignment: start;
                 horizontal-stretch: 0;
 
                 for label[idx] in root.category-labels: Rectangle {
-                    width: max(46px, tab-lbl.preferred-width + 16px);
+                    width: max(40px, tab-lbl.preferred-width + 12px);
                     height: parent.height;
                     border-radius: 6px;
                     background: idx != root.category-index && tab-ta.has-hover
@@ -123,11 +128,11 @@ export component HistoryPage inherits Rectangle {
             right-tools := HorizontalLayout {
                 width: self.preferred-width;
                 height: parent.height - 4px;
-                spacing: 8px;
+                spacing: 6px;
                 alignment: end;
                 horizontal-stretch: 0;
 
-                if root.time-range-index > 0 && root.width >= 560px: Rectangle {
+                if root.time-range-index > 0 && root.width >= 640px: Rectangle {
                     y: (parent.height - self.height) / 2;
                     height: 24px;
                     width: chip-layout.preferred-width + 14px;
@@ -178,12 +183,25 @@ export component HistoryPage inherits Rectangle {
                     }
                 }
 
-                Tag {
+                if root.width >= 560px: Tag {
                     y: (parent.height - self.height) / 2;
                     text: root.count-text;
                     bg: Palette.bg-tag;
                     fg: Palette.text-muted;
                     font-px: 12px;
+                }
+
+                FlatComboBox {
+                    y: (parent.height - self.height) / 2;
+                    width: 96px;
+                    popup-width: 90px;
+                    model: ["保存 7 天", "保存 30 天", "永久保存"];
+                    current-index <=> root.retention-index;
+                    selected(idx) => {
+                        TooltipHost.visible = false;
+                        root.filter-popover-open = false;
+                        root.retention-changed(idx);
+                    }
                 }
 
                 refresh-btn := Rectangle {
@@ -274,7 +292,7 @@ export component HistoryPage inherits Rectangle {
                     y: (parent.height - self.height) / 2;
                     text: "清空";
                     has-icon: true;
-                    icon-src: @image-url("@/assets/icons/eraser.svg");
+                    icon-src: @image-url("@/assets/icons/trash-2.svg");
                     danger: true;
                     enabled-btn: root.clear-count > 0;
                     min-w: 72px;

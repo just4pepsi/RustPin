@@ -238,6 +238,7 @@ export component SettingsWindow inherits Window {
     in-out property <[HistoryItem]> history-items: [];
     in-out property <int> history-category-index: 0;
     in-out property <int> history-time-range-index: 0;
+    in-out property <int> history-retention-index: 2;
     in-out property <string> history-search-text: "";
     in-out property <int> history-selected-index: -1;
     in-out property <int> history-total-count: 0;
@@ -331,6 +332,7 @@ export component SettingsWindow inherits Window {
     callback reset-shortcuts-tab(int);
     callback history-category-changed(int);
     callback history-time-range-changed(int);
+    callback history-retention-changed(int);
     callback history-search-changed(string);
     callback history-activate-item(int);
     callback history-pin-item(int);
@@ -761,6 +763,7 @@ export component SettingsWindow inherits Window {
                 items <=> root.history-items;
                 category-index <=> root.history-category-index;
                 time-range-index <=> root.history-time-range-index;
+                retention-index <=> root.history-retention-index;
                 search-text <=> root.history-search-text;
                 selected-index <=> root.history-selected-index;
                 total-count <=> root.history-total-count;
@@ -770,6 +773,7 @@ export component SettingsWindow inherits Window {
                 clear-confirm-open <=> root.history-clear-confirm-open;
                 category-changed(idx) => { root.history-category-changed(idx); }
                 time-range-changed(idx) => { root.history-time-range-changed(idx); }
+                retention-changed(idx) => { root.history-retention-changed(idx); }
                 search-changed(s) => { root.history-search-changed(s); }
                 activate-item(idx) => { root.history-activate-item(idx); }
                 pin-item(idx) => { root.history-pin-item(idx); }

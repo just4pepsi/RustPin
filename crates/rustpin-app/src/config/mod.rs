@@ -13,7 +13,7 @@ mod toml_io;
 mod toolbar;
 
 #[allow(unused_imports)]
-pub use keys::{normalize_theme_color, parse_theme_color, NotificationMode};
+pub use keys::{normalize_theme_color, parse_theme_color, HistoryRetention, NotificationMode};
 pub use migrate::DataDirSwitchOutcome;
 pub use shortcuts::{
     current_pin_hotkey, current_system_shortcuts, find_shortcut_conflict, matches_system_key,
@@ -231,6 +231,8 @@ pub struct AppConfig {
     pub notify_on_startup: bool,
     /// 常规成功/完成通知方式：`silent` / `icon_check` / `popup`（默认 `popup`，兼容旧版本）。
     pub notification_mode: String,
+    /// 历史记录保留时长：`7d`（7 天）/ `30d`（30 天）/ `forever`（永久，默认）。
+    pub history_retention: String,
     /// 界面主题模式：`light` / `dark` / `system`。
     pub theme_mode: String,
     /// 系统主强调色（`#RRGGBB`），驱动按钮、开关、选区高亮与工具栏激活态。
@@ -399,6 +401,7 @@ impl Default for AppConfig {
             auto_start_exe: String::new(),
             notify_on_startup: true,
             notification_mode: NotificationMode::default().as_key().into(),
+            history_retention: HistoryRetention::default().as_key().into(),
             theme_mode: "system".into(),
             theme_accent: crate::theme::DEFAULT_ACCENT_HEX.into(),
             app_icon: "default".into(),

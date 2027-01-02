@@ -9,6 +9,9 @@
 pub(crate) mod translate;
 pub(crate) mod ui;
 
+#[cfg(test)]
+mod tests;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -615,6 +618,64 @@ impl HistoryStore {
         if let Some(tp) = &entry.thumb_path {
             remove_if_inside_root(&self.root, tp);
         }
+    }
+
+    /// 检查当前内存索引中是否存在已超过保留时长的历史记录。
+    pub fn has_expired(&self, retention: crate::config::HistoryRetention) -> bool {
+        let Some(days) = retention.days() else {
+            return false;
+        };
+        let now_secs = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        let cutoff = now_secs.saturating_sub(days * 86_400);
+        self.entries.iter().any(|e| e.timestamp < cutoff)
+    }
+
+    /// 按保留时长清理已过期的历史记录，返回实际清理的条数。
+    ///
+    /// 仅清理仓库内部缓存文件，绝不删除外部录屏成品。
+    pub fn prune_expired(&mut self, retention: crate::config::HistoryRetention) -> usize {
+        let Some(days) = retention.days() else {
+            return 0;
+        };
+        let now_secs = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        self.prune_older_than(now_secs.saturating_sub(days * 86_400))
+    }
+
+    /// 清理早于指定 Unix 时间戳（秒）的历史记录，返回实际清理的条数。
+    pub fn prune_older_than(&mut self, cutoff_secs: u64) -> usize {
+        if self.entries.is_empty() {
+            return 0;
+        }
+        let mut kept = Vec::with_capacity(self.entries.len());
+        let mut removed = Vec::new();
+        for entry in std::mem::take(&mut self.entries) {
+            if entry.timestamp < cutoff_secs {
+                removed.push(entry);
+            } else {
+                kept.push(entry);
+            }
+        }
+        if removed.is_empty() {
+            self.entries = kept;
+            return 0;
+        }
+        for e in &removed {
+            self.remove_entry_files(e);
+        }
+        self.entries = kept;
+        self.last_clipboard_hash = self
+            .entries
+            .iter()
+            .find(|e| e.category == HistoryCategory::Clipboard && e.content_hash != 0)
+            .map(|e| e.content_hash);
+        self.save_index();
+        removed.len()
     }
 
     /// 从历史 PNG 解码还原为 BGRA `CapturedFrame`（用于重新贴图/复制/另存为）。
